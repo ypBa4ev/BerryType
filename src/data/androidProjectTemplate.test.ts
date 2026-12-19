@@ -325,7 +325,10 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
     !ime.includes('flashBanner("↑ Свайп: «$flickWord»")'),
     'Floating flick-up prediction chips must not have direct tap/clickable handler'
   );
-  assert.ok(theme.includes('flickTopOffset = (-flick).dp'), 'BerryTheme must position compact flick chip snugly on top key bezel');
+  assert.ok(
+    theme.includes('coerceIn(16, 20)') && theme.includes('flickTopOffset = (-(flick * 0.61f).roundToInt()).dp'),
+    'BerryTheme must render doubled readable flick chip (16-20sp) clearing key engraving'
+  );
   const spaceChipSection = ime.slice(ime.indexOf('4) BlackBerry Floating Spacebar Swipe-Up Add-to-Dictionary Word'), ime.indexOf('Berry Metallic Fret Bar'));
   assert.ok(
     !spaceChipSection.includes('.clickable'),
@@ -478,22 +481,29 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
   const activity = byPath.get('android/app/src/main/java/dev/berrytype/ime/MainActivity.kt')!;
   assert.ok(activity.includes('Параметры BlackBerry Keyboard'));
   assert.ok(
-    activity.includes('Text("ИИ", fontSize = 12.sp)') &&
+    activity.includes('Text("Темы и макет", fontSize = 12.sp)') &&
+      activity.includes('Text("ИИ", fontSize = 12.sp)') &&
       activity.includes('Text("О приложении", fontSize = 12.sp)') &&
+      !activity.includes('text = "Клавиатура и размеры"') &&
       activity.includes('selectedTab == 4') &&
       activity.includes('selectedTab == 5') &&
+      activity.includes('selectedTab == 6') &&
       activity.includes('3 -> {') &&
       activity.includes('4 -> {') &&
       activity.includes('5 -> {') &&
+      activity.includes('6 -> {') &&
       activity.indexOf('3 -> {') < activity.indexOf('4 -> {') &&
       activity.indexOf('4 -> {') < activity.indexOf('5 -> {') &&
+      activity.indexOf('5 -> {') < activity.indexOf('6 -> {') &&
+      activity.indexOf('Высота клавиатуры:') > activity.indexOf('4 -> {') &&
+      activity.indexOf('Высота клавиатуры:') < activity.indexOf('5 -> {') &&
       activity.includes('val outcome: Pair<ExternalDictionary?, String> = withContext(Dispatchers.IO)') &&
       activity.includes('var res: Pair<ExternalDictionary?, String> = null to') &&
       activity.includes('while (hops <= 4)') &&
       activity.includes('val fileOrErr: Pair<File?, String?> = withContext(Dispatchers.IO)') &&
       activity.includes('var res: Pair<File?, String?> = null to') &&
       activity.includes('while (hops <= 5)'),
-    'MainActivity must organize AI and App Version/Updates into dedicated tabs 4 and 5 after tab 3 with typed withContext Pair returns'
+    'MainActivity must organize Themes & Layout (tab 4), AI (tab 5), and App Version/Updates (tab 6) after tab 3 with typed withContext Pair returns'
   );
   assert.ok(activity.includes('ИИ-предиктивный ввод (Gemini)'));
   assert.ok(activity.includes('enableEdgeToEdge()'));
@@ -540,6 +550,17 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
       activity.includes('val isAmoled = settings.themeMode == ThemeMode.AMOLED') &&
       activity.includes('Modifier.horizontalScroll(rememberScrollState())'),
     'MainActivity must import horizontalScroll and apply AMOLED pure-black MaterialTheme overrides'
+  );
+  assert.ok(
+    prefs.includes('data class TextShortcut') &&
+      prefs.includes('val textShortcutsEnabled: Boolean = true') &&
+      prefs.includes('fun loadTextShortcuts') &&
+      prefs.includes('fun saveTextShortcuts') &&
+      engine.includes('fun resolveTextShortcut(') &&
+      ime.includes('BerryEngine.resolveTextShortcut(word, textShortcuts)') &&
+      activity.includes('Текстовые сокращения (автозамена)') &&
+      activity.includes('BerryPrefs.saveTextShortcuts'),
+    'Android template must implement configurable TextShortcuts in BerryPrefs, BerryEngine, BerryImeService, and MainActivity Extensions tab'
   );
 });
 

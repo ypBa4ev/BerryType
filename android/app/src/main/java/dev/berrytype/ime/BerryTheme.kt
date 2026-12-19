@@ -87,7 +87,7 @@ fun computeBerryMetrics(heightPercent: Int): BerryMetrics {
     val action = (12f * scale.pow(0.8f)).roundToInt().coerceAtLeast(10)
     val alt = (9.5f * scale.pow(0.85f)).roundToInt().coerceAtLeast(8)
     val spaceLabel = (11f * scale.pow(0.75f)).roundToInt().coerceAtLeast(9)
-    val flick = (9f * scale.pow(0.7f)).roundToInt().coerceIn(8, 10)
+    val flick = (18f * scale.pow(0.7f)).roundToInt().coerceIn(16, 20)
     return BerryMetrics(
         heightPercent = clamped,
         keyHeight = (42f * scale).roundToInt().dp,
@@ -105,7 +105,7 @@ fun computeBerryMetrics(heightPercent: Int): BerryMetrics {
         altSp = alt.sp,
         spaceLabelSp = spaceLabel.sp,
         flickSp = flick.sp,
-        flickTopOffset = (-flick).dp,
+        flickTopOffset = (-(flick * 0.61f).roundToInt()).dp,
         fretHeight = if (scale >= 1.1f) 2.5.dp else 2.dp,
         iconSize = (18f * scale.pow(0.8f)).roundToInt().dp,
         emojiGridHeight = (186f * scale).roundToInt().coerceIn(150, 240).dp

@@ -70,7 +70,8 @@ data class BerrySettings(
     val aiTone: String = "casual", // "casual" | "work" | "concise"
     val geminiApiKey: String = "",
     val voiceMode: String = "smart", // "smart" | "gemini_audio"
-    val xt9Enabled: Boolean = true
+    val xt9Enabled: Boolean = true,
+    val textShortcutsEnabled: Boolean = true
 )
 
 data class ExternalDictionary(
@@ -85,6 +86,12 @@ data class ExternalDictionary(
 data class ClipboardEntry(
     val text: String,
     val pinned: Boolean = false
+)
+
+data class TextShortcut(
+    val id: String,
+    val trigger: String,
+    val replacement: String
 )
 
 object BerryPrefs {
@@ -143,7 +150,8 @@ object BerryPrefs {
             aiTone = p.getString("ai_tone", "casual") ?: "casual",
             geminiApiKey = p.getString("gemini_api_key", "") ?: "",
             voiceMode = p.getString("voice_mode", "smart")?.takeIf { it == "gemini_audio" } ?: "smart",
-            xt9Enabled = p.getBoolean("xt9_enabled", true)
+            xt9Enabled = p.getBoolean("xt9_enabled", true),
+            textShortcutsEnabled = p.getBoolean("text_shortcuts_enabled", true)
         )
     }
 
@@ -179,6 +187,7 @@ object BerryPrefs {
             .putString("gemini_api_key", s.geminiApiKey.trim())
             .putString("voice_mode", if (s.voiceMode == "gemini_audio") "gemini_audio" else "smart")
             .putBoolean("xt9_enabled", s.xt9Enabled)
+            .putBoolean("text_shortcuts_enabled", s.textShortcutsEnabled)
             .apply()
     }
 
@@ -528,6 +537,53 @@ object BerryPrefs {
         prefs(context).edit().putString(key, phrases.joinToString(SEP)).apply()
     }
 
+    val DEFAULT_TEXT_SHORTCUTS: List<TextShortcut> = listOf(
+        TextShortcut("sc-priv", "прив", "Привет, как дела?"),
+        TextShortcut("sc-email", "почт", "example@mail.ru"),
+        TextShortcut("sc-phone", "тел", "+7 (999) 000-00-00"),
+        TextShortcut("sc-addr", "адр", "Москва, ул. Примерная, 1"),
+        TextShortcut("sc-sps", "спс", "Спасибо большое!"),
+        TextShortcut("sc-br", "br", "Best regards,")
+    )
+
+    fun normalizeShortcutTrigger(raw: String): String =
+        raw.trim().lowercase().filterNot { it.isWhitespace() }.take(32)
+
+    fun loadTextShortcuts(context: Context): List<TextShortcut> {
+        val raw = prefs(context).getString("text_shortcuts_json", null)
+            ?: return DEFAULT_TEXT_SHORTCUTS
+        return runCatching {
+            val arr = JSONArray(raw)
+            val seen = HashSet<String>()
+            val out = mutableListOf<TextShortcut>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val trigger = normalizeShortcutTrigger(obj.optString("trigger", ""))
+                val replacement = obj.optString("replacement", "").trim().take(500)
+                if (trigger.isEmpty() || replacement.isEmpty() || !seen.add(trigger)) continue
+                val id = obj.optString("id", "").trim().ifBlank { "sc-$trigger" }
+                out.add(TextShortcut(id = id, trigger = trigger, replacement = replacement))
+                if (out.size >= 200) break
+            }
+            out
+        }.getOrElse { DEFAULT_TEXT_SHORTCUTS }
+    }
+
+    fun saveTextShortcuts(context: Context, list: List<TextShortcut>) {
+        val arr = JSONArray()
+        for (item in list.take(200)) {
+            val trigger = normalizeShortcutTrigger(item.trigger)
+            val replacement = item.replacement.trim().take(500)
+            if (trigger.isEmpty() || replacement.isEmpty()) continue
+            arr.put(JSONObject().apply {
+                put("id", item.id.ifBlank { "sc-$trigger" })
+                put("trigger", trigger)
+                put("replacement", replacement)
+            })
+        }
+        prefs(context).edit().putString("text_shortcuts_json", arr.toString()).apply()
+    }
+
     private fun sortClipboardEntries(entries: List<ClipboardEntry>): List<ClipboardEntry> {
         val pinned = entries.filter { it.pinned }
         val unpinned = entries.filter { !it.pinned }
@@ -807,7 +863,7 @@ fun computeBerryMetrics(heightPercent: Int): BerryMetrics {
     val action = (12f * scale.pow(0.8f)).roundToInt().coerceAtLeast(10)
     val alt = (9.5f * scale.pow(0.85f)).roundToInt().coerceAtLeast(8)
     val spaceLabel = (11f * scale.pow(0.75f)).roundToInt().coerceAtLeast(9)
-    val flick = (9f * scale.pow(0.7f)).roundToInt().coerceIn(8, 10)
+    val flick = (18f * scale.pow(0.7f)).roundToInt().coerceIn(16, 20)
     return BerryMetrics(
         heightPercent = clamped,
         keyHeight = (42f * scale).roundToInt().dp,
@@ -825,7 +881,7 @@ fun computeBerryMetrics(heightPercent: Int): BerryMetrics {
         altSp = alt.sp,
         spaceLabelSp = spaceLabel.sp,
         flickSp = flick.sp,
-        flickTopOffset = (-flick).dp,
+        flickTopOffset = (-(flick * 0.61f).roundToInt()).dp,
         fretHeight = if (scale >= 1.1f) 2.5.dp else 2.dp,
         iconSize = (18f * scale.pow(0.8f)).roundToInt().dp,
         emojiGridHeight = (186f * scale).roundToInt().coerceIn(150, 240).dp
@@ -2610,6 +2666,21 @@ ${formatKotlinStringMap(EMOJI_SEARCH_KEYWORDS, 2)}
             commitText = committed,
             expectedBefore = trimmedBefore + committed
         )
+    }
+
+    fun resolveTextShortcut(word: String, shortcuts: List<TextShortcut>): String? {
+        val trimmed = word.trim()
+        if (trimmed.isEmpty() || shortcuts.isEmpty()) return null
+        val key = trimmed.lowercase()
+        val match = shortcuts.firstOrNull { it.trigger == key } ?: return null
+        val rep = match.replacement
+        val looksLikeEmailOrUrl = rep.contains('@') || rep.contains("://") || rep.startsWith("http")
+        val firstTyped = trimmed[0]
+        return if (!looksLikeEmailOrUrl && firstTyped.isUpperCase() && rep.isNotEmpty() && rep[0].isLowerCase()) {
+            rep[0].uppercaseChar() + rep.substring(1)
+        } else {
+            rep
+        }
     }
 
     fun computeDoubleSpacePeriodDeleteCount(beforeCursor: String): Int {

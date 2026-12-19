@@ -2026,6 +2026,21 @@ object BerryEngine {
         )
     }
 
+    fun resolveTextShortcut(word: String, shortcuts: List<TextShortcut>): String? {
+        val trimmed = word.trim()
+        if (trimmed.isEmpty() || shortcuts.isEmpty()) return null
+        val key = trimmed.lowercase()
+        val match = shortcuts.firstOrNull { it.trigger == key } ?: return null
+        val rep = match.replacement
+        val looksLikeEmailOrUrl = rep.contains('@') || rep.contains("://") || rep.startsWith("http")
+        val firstTyped = trimmed[0]
+        return if (!looksLikeEmailOrUrl && firstTyped.isUpperCase() && rep.isNotEmpty() && rep[0].isLowerCase()) {
+            rep[0].uppercaseChar() + rep.substring(1)
+        } else {
+            rep
+        }
+    }
+
     fun computeDoubleSpacePeriodDeleteCount(beforeCursor: String): Int {
         if (beforeCursor.isEmpty()) return 0
         var spaces = 0

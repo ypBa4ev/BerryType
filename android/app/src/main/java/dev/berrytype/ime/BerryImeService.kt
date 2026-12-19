@@ -345,6 +345,9 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 var quickPhrases by remember {
                     mutableStateOf(BerryPrefs.loadQuickPhrases(context, settings.isRussian))
                 }
+                var textShortcuts by remember {
+                    mutableStateOf(BerryPrefs.loadTextShortcuts(context))
+                }
 
                 val sysDark = isSystemInDarkTheme()
                 val isDark = when (settings.themeMode) {
@@ -475,6 +478,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     }
                     clipboardItems = BerryPrefs.loadClipboardEntries(context)
                     quickPhrases = BerryPrefs.loadQuickPhrases(context, loaded.isRussian)
+                    textShortcuts = BerryPrefs.loadTextShortcuts(context)
                     if (loaded.suggestContactNames && BerryPrefs.hasContactsPermission(context)) {
                         val cachedContacts = BerryPrefs.loadCachedContactNames(context)
                         contactNames = cachedContacts
@@ -1373,6 +1377,25 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     val (word, prevWord) = BerryEngine.extractToken(effectiveBefore)
                     val isSuppressed = suppressedAutocorrectWord != null &&
                         word.equals(suppressedAutocorrectWord, ignoreCase = true)
+                    if (word.isNotEmpty() && settings.textShortcutsEnabled && inputPolicy.allowAutocorrect && !isSuppressed) {
+                        val expanded = BerryEngine.resolveTextShortcut(word, textShortcuts)
+                        if (expanded != null) {
+                            val nextBefore = effectiveBefore.dropLast(word.length) + "$expanded "
+                            ic.beginBatchEdit()
+                            ic.deleteSurroundingText(word.length, 0)
+                            ic.commitText("$expanded ", 1)
+                            ic.endBatchEdit()
+                            pendingAutocorrectUndo = AutocorrectUndoState(
+                                originalWord = word,
+                                correctedWord = expanded,
+                                expectedTail = nextBefore.takeLast(32)
+                            )
+                            suppressedAutocorrectWord = null
+                            flashBanner("Автозамена: «$word» → «$expanded»")
+                            refreshContext(nextBefore)
+                            return
+                        }
+                    }
                     if (word.length >= 2 && settings.autoCorrect && inputPolicy.allowAutocorrect && !isSuppressed) {
                         val localFix = BerryEngine.correctTypo(
                             word,
@@ -2918,10 +2941,10 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                 .wrapContentWidth(align = Alignment.CenterHorizontally, unbounded = true)
                                                                 .offset { IntOffset(0, with(density) { metrics.flickTopOffset.roundToPx() }) }
                                                                 .zIndex(25f)
-                                                                .shadow(1.5.dp, RoundedCornerShape(4.dp))
-                                                                .clip(RoundedCornerShape(4.dp))
+                                                                .shadow(2.5.dp, RoundedCornerShape(6.dp))
+                                                                .clip(RoundedCornerShape(6.dp))
                                                                 .background(tokens.flickBg)
-                                                                .padding(horizontal = 4.5.dp, vertical = 1.dp),
+                                                                .padding(horizontal = 8.dp, vertical = 2.dp),
                                                             contentAlignment = Alignment.Center
                                                         ) {
                                                             Text(
@@ -2952,10 +2975,10 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                 .wrapContentWidth(align = Alignment.CenterHorizontally, unbounded = true)
                                                                 .offset { IntOffset(0, with(density) { metrics.flickTopOffset.roundToPx() }) }
                                                                 .zIndex(25f)
-                                                                .shadow(1.5.dp, RoundedCornerShape(4.dp))
-                                                                .clip(RoundedCornerShape(4.dp))
+                                                                .shadow(2.5.dp, RoundedCornerShape(6.dp))
+                                                                .clip(RoundedCornerShape(6.dp))
                                                                 .background(tokens.flickBg)
-                                                                .padding(horizontal = 5.5.dp, vertical = 1.dp),
+                                                                .padding(horizontal = 9.dp, vertical = 2.dp),
                                                             contentAlignment = Alignment.Center
                                                         ) {
                                                             Text(

@@ -605,8 +605,8 @@ export function computeKeyboardMetrics(heightPercent: number): KeyboardMetrics {
   const altFontPx = Math.max(8, Math.round(9 * Math.pow(scale, 0.85)));
   const iconSizePx = Math.round(17 * Math.pow(scale, 0.8));
   const spaceLabelFontPx = Math.max(9, Math.round(11 * Math.pow(scale, 0.75)));
-  const flickFontPx = Math.max(8, Math.min(10, Math.round(9 * Math.pow(scale, 0.7))));
-  const flickTopOffsetPx = -(flickFontPx + 1);
+  const flickFontPx = Math.max(16, Math.min(20, Math.round(18 * Math.pow(scale, 0.7))));
+  const flickTopOffsetPx = -Math.round(flickFontPx * 0.61);
   const keyHeightPx = Math.round(42 * scale);
 
   return {

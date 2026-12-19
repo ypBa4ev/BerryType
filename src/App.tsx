@@ -61,6 +61,15 @@ import {
   type ExternalDictionary,
 } from './engine/userDictionary';
 import {
+  DEFAULT_TEXT_SHORTCUTS,
+  loadTextShortcuts,
+  removeTextShortcut,
+  resolveTextShortcut,
+  saveTextShortcuts,
+  upsertTextShortcut,
+  type TextShortcut,
+} from './engine/textShortcuts';
+import {
   applyVoiceCommands,
   buildVoiceInsertion,
 } from './engine/voiceDictation';
@@ -261,6 +270,32 @@ export default function App() {
       // ignore storage errors
     }
   }, [settings]);
+
+  const [textShortcuts, setTextShortcuts] = useState<TextShortcut[]>(() =>
+    loadTextShortcuts()
+  );
+
+  useEffect(() => {
+    saveTextShortcuts(textShortcuts);
+  }, [textShortcuts]);
+
+  const handleUpsertTextShortcut = useCallback(
+    (trigger: string, replacement: string): string | null => {
+      const res = upsertTextShortcut(textShortcuts, trigger, replacement);
+      if (res.error) return res.error;
+      setTextShortcuts(res.list);
+      return null;
+    },
+    [textShortcuts]
+  );
+
+  const handleRemoveTextShortcut = useCallback((id: string) => {
+    setTextShortcuts((prev) => removeTextShortcut(prev, id));
+  }, []);
+
+  const handleResetTextShortcuts = useCallback(() => {
+    setTextShortcuts(DEFAULT_TEXT_SHORTCUTS.map((s) => ({ ...s })));
+  }, []);
 
   const handleUpdateSetting = useCallback(
     <K extends keyof KeyboardSettings>(key: K, value: KeyboardSettings[K]) => {
@@ -1037,14 +1072,16 @@ export default function App() {
     [cursorPos, draft, inputPolicy.allowLearning, learnWord, setProgrammaticCursor]
   );
 
-  const showCorrectionBanner = useCallback((from: string, to: string) => {
-    setLastCorrectionNotice(`Автокоррект: «${from}» → «${to}»`);
-    window.setTimeout(() => {
-      setLastCorrectionNotice((cur) =>
-        cur === `Автокоррект: «${from}» → «${to}»` ? null : cur
-      );
-    }, 2400);
-  }, []);
+  const showCorrectionBanner = useCallback(
+    (from: string, to: string, label = 'Автокоррект') => {
+      const msg = `${label}: «${from}» → «${to}»`;
+      setLastCorrectionNotice(msg);
+      window.setTimeout(() => {
+        setLastCorrectionNotice((cur) => (cur === msg ? null : cur));
+      }, 2400);
+    },
+    []
+  );
 
   const handleCommitT9Session = useCallback(() => {
     const activeT9 = t9SessionRef.current;
@@ -1151,6 +1188,36 @@ export default function App() {
       Boolean(suppressedAutocorrectWord) &&
       word.toLowerCase() === suppressedAutocorrectWord;
 
+    if (
+      word.length >= 1 &&
+      settings.textShortcutsEnabled &&
+      inputPolicy.allowAutocorrect &&
+      !isSuppressed
+    ) {
+      const shortcutMatch = resolveTextShortcut(word, textShortcuts);
+      if (shortcutMatch) {
+        const expanded = shortcutMatch.replacement;
+        const nextBefore = draft.slice(0, startIndex) + expanded + ' ';
+        const nextText = nextBefore + after;
+        const nextPos = nextBefore.length;
+        pendingAutocorrectUndoRef.current = {
+          originalWord: word,
+          correctedWord: expanded,
+          expectedBeforeCursor: nextBefore,
+        };
+        setSuppressedAutocorrectWord(null);
+        setDraft(nextText);
+        setProgrammaticCursor(nextPos);
+        setStats((s) => ({
+          ...s,
+          charsTyped: s.charsTyped + 1,
+          autocorrections: s.autocorrections + 1,
+        }));
+        showCorrectionBanner(word, expanded, 'Автозамена');
+        return;
+      }
+    }
+
     if (word.length >= 2) {
       if (settings.autoCorrect && inputPolicy.allowAutocorrect && !isSuppressed) {
         const activeLearned =
@@ -1234,10 +1301,12 @@ export default function App() {
     setProgrammaticCursor,
     settings.autoCorrect,
     settings.doubleSpacePeriod,
+    settings.textShortcutsEnabled,
     settings.userDictionaries,
     shiftMode,
     showCorrectionBanner,
     suppressedAutocorrectWord,
+    textShortcuts,
   ]);
 
   const handleBackspace = useCallback(() => {
@@ -3229,6 +3298,10 @@ export default function App() {
                   onChangeKeyboardHeight={setKeyboardHeight}
                   settings={settings}
                   onUpdateSetting={handleUpdateSetting}
+                  textShortcuts={textShortcuts}
+                  onUpsertTextShortcut={handleUpsertTextShortcut}
+                  onRemoveTextShortcut={handleRemoveTextShortcut}
+                  onResetTextShortcuts={handleResetTextShortcuts}
                 />
               </div>
             </div>

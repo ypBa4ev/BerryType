@@ -121,9 +121,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            var textShortcuts by remember { mutableStateOf(BerryPrefs.loadTextShortcuts(context)) }
+            var newShortcutTrigger by remember { mutableStateOf("") }
+            var newShortcutReplacement by remember { mutableStateOf("") }
+            var shortcutError by remember { mutableStateOf<String?>(null) }
+
             LaunchedEffect(prefReloadTick) {
                 learnedWords = BerryPrefs.loadLearnedWords(context)
                 externalDicts = BerryPrefs.loadExternalDictionaries(context)
+                textShortcuts = BerryPrefs.loadTextShortcuts(context)
                 contactsGranted = BerryPrefs.hasContactsPermission(context)
                 cachedContactNames = BerryPrefs.loadCachedContactNames(context)
                 audioGranted = BerryPrefs.hasAudioPermission(context)
@@ -800,108 +806,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        // Material You Theme, Height & Language Switch Card
-                        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Text(
-                                    text = "Тема Material You и размеры",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-
-                                // Monet palette chips
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    listOf(
-                                        MonetSeed.SAGE to Color(0xFF2D6A4F),
-                                        MonetSeed.COBALT to Color(0xFF1D4ED8),
-                                        MonetSeed.TERRACOTTA to Color(0xFFB4431E),
-                                        MonetSeed.AMETHYST to Color(0xFF6D28D9),
-                                        MonetSeed.GRAPHITE to Color(0xFF3F3F46),
-                                        MonetSeed.SYSTEM to MaterialTheme.colorScheme.primary
-                                    ).forEach { (seed, swatch) ->
-                                        val selected = settings.monetSeed == seed
-                                        Column(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .border(
-                                                    width = if (selected) 2.dp else 1.dp,
-                                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                                    shape = RoundedCornerShape(10.dp)
-                                                )
-                                                .clickable { update(settings.copy(monetSeed = seed)) }
-                                                .padding(vertical = 8.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(16.dp)
-                                                    .clip(CircleShape)
-                                                    .background(swatch)
-                                            )
-                                            Text(text = seed.titleRu, fontSize = 9.sp, maxLines = 1)
-                                        }
-                                    }
-                                }
-
-                                // Light / Dark / AMOLED / System
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    ThemeMode.entries.forEach { mode ->
-                                        FilterChip(
-                                            selected = settings.themeMode == mode,
-                                            onClick = { update(settings.copy(themeMode = mode)) },
-                                            label = { Text(mode.titleRu, fontSize = 11.sp, maxLines = 1) }
-                                        )
-                                    }
-                                }
-
-                                SettingSwitchRow(
-                                    title = "Физическая эмуляция клавиш",
-                                    subtitle = "Металлические лады (frets) и объёмные клавиши BlackBerry",
-                                    checked = settings.physicalEmulation
-                                ) { update(settings.copy(physicalEmulation = it)) }
-
-                                Column {
-                                    Text(
-                                        text = "Высота клавиатуры: ${settings.keyboardHeightPercent}%",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    Slider(
-                                        value = settings.keyboardHeightPercent.toFloat(),
-                                        onValueChange = {
-                                            val stepped = ((it / 5f).roundToInt() * 5).coerceIn(80, 130)
-                                            update(settings.copy(keyboardHeightPercent = stepped))
-                                        },
-                                        valueRange = 80f..130f,
-                                        steps = 9
-                                    )
-                                }
-
-                                Text("Переключение языка (RU / EN)", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    LangSwitchMode.entries.forEach { mode ->
-                                        FilterChip(
-                                            selected = settings.langSwitchMode == mode,
-                                            onClick = { update(settings.copy(langSwitchMode = mode)) },
-                                            label = { Text(mode.titleRu, fontSize = 11.sp) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // BlackBerry Keyboard Settings (6 Tabs)
+                        // BlackBerry Keyboard Settings (7 Tabs)
                         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                             Column(
                                 modifier = Modifier.padding(14.dp),
@@ -918,8 +823,9 @@ class MainActivity : ComponentActivity() {
                                     Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Отклик", fontSize = 12.sp) })
                                     Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Расширения", fontSize = 12.sp) })
                                     Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Словарь", fontSize = 12.sp) })
-                                    Tab(selected = selectedTab == 4, onClick = { selectedTab = 4 }, text = { Text("ИИ", fontSize = 12.sp) })
-                                    Tab(selected = selectedTab == 5, onClick = { selectedTab = 5 }, text = { Text("О приложении", fontSize = 12.sp) })
+                                    Tab(selected = selectedTab == 4, onClick = { selectedTab = 4 }, text = { Text("Темы и макет", fontSize = 12.sp) })
+                                    Tab(selected = selectedTab == 5, onClick = { selectedTab = 5 }, text = { Text("ИИ", fontSize = 12.sp) })
+                                    Tab(selected = selectedTab == 6, onClick = { selectedTab = 6 }, text = { Text("О приложении", fontSize = 12.sp) })
                                 }
 
                                 when (selectedTab) {
@@ -1172,6 +1078,164 @@ class MainActivity : ComponentActivity() {
                                             "Передвиньте виртуальную клавиатуру влево или вправо, чтобы получить доступ к цифровой панели и быстрым фразам.",
                                             settings.swipeExtensionsEnabled
                                         ) { update(settings.copy(swipeExtensionsEnabled = it)) }
+
+                                        HorizontalDivider()
+
+                                        SettingSwitchRow(
+                                            "Текстовые сокращения (автозамена)",
+                                            "Подстановка текста по триггеру и пробелу (например: почт → e-mail, тел → номер)",
+                                            settings.textShortcutsEnabled
+                                        ) { update(settings.copy(textShortcutsEnabled = it)) }
+
+                                        if (settings.textShortcutsEnabled) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    OutlinedTextField(
+                                                        value = newShortcutTrigger,
+                                                        onValueChange = {
+                                                            newShortcutTrigger = it
+                                                            shortcutError = null
+                                                        },
+                                                        label = { Text("Триггер", fontSize = 11.sp) },
+                                                        singleLine = true,
+                                                        modifier = Modifier.weight(0.38f)
+                                                    )
+                                                    OutlinedTextField(
+                                                        value = newShortcutReplacement,
+                                                        onValueChange = {
+                                                            newShortcutReplacement = it
+                                                            shortcutError = null
+                                                        },
+                                                        label = { Text("Замена", fontSize = 11.sp) },
+                                                        singleLine = true,
+                                                        modifier = Modifier.weight(0.62f)
+                                                    )
+                                                }
+                                                if (shortcutError != null) {
+                                                    Text(
+                                                        text = shortcutError ?: "",
+                                                        fontSize = 11.sp,
+                                                        color = MaterialTheme.colorScheme.error
+                                                    )
+                                                }
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Button(
+                                                        onClick = {
+                                                            val trig = BerryPrefs.normalizeShortcutTrigger(newShortcutTrigger)
+                                                            val rep = newShortcutReplacement.trim().take(500)
+                                                            if (trig.isEmpty()) {
+                                                                shortcutError = "Введите короткий триггер без пробелов"
+                                                            } else if (rep.isEmpty()) {
+                                                                shortcutError = "Введите текст подстановки"
+                                                            } else {
+                                                                val idx = textShortcuts.indexOfFirst { it.trigger == trig }
+                                                                val next = if (idx >= 0) {
+                                                                    textShortcuts.toMutableList().apply {
+                                                                        this[idx] = this[idx].copy(trigger = trig, replacement = rep)
+                                                                    }
+                                                                } else {
+                                                                    listOf(
+                                                                        TextShortcut(
+                                                                            id = "sc-${System.currentTimeMillis()}",
+                                                                            trigger = trig,
+                                                                            replacement = rep
+                                                                        )
+                                                                    ) + textShortcuts
+                                                                }
+                                                                textShortcuts = next
+                                                                BerryPrefs.saveTextShortcuts(context, next)
+                                                                newShortcutTrigger = ""
+                                                                newShortcutReplacement = ""
+                                                                shortcutError = null
+                                                            }
+                                                        }
+                                                    ) {
+                                                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text("Добавить", fontSize = 12.sp)
+                                                    }
+                                                    TextButton(
+                                                        onClick = {
+                                                            val defaults = BerryPrefs.DEFAULT_TEXT_SHORTCUTS
+                                                            textShortcuts = defaults
+                                                            BerryPrefs.saveTextShortcuts(context, defaults)
+                                                            shortcutError = null
+                                                        }
+                                                    ) {
+                                                        Text("Сбросить примеры", fontSize = 11.sp)
+                                                    }
+                                                }
+                                                if (textShortcuts.isEmpty()) {
+                                                    Text(
+                                                        text = "Список сокращений пуст. Добавьте первое правило выше.",
+                                                        fontSize = 11.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                } else {
+                                                    textShortcuts.forEach { rule ->
+                                                        Surface(
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            tonalElevation = 1.dp,
+                                                            modifier = Modifier.fillMaxWidth()
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .clickable {
+                                                                        newShortcutTrigger = rule.trigger
+                                                                        newShortcutReplacement = rule.replacement
+                                                                        shortcutError = null
+                                                                    }
+                                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = rule.trigger,
+                                                                    fontSize = 12.sp,
+                                                                    fontWeight = FontWeight.SemiBold
+                                                                )
+                                                                Text(
+                                                                    text = "→",
+                                                                    fontSize = 12.sp,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                                )
+                                                                Text(
+                                                                    text = rule.replacement,
+                                                                    fontSize = 12.sp,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                    modifier = Modifier.weight(1f)
+                                                                )
+                                                                IconButton(
+                                                                    onClick = {
+                                                                        val next = textShortcuts.filterNot { it.id == rule.id }
+                                                                        textShortcuts = next
+                                                                        BerryPrefs.saveTextShortcuts(context, next)
+                                                                    },
+                                                                    modifier = Modifier.size(28.dp)
+                                                                ) {
+                                                                    Icon(
+                                                                        Icons.Rounded.Delete,
+                                                                        contentDescription = "Удалить",
+                                                                        modifier = Modifier.size(16.dp)
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
 
                                     3 -> {
@@ -1626,6 +1690,108 @@ class MainActivity : ComponentActivity() {
 
                                     4 -> {
                                         Text(
+                                            text = "Динамическая тема Material You",
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Палитра Monet синхронизирует клавиши, лады и подсказки с обоями Android",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+
+                                        // Light / Dark / AMOLED / System
+                                        Row(
+                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            ThemeMode.entries.forEach { mode ->
+                                                FilterChip(
+                                                    selected = settings.themeMode == mode,
+                                                    onClick = { update(settings.copy(themeMode = mode)) },
+                                                    label = { Text(mode.titleRu, fontSize = 11.sp, maxLines = 1) }
+                                                )
+                                            }
+                                        }
+
+                                        // Monet palette chips
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            listOf(
+                                                MonetSeed.SAGE to Color(0xFF2D6A4F),
+                                                MonetSeed.COBALT to Color(0xFF1D4ED8),
+                                                MonetSeed.TERRACOTTA to Color(0xFFB4431E),
+                                                MonetSeed.AMETHYST to Color(0xFF6D28D9),
+                                                MonetSeed.GRAPHITE to Color(0xFF3F3F46),
+                                                MonetSeed.SYSTEM to MaterialTheme.colorScheme.primary
+                                            ).forEach { (seed, swatch) ->
+                                                val selected = settings.monetSeed == seed
+                                                Column(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .border(
+                                                            width = if (selected) 2.dp else 1.dp,
+                                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                                            shape = RoundedCornerShape(10.dp)
+                                                        )
+                                                        .clickable { update(settings.copy(monetSeed = seed)) }
+                                                        .padding(vertical = 8.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(16.dp)
+                                                            .clip(CircleShape)
+                                                            .background(swatch)
+                                                    )
+                                                    Text(text = seed.titleRu, fontSize = 9.sp, maxLines = 1)
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalDivider()
+
+                                        SettingSwitchRow(
+                                            title = "Физическая эмуляция клавиш",
+                                            subtitle = "Металлические лады (frets) и объёмные клавиши BlackBerry",
+                                            checked = settings.physicalEmulation
+                                        ) { update(settings.copy(physicalEmulation = it)) }
+
+                                        Column {
+                                            Text(
+                                                text = "Высота клавиатуры: ${settings.keyboardHeightPercent}%",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                            Slider(
+                                                value = settings.keyboardHeightPercent.toFloat(),
+                                                onValueChange = {
+                                                    val stepped = ((it / 5f).roundToInt() * 5).coerceIn(80, 130)
+                                                    update(settings.copy(keyboardHeightPercent = stepped))
+                                                },
+                                                valueRange = 80f..130f,
+                                                steps = 9
+                                            )
+                                        }
+
+                                        Text("Переключение языка (RU / EN)", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            LangSwitchMode.entries.forEach { mode ->
+                                                FilterChip(
+                                                    selected = settings.langSwitchMode == mode,
+                                                    onClick = { update(settings.copy(langSwitchMode = mode)) },
+                                                    label = { Text(mode.titleRu, fontSize = 11.sp) }
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    5 -> {
+                                        Text(
                                             text = "ИИ-предиктивный ввод (Gemini)",
                                             fontSize = 14.sp,
                                             fontWeight = FontWeight.SemiBold
@@ -1761,7 +1927,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
 
-                                    5 -> {
+                                    6 -> {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,

@@ -28,6 +28,7 @@ export interface KeyboardSettings {
   oneHandedMode: OneHandedMode;
   swipeSensitivity: SwipeSensitivity;
   keyboardLayoutMode: KeyboardLayoutMode;
+  textShortcutsEnabled: boolean;
 }
 
 export const DEFAULT_KEYBOARD_SETTINGS: KeyboardSettings = {
@@ -49,6 +50,7 @@ export const DEFAULT_KEYBOARD_SETTINGS: KeyboardSettings = {
   oneHandedMode: 'off',
   swipeSensitivity: 'medium',
   keyboardLayoutMode: 'qwerty',
+  textShortcutsEnabled: true,
 };
 
 export function shouldAutoCapitalize(textBeforeCursor: string): boolean {

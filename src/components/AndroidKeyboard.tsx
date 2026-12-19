@@ -2023,7 +2023,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                       <div
                         data-testid="flick-prediction-chip"
                         aria-hidden="true"
-                        className="pointer-events-none select-none absolute left-1/2 z-20 flex items-center justify-center px-[5px] py-[1px] rounded-[4px] font-semibold leading-none whitespace-nowrap text-center shadow-sm transition-transform duration-150"
+                        className="pointer-events-none select-none absolute left-1/2 z-20 flex items-center justify-center px-[8px] py-[2px] rounded-[6px] font-semibold leading-none whitespace-nowrap text-center shadow transition-transform duration-150"
                         style={{
                           top: `${metrics.flickTopOffsetPx}px`,
                           fontSize: `${metrics.flickFontPx}px`,
@@ -2050,7 +2050,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                         <div
                           data-testid="space-learn-chip"
                           aria-hidden="true"
-                          className="pointer-events-none select-none absolute left-1/2 z-20 flex items-center justify-center px-[6px] py-[1px] rounded-[4px] font-semibold leading-none whitespace-nowrap text-center shadow-sm transition-transform duration-150"
+                          className="pointer-events-none select-none absolute left-1/2 z-20 flex items-center justify-center px-[9px] py-[2px] rounded-[6px] font-semibold leading-none whitespace-nowrap text-center shadow transition-transform duration-150"
                           style={{
                             top: `${metrics.flickTopOffsetPx}px`,
                             fontSize: `${metrics.flickFontPx}px`,

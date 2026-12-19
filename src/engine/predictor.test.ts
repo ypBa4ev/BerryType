@@ -129,6 +129,14 @@ test('computeKeyboardMetrics clamps bounds and scales keys, letters, and alt cha
   assert.ok(compact.altFontPx <= standard.altFontPx && standard.altFontPx < tall.altFontPx);
   assert.ok(compact.iconSizePx < standard.iconSizePx && standard.iconSizePx < tall.iconSizePx);
   assert.ok(compact.rowGapPx < standard.rowGapPx && standard.rowGapPx < tall.rowGapPx);
+  assert.equal(standard.flickFontPx, 18);
+  assert.ok(compact.flickFontPx >= 16 && standard.flickFontPx <= 20 && tall.flickFontPx <= 20);
+  // Chip bottom (topOffset + flickFont + 4px vertical pad) must stay above the centered letter engraving box
+  for (const m of [compact, standard, tall]) {
+    const chipBottom = m.flickTopOffsetPx + m.flickFontPx + 4;
+    const letterTop = (m.keyHeightPx - m.letterFontPx) / 2;
+    assert.ok(chipBottom <= letterTop, `flick chip bottom (${chipBottom}) must clear letter top (${letterTop}) at ${m.heightPercent}%`);
+  }
 });
 
 test('shouldAutoCapitalize and applyDoubleSpacePeriod follow BlackBerry rules', () => {
