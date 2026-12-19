@@ -1,0 +1,60 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+@custom-variant amoled (&:where(.amoled, .amoled *));
+
+html.amoled,
+html.amoled body {
+  background-color: #000000 !important;
+}
+
+html.amoled .dark\:bg-slate-950,
+html.amoled .dark\:bg-slate-900,
+html.amoled .dark\:bg-slate-900\/90,
+html.amoled .dark\:bg-slate-900\/85 {
+  background-color: #09090b !important;
+}
+
+html.amoled .dark\:bg-slate-800,
+html.amoled .dark\:bg-slate-800\/60,
+html.amoled .dark\:bg-slate-800\/50 {
+  background-color: #121215 !important;
+}
+
+html.amoled .dark\:border-slate-800,
+html.amoled .dark\:border-slate-700 {
+  border-color: #202024 !important;
+}
+
+html.amoled header {
+  background-color: rgba(0, 0, 0, 0.92) !important;
+}
+
+@layer base {
+  :root {
+    --font-display: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-sans: "DM Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

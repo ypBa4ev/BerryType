@@ -1,0 +1,3549 @@
+export const KOTLIN_BERRY_PREFS = `package dev.berrytype.ime
+
+import android.Manifest
+import android.content.Context
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.provider.ContactsContract
+import org.json.JSONArray
+import org.json.JSONObject
+
+enum class MonetSeed(val id: String, val titleRu: String) {
+    SAGE("sage", "Шалфей"),
+    COBALT("cobalt", "Кобальт"),
+    TERRACOTTA("terracotta", "Терракота"),
+    AMETHYST("amethyst", "Аметист"),
+    GRAPHITE("graphite", "Графит"),
+    SYSTEM("system", "Системная")
+}
+
+enum class ThemeMode(val id: String, val titleRu: String) {
+    SYSTEM("system", "Система"),
+    LIGHT("light", "Светлая"),
+    DARK("dark", "Тёмная"),
+    AMOLED("amoled", "AMOLED")
+}
+
+enum class LangSwitchMode(val id: String, val titleRu: String) {
+    BUTTON("button", "Кнопка"),
+    SWIPE("swipe", "Свайп по пробелу"),
+    BOTH("both", "Оба")
+}
+
+data class BerrySettings(
+    val monetSeed: MonetSeed = MonetSeed.SAGE,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val physicalEmulation: Boolean = true,
+    val keyboardHeightPercent: Int = 100,
+    val langSwitchMode: LangSwitchMode = LangSwitchMode.BOTH,
+    val isRussian: Boolean = true,
+
+    // 1. Прогнозирование и исправление
+    val autoCorrect: Boolean = true,
+    val autoCapitalize: Boolean = true,
+    val doubleSpacePeriod: Boolean = true,
+    val emojiPrediction: Boolean = true,
+    val userDictionaries: Boolean = true,
+    val suggestContactNames: Boolean = true,
+
+    // 2. Обратная связь по нажатию клавиш
+    val hapticEnabled: Boolean = true,
+    val hapticDurationMs: Int = 0, // 0 = системное по умолчанию
+    val soundEnabled: Boolean = true,
+    val soundVolume: Int = 8, // 1..10
+    val keyMagnification: Boolean = true,
+    val popupDismissDelayMs: Int = 0,
+
+    // 3. Расширения клавиатуры
+    val showQuickModesBar: Boolean = true,
+    val swipeExtensionsEnabled: Boolean = true,
+    val numberRowEnabled: Boolean = false,
+    val oneHandedMode: String = "off", // "off" | "left" | "right"
+    val swipeSensitivity: String = "medium", // "low" | "medium" | "high"
+    val keyboardLayoutMode: String = "qwerty", // "qwerty" | "t9"
+
+    // 4. Обновления из GitHub
+    val githubRepo: String = "ypBa4ev/BerryType",
+
+    // 5. ИИ-предиктивный ввод (Gemini), XT9 и голосовой ввод
+    val aiEnabled: Boolean = true,
+    val aiTone: String = "casual", // "casual" | "work" | "concise"
+    val geminiApiKey: String = "",
+    val voiceMode: String = "smart", // "smart" | "gemini_audio"
+    val xt9Enabled: Boolean = true
+)
+
+data class ExternalDictionary(
+    val id: String,
+    val name: String,
+    val lang: String, // "ru" | "en" | "all"
+    val enabled: Boolean,
+    val words: List<String>,
+    val sourceType: String // "file" | "url" | "custom" | "pack"
+)
+
+data class ClipboardEntry(
+    val text: String,
+    val pinned: Boolean = false
+)
+
+object BerryPrefs {
+    private const val PREFS_NAME = "berrytype_prefs_v2"
+    private const val SEP = "\\u001F"
+
+    private fun prefs(context: Context): SharedPreferences =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun registerListener(
+        context: Context,
+        listener: SharedPreferences.OnSharedPreferenceChangeListener
+    ) {
+        prefs(context).registerOnSharedPreferenceChangeListener(listener)
+    }
+
+    fun unregisterListener(
+        context: Context,
+        listener: SharedPreferences.OnSharedPreferenceChangeListener
+    ) {
+        prefs(context).unregisterOnSharedPreferenceChangeListener(listener)
+    }
+
+    fun loadSettings(context: Context): BerrySettings {
+        val p = prefs(context)
+        val seedId = p.getString("monet_seed", MonetSeed.SAGE.id)
+        val themeId = p.getString("theme_mode", ThemeMode.SYSTEM.id)
+        val switchId = p.getString("lang_switch", LangSwitchMode.BOTH.id)
+        return BerrySettings(
+            monetSeed = MonetSeed.entries.find { it.id == seedId } ?: MonetSeed.SAGE,
+            themeMode = ThemeMode.entries.find { it.id == themeId } ?: ThemeMode.SYSTEM,
+            physicalEmulation = p.getBoolean("physical_emulation", true),
+            keyboardHeightPercent = p.getInt("keyboard_height", 100).coerceIn(80, 130),
+            langSwitchMode = LangSwitchMode.entries.find { it.id == switchId } ?: LangSwitchMode.BOTH,
+            isRussian = p.getBoolean("is_russian", true),
+            autoCorrect = p.getBoolean("auto_correct", true),
+            autoCapitalize = p.getBoolean("auto_capitalize", true),
+            doubleSpacePeriod = p.getBoolean("double_space_period", true),
+            emojiPrediction = p.getBoolean("emoji_prediction", true),
+            userDictionaries = p.getBoolean("user_dictionaries", true),
+            suggestContactNames = p.getBoolean("suggest_contact_names", true),
+            hapticEnabled = p.getBoolean("haptic_enabled", true),
+            hapticDurationMs = p.getInt("haptic_duration_ms", 0),
+            soundEnabled = p.getBoolean("sound_enabled", true),
+            soundVolume = p.getInt("sound_volume", 8).coerceIn(1, 10),
+            keyMagnification = p.getBoolean("key_magnification", true),
+            popupDismissDelayMs = p.getInt("popup_dismiss_delay_ms", 0),
+            showQuickModesBar = p.getBoolean("show_quick_modes_bar", true),
+            swipeExtensionsEnabled = p.getBoolean("swipe_extensions_enabled", true),
+            numberRowEnabled = p.getBoolean("number_row_enabled", false),
+            oneHandedMode = p.getString("one_handed_mode", "off")?.takeIf { it == "left" || it == "right" } ?: "off",
+            swipeSensitivity = p.getString("swipe_sensitivity", "medium")?.takeIf { it == "low" || it == "high" } ?: "medium",
+            keyboardLayoutMode = p.getString("keyboard_layout_mode", "qwerty")?.takeIf { it == "t9" } ?: "qwerty",
+            githubRepo = p.getString("github_repo", null)?.takeIf { it.isNotBlank() } ?: "ypBa4ev/BerryType",
+            aiEnabled = p.getBoolean("ai_enabled", true),
+            aiTone = p.getString("ai_tone", "casual") ?: "casual",
+            geminiApiKey = p.getString("gemini_api_key", "") ?: "",
+            voiceMode = p.getString("voice_mode", "smart")?.takeIf { it == "gemini_audio" } ?: "smart",
+            xt9Enabled = p.getBoolean("xt9_enabled", true)
+        )
+    }
+
+    fun saveSettings(context: Context, s: BerrySettings) {
+        prefs(context).edit()
+            .putString("monet_seed", s.monetSeed.id)
+            .putString("theme_mode", s.themeMode.id)
+            .putBoolean("physical_emulation", s.physicalEmulation)
+            .putInt("keyboard_height", s.keyboardHeightPercent.coerceIn(80, 130))
+            .putString("lang_switch", s.langSwitchMode.id)
+            .putBoolean("is_russian", s.isRussian)
+            .putBoolean("auto_correct", s.autoCorrect)
+            .putBoolean("auto_capitalize", s.autoCapitalize)
+            .putBoolean("double_space_period", s.doubleSpacePeriod)
+            .putBoolean("emoji_prediction", s.emojiPrediction)
+            .putBoolean("user_dictionaries", s.userDictionaries)
+            .putBoolean("suggest_contact_names", s.suggestContactNames)
+            .putBoolean("haptic_enabled", s.hapticEnabled)
+            .putInt("haptic_duration_ms", s.hapticDurationMs)
+            .putBoolean("sound_enabled", s.soundEnabled)
+            .putInt("sound_volume", s.soundVolume.coerceIn(1, 10))
+            .putBoolean("key_magnification", s.keyMagnification)
+            .putInt("popup_dismiss_delay_ms", s.popupDismissDelayMs)
+            .putBoolean("show_quick_modes_bar", s.showQuickModesBar)
+            .putBoolean("swipe_extensions_enabled", s.swipeExtensionsEnabled)
+            .putBoolean("number_row_enabled", s.numberRowEnabled)
+            .putString("one_handed_mode", if (s.oneHandedMode == "left" || s.oneHandedMode == "right") s.oneHandedMode else "off")
+            .putString("swipe_sensitivity", if (s.swipeSensitivity == "low" || s.swipeSensitivity == "high") s.swipeSensitivity else "medium")
+            .putString("keyboard_layout_mode", if (s.keyboardLayoutMode == "t9") "t9" else "qwerty")
+            .putString("github_repo", s.githubRepo.trim())
+            .putBoolean("ai_enabled", s.aiEnabled)
+            .putString("ai_tone", s.aiTone)
+            .putString("gemini_api_key", s.geminiApiKey.trim())
+            .putString("voice_mode", if (s.voiceMode == "gemini_audio") "gemini_audio" else "smart")
+            .putBoolean("xt9_enabled", s.xt9Enabled)
+            .apply()
+    }
+
+    fun loadRecentEmojis(context: Context): List<String> {
+        val raw = prefs(context).getString("recent_emojis", null)
+        if (raw.isNullOrBlank()) return BerryEngine.DEFAULT_POPULAR_EMOJIS
+        return raw.split(SEP).filter { it.isNotBlank() }
+    }
+
+    fun pushRecentEmoji(context: Context, emoji: String): List<String> {
+        val cur = loadRecentEmojis(context)
+        val next = (listOf(emoji) + cur.filter { it != emoji }).take(24)
+        prefs(context).edit().putString("recent_emojis", next.joinToString(SEP)).apply()
+        return next
+    }
+
+    fun loadLearnedWords(context: Context): List<String> {
+        val raw = prefs(context).getString("learned_words", null) ?: return emptyList()
+        return raw.split(SEP).filter { it.isNotBlank() }
+    }
+
+    fun learnWord(context: Context, word: String, force: Boolean = false): List<String> {
+        val clean = word.trim().lowercase()
+        val minLen = if (force) 2 else 3
+        if (clean.length < minLen || clean.contains(' ')) return loadLearnedWords(context)
+        val cur = loadLearnedWords(context)
+        val next = (listOf(clean) + cur.filter { !it.equals(clean, ignoreCase = true) }).take(150)
+        prefs(context).edit().putString("learned_words", next.joinToString(SEP)).apply()
+        return next
+    }
+
+    fun removeLearnedWord(context: Context, word: String): List<String> {
+        val target = word.trim().lowercase()
+        val next = loadLearnedWords(context).filter { !it.equals(target, ignoreCase = true) }
+        prefs(context).edit().putString("learned_words", next.joinToString(SEP)).apply()
+        return next
+    }
+
+    fun clearLearnedWords(context: Context) {
+        prefs(context).edit().remove("learned_words").apply()
+    }
+
+    fun loadLearnedBigrams(context: Context): Map<String, Map<String, Int>> {
+        val raw = prefs(context).getString("learned_bigrams_json", null) ?: return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            val out = LinkedHashMap<String, Map<String, Int>>()
+            val keys = root.keys()
+            while (keys.hasNext() && out.size < 200) {
+                val prev = keys.next().trim().lowercase()
+                if (prev.length < 2) continue
+                val childObj = root.optJSONObject(prev) ?: continue
+                val nextMap = LinkedHashMap<String, Int>()
+                val cKeys = childObj.keys()
+                while (cKeys.hasNext() && nextMap.size < 12) {
+                    val nw = cKeys.next().trim().lowercase()
+                    val cnt = childObj.optInt(nw, 0)
+                    if (nw.length >= 2 && cnt > 0) nextMap[nw] = cnt
+                }
+                if (nextMap.isNotEmpty()) out[prev] = nextMap
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    fun recordBigram(context: Context, prevWord: String, nextWord: String): Map<String, Map<String, Int>> {
+        val p = prevWord.trim().lowercase()
+        val n = nextWord.trim().lowercase()
+        val cur = loadLearnedBigrams(context)
+        if (p.length < 2 || n.length < 2 || p.contains(' ') || n.contains(' ')) return cur
+        val updated = LinkedHashMap<String, MutableMap<String, Int>>()
+        for ((k, v) in cur) {
+            if (k != p) updated[k] = v.toMutableMap()
+        }
+        val bucket = (cur[p] ?: emptyMap()).toMutableMap()
+        bucket[n] = (bucket[n] ?: 0) + 1
+        val topNext = bucket.entries.sortedByDescending { it.value }.take(12).associate { it.key to it.value }.toMutableMap()
+        val finalMap = LinkedHashMap<String, Map<String, Int>>()
+        finalMap[p] = topNext
+        for ((k, v) in updated) {
+            if (finalMap.size >= 200) break
+            finalMap[k] = v
+        }
+        val root = JSONObject()
+        for ((k, v) in finalMap) {
+            val child = JSONObject()
+            for ((nw, cnt) in v) child.put(nw, cnt)
+            root.put(k, child)
+        }
+        prefs(context).edit().putString("learned_bigrams_json", root.toString()).apply()
+        return finalMap
+    }
+
+    fun getLearnedNextWords(
+        bigrams: Map<String, Map<String, Int>>,
+        prevWord: String,
+        limit: Int = 6
+    ): List<Pair<String, Int>> {
+        val key = prevWord.trim().lowercase()
+        if (key.isEmpty()) return emptyList()
+        val map = bigrams[key] ?: return emptyList()
+        return map.entries.sortedByDescending { it.value }.take(limit).map { it.key to it.value }
+    }
+
+    fun normalizeDictionaryWord(raw: String): String? {
+        val cleaned = raw.trim()
+            .trim { !it.isLetter() }
+            .lowercase()
+        if (cleaned.length < 2 || cleaned.length > 48) return null
+        if (cleaned.any { it.isWhitespace() }) return null
+        if (!Regex("^[a-zA-Zа-яА-ЯёЁ'-]+$").matches(cleaned)) return null
+        if (cleaned.count { it.isLetter() } < 2) return null
+        return cleaned
+    }
+
+    fun parseDictionaryText(rawText: String, fileName: String = ""): List<String> {
+        val trimmed = rawText.replace("\\uFEFF", "").trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val lowerName = fileName.lowercase()
+        val seen = LinkedHashSet<String>()
+
+        fun pushToken(token: String) {
+            if (seen.size >= 5000) return
+            normalizeDictionaryWord(token)?.let { seen.add(it) }
+        }
+
+        if (lowerName.endsWith(".json") || trimmed.startsWith("[") || trimmed.startsWith("{")) {
+            try {
+                if (trimmed.startsWith("[")) {
+                    val arr = JSONArray(trimmed)
+                    for (i in 0 until arr.length()) {
+                        val item = arr.opt(i)
+                        if (item is String) pushToken(item)
+                        else if (item is JSONObject) {
+                            val w = item.optString("word").ifEmpty { item.optString("term") }
+                            if (w.isNotEmpty()) pushToken(w)
+                        }
+                    }
+                } else {
+                    val obj = JSONObject(trimmed)
+                    val arr = obj.optJSONArray("words")
+                        ?: obj.optJSONArray("terms")
+                        ?: obj.optJSONArray("dictionary")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            pushToken(arr.optString(i))
+                        }
+                    } else {
+                        val keys = obj.keys()
+                        while (keys.hasNext()) pushToken(keys.next())
+                    }
+                }
+                if (seen.isNotEmpty()) return seen.toList()
+            } catch (_: Exception) {
+                // Fall back to line-based parsing
+            }
+        }
+
+        val lines = trimmed.lines()
+        val isDic = lowerName.endsWith(".dic") ||
+            (lines.size > 1 && lines[0].trim().all { it.isDigit() } && lines.drop(1).take(5).any { it.contains('/') })
+        val isTabular = lowerName.endsWith(".csv") || lowerName.endsWith(".tsv")
+
+        for ((idx, rawLine) in lines.withIndex()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            if (idx == 0 && line.all { it.isDigit() }) continue
+            if (line.startsWith("#") || line.startsWith("//")) continue
+            if (isDic) {
+                val primary = line.split(Regex("\\\\s+")).firstOrNull()?.substringBefore('/') ?: ""
+                pushToken(primary)
+                continue
+            }
+            if (isTabular) {
+                val cells = line.split(Regex("[\\t,;]+"))
+                val first = cells.firstOrNull()?.trim { it == '"' || it == ' ' || it.code == 39 } ?: ""
+                if (idx == 0 && first.lowercase() in listOf("word", "words", "term", "слово", "слова")) continue
+                for (cell in cells) {
+                    pushToken(cell.trim { it == '"' || it == ' ' || it.code == 39 })
+                }
+                continue
+            }
+            for (token in line.split(Regex("[\\\\s,;|\\t]+"))) {
+                pushToken(token)
+            }
+        }
+        return seen.toList()
+    }
+
+    fun detectDictionaryLanguage(words: List<String>): String {
+        var ruCount = 0
+        var enCount = 0
+        for (w in words.take(120)) {
+            if (w.any { it in 'а'..'я' || it in 'А'..'Я' || it == 'ё' || it == 'Ё' }) ruCount++
+            if (w.any { it in 'a'..'z' || it in 'A'..'Z' }) enCount++
+        }
+        val total = ruCount + enCount
+        if (total == 0) return "all"
+        if (ruCount >= 2 && enCount >= 2 && kotlin.math.min(ruCount, enCount).toFloat() / total >= 0.2f) {
+            return "all"
+        }
+        return if (ruCount >= enCount) "ru" else "en"
+    }
+
+    val BUILTIN_EXTERNAL_DICTS: List<ExternalDictionary> = listOf(
+        ExternalDictionary(
+            id = "pack-it-dev",
+            name = "IT и разработка",
+            lang = "all",
+            enabled = true,
+            sourceType = "pack",
+            words = listOf(
+                "репозиторий", "коммит", "деплой", "микросервис", "бэкенд", "фронтенд",
+                "рефакторинг", "асинхронный", "контейнер", "кубернетес", "докер",
+                "тайпскрипт", "котлин", "композиция", "пулреквест", "дебаггер",
+                "профайлер", "кэширование", "вебхук", "линтинг", "пайплайн",
+                "эндпоинт", "скриншот", "кластер", "миграция", "роутинг", "автотест",
+                "фреймворк", "нейросеть", "промпт", "эмбеддинг", "токен", "валидация",
+                "backend", "frontend", "refactor", "kubernetes", "typescript",
+                "coroutine", "composable", "webhook", "endpoint", "payload",
+                "middleware", "deploy", "hotfix", "linter", "changelog", "codebase"
+            )
+        ),
+        ExternalDictionary(
+            id = "pack-medicine-ru",
+            name = "Медицина и фарма",
+            lang = "ru",
+            enabled = true,
+            sourceType = "pack",
+            words = listOf(
+                "терапевт", "кардиолог", "невролог", "анализы", "гемоглобин",
+                "антибиотик", "рецепт", "дозировка", "симптомы", "профилактика",
+                "диагностика", "вакцинация", "иммунитет", "томография", "ультразвук",
+                "электрокардиограмма", "метаболизм", "витамины", "аллерголог",
+                "педиатр", "эндокринолог", "ортопед", "офтальмолог", "стоматолог",
+                "реабилитация", "физиотерапия", "ингаляция", "сатурация", "биохимия",
+                "ферритин", "холестерин", "анамнез", "эпикриз", "госпитализация",
+                "стационар", "поликлиника", "амбулаторно", "консультация", "терапия"
+            )
+        ),
+        ExternalDictionary(
+            id = "pack-business-ru",
+            name = "Бизнес и право",
+            lang = "ru",
+            enabled = true,
+            sourceType = "pack",
+            words = listOf(
+                "контрагент", "накладная", "реквизиты", "бухгалтерия", "счет-фактура",
+                "доверенность", "арбитраж", "допсоглашение", "подписант", "претензия",
+                "аудит", "дебиторка", "кредиторка", "дивиденды", "инвестиции",
+                "капитализация", "оферта", "акцепт", "пролонгация", "расторжение",
+                "неустойка", "юрисконсульт", "комплаенс", "тендер", "котировка",
+                "бюджетирование", "рентабельность", "маржинальность", "франшиза",
+                "эквайринг", "инкассация", "декларация", "налогообложение",
+                "конфиденциальность", "субподряд", "лицензирование", "сертификация"
+            )
+        )
+    )
+
+    fun loadExternalDictionaries(context: Context): List<ExternalDictionary> {
+        val raw = prefs(context).getString("external_dictionaries_json", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<ExternalDictionary>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val wordsArr = obj.optJSONArray("words") ?: JSONArray()
+                val words = mutableListOf<String>()
+                for (j in 0 until wordsArr.length()) {
+                    val w = wordsArr.optString(j)
+                    if (w.isNotBlank()) words.add(w)
+                }
+                list.add(
+                    ExternalDictionary(
+                        id = obj.optString("id"),
+                        name = obj.optString("name"),
+                        lang = obj.optString("lang", "all"),
+                        enabled = obj.optBoolean("enabled", true),
+                        words = words,
+                        sourceType = obj.optString("sourceType", "custom")
+                    )
+                )
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveExternalDictionaries(context: Context, dicts: List<ExternalDictionary>) {
+        val arr = JSONArray()
+        for (dict in dicts) {
+            val obj = JSONObject().apply {
+                put("id", dict.id)
+                put("name", dict.name)
+                put("lang", dict.lang)
+                put("enabled", dict.enabled)
+                put("sourceType", dict.sourceType)
+                put("words", JSONArray(dict.words))
+            }
+            arr.put(obj)
+        }
+        prefs(context).edit().putString("external_dictionaries_json", arr.toString()).apply()
+    }
+
+    fun loadActiveExternalWords(context: Context, isRussian: Boolean): List<String> {
+        val targetLang = if (isRussian) "ru" else "en"
+        val seen = LinkedHashSet<String>()
+        for (dict in loadExternalDictionaries(context)) {
+            if (!dict.enabled) continue
+            if (dict.lang != "all" && dict.lang != targetLang) continue
+            for (w in dict.words) {
+                normalizeDictionaryWord(w)?.let { seen.add(it) }
+            }
+        }
+        return seen.toList()
+    }
+
+    fun loadQuickPhrases(context: Context, isRussian: Boolean): List<String> {
+        val key = if (isRussian) "quick_phrases_ru" else "quick_phrases_en"
+        val raw = prefs(context).getString(key, null)
+        if (raw == null) {
+            return if (isRussian) {
+                listOf(
+                    "Сейчас перезвоню",
+                    "Буду через 10 минут",
+                    "Отправил на почту, проверь пожалуйста",
+                    "Договорились, спасибо!",
+                    "На созвоне, напишу чуть позже",
+                    "Давай обсудим завтра утром"
+                )
+            } else {
+                listOf(
+                    "I will call you right back",
+                    "On my way, 10 mins out",
+                    "Sent to your email, please check",
+                    "Sounds good, thank you!",
+                    "In a meeting right now, text you soon"
+                )
+            }
+        }
+        return raw.split(SEP).filter { it.isNotBlank() }
+    }
+
+    fun saveQuickPhrases(context: Context, isRussian: Boolean, phrases: List<String>) {
+        val key = if (isRussian) "quick_phrases_ru" else "quick_phrases_en"
+        prefs(context).edit().putString(key, phrases.joinToString(SEP)).apply()
+    }
+
+    private fun sortClipboardEntries(entries: List<ClipboardEntry>): List<ClipboardEntry> {
+        val pinned = entries.filter { it.pinned }
+        val unpinned = entries.filter { !it.pinned }
+        return pinned + unpinned
+    }
+
+    private fun saveClipboardEntries(context: Context, entries: List<ClipboardEntry>) {
+        val arr = JSONArray()
+        for (entry in entries) {
+            arr.put(JSONObject().apply {
+                put("text", entry.text)
+                put("pinned", entry.pinned)
+            })
+        }
+        prefs(context).edit().putString("clipboard_entries_json", arr.toString()).apply()
+    }
+
+    fun loadClipboardEntries(context: Context): List<ClipboardEntry> {
+        val jsonRaw = prefs(context).getString("clipboard_entries_json", null)
+        if (!jsonRaw.isNullOrBlank()) {
+            val parsed = runCatching {
+                val arr = JSONArray(jsonRaw)
+                val seen = HashSet<String>()
+                val out = mutableListOf<ClipboardEntry>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val txt = obj.optString("text", "").trim()
+                    if (txt.isEmpty() || !seen.add(txt)) continue
+                    out.add(ClipboardEntry(text = txt, pinned = obj.optBoolean("pinned", false)))
+                }
+                sortClipboardEntries(out)
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        val legacyRaw = prefs(context).getString("clipboard_history", null) ?: return emptyList()
+        val seen = HashSet<String>()
+        val migrated = legacyRaw.split(SEP)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && seen.add(it) }
+            .map { ClipboardEntry(text = it, pinned = false) }
+        if (migrated.isNotEmpty()) {
+            saveClipboardEntries(context, migrated)
+        }
+        return migrated
+    }
+
+    fun loadClipboardHistory(context: Context): List<String> =
+        loadClipboardEntries(context).map { it.text }
+
+    fun pushClipboardItem(context: Context, text: String): List<ClipboardEntry> {
+        val clean = text.trim().take(2000)
+        val cur = loadClipboardEntries(context)
+        if (clean.isEmpty()) return cur
+        val existingPinned = cur.any { it.text == clean && it.pinned }
+        if (existingPinned) return cur
+        val pinned = cur.filter { it.pinned }
+        val unpinned = cur.filter { !it.pinned && it.text != clean }
+        val next = pinned + (listOf(ClipboardEntry(clean, pinned = false)) + unpinned).take(15)
+        saveClipboardEntries(context, next)
+        return next
+    }
+
+    fun togglePinClipboardItem(context: Context, text: String): List<ClipboardEntry> {
+        val clean = text.trim()
+        val cur = loadClipboardEntries(context)
+        if (clean.isEmpty()) return cur
+        val exists = cur.any { it.text == clean }
+        val updated = if (exists) {
+            cur.map { if (it.text == clean) it.copy(pinned = !it.pinned) else it }
+        } else {
+            listOf(ClipboardEntry(clean, pinned = true)) + cur
+        }
+        val next = sortClipboardEntries(updated)
+        saveClipboardEntries(context, next)
+        return next
+    }
+
+    fun addPinnedClipboardTemplate(context: Context, text: String): List<ClipboardEntry> {
+        val clean = text.trim()
+        val cur = loadClipboardEntries(context)
+        if (clean.isEmpty()) return cur
+        val next = sortClipboardEntries(
+            listOf(ClipboardEntry(clean, pinned = true)) + cur.filter { it.text != clean }
+        )
+        saveClipboardEntries(context, next)
+        return next
+    }
+
+    fun removeClipboardItem(context: Context, text: String): List<ClipboardEntry> {
+        val cur = loadClipboardEntries(context)
+        val next = cur.filter { it.text != text }
+        saveClipboardEntries(context, next)
+        return next
+    }
+
+    fun clearUnpinnedClipboardHistory(context: Context): List<ClipboardEntry> {
+        val next = loadClipboardEntries(context).filter { it.pinned }
+        saveClipboardEntries(context, next)
+        return next
+    }
+
+    fun hasContactsPermission(context: Context): Boolean {
+        return context.checkSelfPermission(Manifest.permission.READ_CONTACTS) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    fun hasAudioPermission(context: Context): Boolean {
+        return context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    fun parseContactDisplayNames(rawDisplayNames: List<String>, maxNames: Int = 400): List<String> {
+        val byLower = LinkedHashMap<String, String>()
+        val splitRegex = Regex("[\\\\s,.;:()\\\\[\\\\]\\"«»/\\\\\\\\|]+")
+        for (raw in rawDisplayNames) {
+            if (raw.isBlank()) continue
+            for (part in raw.split(splitRegex)) {
+                val token = part.trim { !it.isLetter() }
+                if (token.length < 2 || token.length > 40) continue
+                if (!token.all { it.isLetter() || it == '-' || it.code == 39 }) continue
+                if (token.count { it.isLetter() } < 2) continue
+                val lower = token.lowercase()
+                val existing = byLower[lower]
+                if (existing == null) {
+                    if (byLower.size >= maxNames) return byLower.values.toList()
+                    byLower[lower] = token
+                } else if (existing == lower && token != lower) {
+                    byLower[lower] = token
+                }
+            }
+        }
+        return byLower.values.toList()
+    }
+
+    fun loadCachedContactNames(context: Context): List<String> {
+        if (!hasContactsPermission(context)) return emptyList()
+        val raw = prefs(context).getString("device_contact_names", null) ?: return emptyList()
+        return raw.split(SEP).filter { it.isNotBlank() }
+    }
+
+    fun loadContactsLastSyncedAt(context: Context): Long {
+        return prefs(context).getLong("contacts_synced_at", 0L)
+    }
+
+    fun clearCachedContactNames(context: Context) {
+        prefs(context).edit()
+            .remove("device_contact_names")
+            .remove("contacts_synced_at")
+            .apply()
+    }
+
+    fun syncContactsFromDevice(context: Context): List<String> {
+        if (!hasContactsPermission(context)) {
+            clearCachedContactNames(context)
+            return emptyList()
+        }
+        val rawNames = ArrayList<String>()
+        try {
+            val projection = arrayOf(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY)
+            val sortOrder =
+                "\${ContactsContract.Contacts.STARRED} DESC, \${ContactsContract.Contacts.DISPLAY_NAME_PRIMARY} ASC"
+            context.contentResolver.query(
+                ContactsContract.Contacts.CONTENT_URI,
+                projection,
+                "\${ContactsContract.Contacts.DISPLAY_NAME_PRIMARY} IS NOT NULL",
+                null,
+                sortOrder
+            )?.use { cursor ->
+                val idx = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY)
+                while (idx >= 0 && cursor.moveToNext() && rawNames.size < 1200) {
+                    val value = cursor.getString(idx)
+                    if (!value.isNullOrBlank()) rawNames.add(value)
+                }
+            }
+        } catch (_: SecurityException) {
+            clearCachedContactNames(context)
+            return emptyList()
+        } catch (_: Exception) {
+            return loadCachedContactNames(context)
+        }
+        val parsed = parseContactDisplayNames(rawNames)
+        prefs(context).edit()
+            .putString("device_contact_names", parsed.joinToString(SEP))
+            .putLong("contacts_synced_at", System.currentTimeMillis())
+            .apply()
+        return parsed
+    }
+}
+`;
+
+export const KOTLIN_BERRY_THEME = `package dev.berrytype.ime
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.SoundPool
+import android.os.Build
+import android.os.VibrationAttributes
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.view.HapticFeedbackConstants
+import android.view.View
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+@Immutable
+data class BerryTokens(
+    val primary: Color,
+    val onPrimary: Color,
+    val primaryContainer: Color,
+    val onPrimaryContainer: Color,
+    val keyboardBg: Color,
+    val stripBg: Color,
+    val keyBg: Color,
+    val keyBorder: Color,
+    val keyShadow: Color,
+    val keyText: Color,
+    val keySubText: Color,
+    val actionKeyBg: Color,
+    val actionKeyText: Color,
+    val fretBar: Color,
+    val flickBg: Color,
+    val flickText: Color
+)
+
+@Immutable
+data class BerryMetrics(
+    val heightPercent: Int,
+    val keyHeight: Dp,
+    val numberRowHeight: Dp,
+    val rowGap: Dp,
+    val keyGap: Dp,
+    val rowsTopPad: Dp,
+    val rowTopPad: Dp,
+    val letterSp: TextUnit,
+    val actionSp: TextUnit,
+    val altSp: TextUnit,
+    val spaceLabelSp: TextUnit,
+    val flickSp: TextUnit,
+    val flickTopOffset: Dp,
+    val fretHeight: Dp,
+    val iconSize: Dp,
+    val emojiGridHeight: Dp
+) {
+    fun keysHeight(physicalEmulation: Boolean, numberRowEnabled: Boolean = false): Dp {
+        val fretSpace = if (physicalEmulation) (fretHeight * 3f + rowGap * 3f) else 0.dp
+        val numRowSpace = if (numberRowEnabled) {
+            numberRowHeight + rowTopPad + rowGap + if (physicalEmulation) (fretHeight + rowGap) else 0.dp
+        } else 0.dp
+        return rowsTopPad + (keyHeight * 4f) + (rowTopPad * 3f) + (rowGap * 3f) + fretSpace + numRowSpace
+    }
+
+    fun bodyHeight(physicalEmulation: Boolean, hasSubBar: Boolean, numberRowEnabled: Boolean = false): Dp {
+        val subBar = if (hasSubBar) 20.dp else 0.dp
+        return subBar + keysHeight(physicalEmulation, numberRowEnabled)
+    }
+}
+
+fun computeBerryMetrics(heightPercent: Int): BerryMetrics {
+    val clamped = heightPercent.coerceIn(80, 130)
+    val scale = clamped / 100f
+    val letter = (16f * scale.pow(0.85f)).roundToInt().coerceAtLeast(13)
+    val action = (12f * scale.pow(0.8f)).roundToInt().coerceAtLeast(10)
+    val alt = (9.5f * scale.pow(0.85f)).roundToInt().coerceAtLeast(8)
+    val spaceLabel = (11f * scale.pow(0.75f)).roundToInt().coerceAtLeast(9)
+    val flick = (9f * scale.pow(0.7f)).roundToInt().coerceIn(8, 10)
+    return BerryMetrics(
+        heightPercent = clamped,
+        keyHeight = (42f * scale).roundToInt().dp,
+        numberRowHeight = (42f * scale * 0.76f).roundToInt().coerceAtLeast(26).dp,
+        rowGap = 2.dp,
+        keyGap = when {
+            scale <= 0.9f -> 3.dp
+            scale >= 1.15f -> 5.dp
+            else -> 4.dp
+        },
+        rowsTopPad = (12f * scale).roundToInt().coerceAtLeast(10).dp,
+        rowTopPad = (4f * scale).roundToInt().coerceAtLeast(3).dp,
+        letterSp = letter.sp,
+        actionSp = action.sp,
+        altSp = alt.sp,
+        spaceLabelSp = spaceLabel.sp,
+        flickSp = flick.sp,
+        flickTopOffset = (-flick).dp,
+        fretHeight = if (scale >= 1.1f) 2.5.dp else 2.dp,
+        iconSize = (18f * scale.pow(0.8f)).roundToInt().dp,
+        emojiGridHeight = (186f * scale).roundToInt().coerceIn(150, 240).dp
+    )
+}
+
+fun resolveBerryTokens(
+    context: Context,
+    seed: MonetSeed,
+    dark: Boolean,
+    amoled: Boolean = false
+): BerryTokens {
+    val base = if (seed == MonetSeed.SYSTEM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val cs = if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        BerryTokens(
+            primary = cs.primary,
+            onPrimary = cs.onPrimary,
+            primaryContainer = cs.primaryContainer,
+            onPrimaryContainer = cs.onPrimaryContainer,
+            keyboardBg = if (dark) cs.surfaceContainerLowest else cs.surfaceContainerLow,
+            stripBg = if (dark) cs.surfaceContainerLow else cs.surfaceContainerHigh,
+            keyBg = if (dark) cs.surfaceContainerHigh else cs.surface,
+            keyBorder = if (dark) cs.outline.copy(alpha = 0.55f) else cs.outlineVariant,
+            keyShadow = Color(0xFF060807),
+            keyText = cs.onSurface,
+            keySubText = cs.onSurfaceVariant,
+            actionKeyBg = cs.secondaryContainer,
+            actionKeyText = cs.onSecondaryContainer,
+            fretBar = if (dark) cs.outline.copy(alpha = 0.72f) else cs.outline.copy(alpha = 0.65f),
+            flickBg = cs.primary,
+            flickText = cs.onPrimary
+        )
+    } else when (seed) {
+        MonetSeed.SAGE, MonetSeed.SYSTEM -> if (!dark) BerryTokens(
+            primary = Color(0xFF2D6A4F),
+            onPrimary = Color(0xFFFFFFFF),
+            primaryContainer = Color(0xFFB7E4C7),
+            onPrimaryContainer = Color(0xFF0A3622),
+            keyboardBg = Color(0xFFEAEFE9),
+            stripBg = Color(0xFFDCE5DC),
+            keyBg = Color(0xFFFDFEFD),
+            keyBorder = Color(0xFFC8D3C9),
+            keyShadow = Color(0xFFB5C2B7),
+            keyText = Color(0xFF162019),
+            keySubText = Color(0xFF536357),
+            actionKeyBg = Color(0xFFCFDAD1),
+            actionKeyText = Color(0xFF1F2D23),
+            fretBar = Color(0xFFBCC9BE),
+            flickBg = Color(0xFF2D6A4F),
+            flickText = Color(0xFFFFFFFF)
+        ) else BerryTokens(
+            primary = Color(0xFF74C69D),
+            onPrimary = Color(0xFF092A1B),
+            primaryContainer = Color(0xFF1F4E38),
+            onPrimaryContainer = Color(0xFFD8F3DC),
+            keyboardBg = Color(0xFF141816),
+            stripBg = Color(0xFF1C221E),
+            keyBg = Color(0xFF232B26),
+            keyBorder = Color(0xFF333E37),
+            keyShadow = Color(0xFF0B0E0C),
+            keyText = Color(0xFFECF3EE),
+            keySubText = Color(0xFF9FB2A4),
+            actionKeyBg = Color(0xFF2C3630),
+            actionKeyText = Color(0xFFD8E6DC),
+            fretBar = Color(0xFF3D4B42),
+            flickBg = Color(0xFF52B788),
+            flickText = Color(0xFF062014)
+        )
+
+        MonetSeed.COBALT -> if (!dark) BerryTokens(
+            primary = Color(0xFF1D4ED8),
+            onPrimary = Color(0xFFFFFFFF),
+            primaryContainer = Color(0xFFDBEAFE),
+            onPrimaryContainer = Color(0xFF1E3A8A),
+            keyboardBg = Color(0xFFE8EEF7),
+            stripBg = Color(0xFFD9E2F1),
+            keyBg = Color(0xFFFFFFFF),
+            keyBorder = Color(0xFFC5D2E6),
+            keyShadow = Color(0xFFB0C0DA),
+            keyText = Color(0xFF131B2E),
+            keySubText = Color(0xFF4F5E7B),
+            actionKeyBg = Color(0xFFCBD7EA),
+            actionKeyText = Color(0xFF1C2842),
+            fretBar = Color(0xFFB6C5DD),
+            flickBg = Color(0xFF1D4ED8),
+            flickText = Color(0xFFFFFFFF)
+        ) else BerryTokens(
+            primary = Color(0xFF60A5FA),
+            onPrimary = Color(0xFF082042),
+            primaryContainer = Color(0xFF1E3A6E),
+            onPrimaryContainer = Color(0xFFDBEAFE),
+            keyboardBg = Color(0xFF121620),
+            stripBg = Color(0xFF1A202E),
+            keyBg = Color(0xFF21293B),
+            keyBorder = Color(0xFF323E56),
+            keyShadow = Color(0xFF090C12),
+            keyText = Color(0xFFEEF2FF),
+            keySubText = Color(0xFF9AA8C7),
+            actionKeyBg = Color(0xFF2A354B),
+            actionKeyText = Color(0xFFD6E0F5),
+            fretBar = Color(0xFF3D4B68),
+            flickBg = Color(0xFF60A5FA),
+            flickText = Color(0xFF06162E)
+        )
+
+        MonetSeed.TERRACOTTA -> if (!dark) BerryTokens(
+            primary = Color(0xFFB4431E),
+            onPrimary = Color(0xFFFFFFFF),
+            primaryContainer = Color(0xFFFFDBD0),
+            onPrimaryContainer = Color(0xFF4D1807),
+            keyboardBg = Color(0xFFF3ECE8),
+            stripBg = Color(0xFFE8DDD6),
+            keyBg = Color(0xFFFFFCFA),
+            keyBorder = Color(0xFFDCCBC2),
+            keyShadow = Color(0xFFC8B4A9),
+            keyText = Color(0xFF271813),
+            keySubText = Color(0xFF6E574E),
+            actionKeyBg = Color(0xFFE1D1C8),
+            actionKeyText = Color(0xFF332019),
+            fretBar = Color(0xFFD1BEB4),
+            flickBg = Color(0xFFB4431E),
+            flickText = Color(0xFFFFFFFF)
+        ) else BerryTokens(
+            primary = Color(0xFFFF8A65),
+            onPrimary = Color(0xFF3B1104),
+            primaryContainer = Color(0xFF5D2312),
+            onPrimaryContainer = Color(0xFFFFDBD0),
+            keyboardBg = Color(0xFF1B1412),
+            stripBg = Color(0xFF251B18),
+            keyBg = Color(0xFF30231F),
+            keyBorder = Color(0xFF46352F),
+            keyShadow = Color(0xFF0E0908),
+            keyText = Color(0xFFFBF1EC),
+            keySubText = Color(0xFFC0A79E),
+            actionKeyBg = Color(0xFF3B2B26),
+            actionKeyText = Color(0xFFF1DCD4),
+            fretBar = Color(0xFF523E37),
+            flickBg = Color(0xFFFF8A65),
+            flickText = Color(0xFF2F0D03)
+        )
+
+        MonetSeed.AMETHYST -> if (!dark) BerryTokens(
+            primary = Color(0xFF6D28D9),
+            onPrimary = Color(0xFFFFFFFF),
+            primaryContainer = Color(0xFFEDE9FE),
+            onPrimaryContainer = Color(0xFF3B0764),
+            keyboardBg = Color(0xFFEEEAF6),
+            stripBg = Color(0xFFE2DBEF),
+            keyBg = Color(0xFFFCFBFF),
+            keyBorder = Color(0xFFD0C5E4),
+            keyShadow = Color(0xFFBCB0D4),
+            keyText = Color(0xFF1E162B),
+            keySubText = Color(0xFF5E5275),
+            actionKeyBg = Color(0xFFD7CEE8),
+            actionKeyText = Color(0xFF281E3B),
+            fretBar = Color(0xFFC4B7DC),
+            flickBg = Color(0xFF6D28D9),
+            flickText = Color(0xFFFFFFFF)
+        ) else BerryTokens(
+            primary = Color(0xFFC4B5FD),
+            onPrimary = Color(0xFF240854),
+            primaryContainer = Color(0xFF3E2270),
+            onPrimaryContainer = Color(0xFFEDE9FE),
+            keyboardBg = Color(0xFF16131E),
+            stripBg = Color(0xFF1E1A2A),
+            keyBg = Color(0xFF282237),
+            keyBorder = Color(0xFF3C3450),
+            keyShadow = Color(0xFF0C0A12),
+            keyText = Color(0xFFF5F2FF),
+            keySubText = Color(0xFFABA0C4),
+            actionKeyBg = Color(0xFF322B44),
+            actionKeyText = Color(0xFFE4DDF7),
+            fretBar = Color(0xFF473E5F),
+            flickBg = Color(0xFFA78BFA),
+            flickText = Color(0xFF170436)
+        )
+
+        MonetSeed.GRAPHITE -> if (!dark) BerryTokens(
+            primary = Color(0xFF27272A),
+            onPrimary = Color(0xFFFFFFFF),
+            primaryContainer = Color(0xFFE4E4E7),
+            onPrimaryContainer = Color(0xFF18181B),
+            keyboardBg = Color(0xFFEAEAEC),
+            stripBg = Color(0xFFDDDDDF),
+            keyBg = Color(0xFFFFFFFF),
+            keyBorder = Color(0xFFC8C8CD),
+            keyShadow = Color(0xFFB3B3BA),
+            keyText = Color(0xFF18181B),
+            keySubText = Color(0xFF52525B),
+            actionKeyBg = Color(0xFFD4D4D8),
+            actionKeyText = Color(0xFF18181B),
+            fretBar = Color(0xFFBDBEBF),
+            flickBg = Color(0xFF18181B),
+            flickText = Color(0xFFFFFFFF)
+        ) else BerryTokens(
+            primary = Color(0xFFE4E4E7),
+            onPrimary = Color(0xFF18181B),
+            primaryContainer = Color(0xFF3F3F46),
+            onPrimaryContainer = Color(0xFFFAFAFA),
+            keyboardBg = Color(0xFF131316),
+            stripBg = Color(0xFF1C1C20),
+            keyBg = Color(0xFF25252A),
+            keyBorder = Color(0xFF3A3A41),
+            keyShadow = Color(0xFF09090B),
+            keyText = Color(0xFFFAFAFA),
+            keySubText = Color(0xFFA1A1AA),
+            actionKeyBg = Color(0xFF313137),
+            actionKeyText = Color(0xFFE4E4E7),
+            fretBar = Color(0xFF45454D),
+            flickBg = Color(0xFFF4F4F5),
+            flickText = Color(0xFF18181B)
+        )
+    }
+    return if (dark && amoled) {
+        base.copy(
+            keyboardBg = Color.Black,
+            stripBg = Color.Black,
+            keyBg = Color(0xFF0B0B0D),
+            keyBorder = Color(0xFF232327),
+            keyShadow = Color.Black,
+            actionKeyBg = Color(0xFF16161A),
+            fretBar = Color(0xFF2D2D32)
+        )
+    } else {
+        base
+    }
+}
+
+class BerryTactileFeedback(context: Context) {
+    private val appContext = context.applicationContext
+    private val vibrator: Vibrator? =
+        (appContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager)?.defaultVibrator
+    private val audioManager: AudioManager? =
+        appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+    private val soundPool: SoundPool
+    private var clickSoundId: Int = 0
+    private var tickSoundId: Int = 0
+    @Volatile private var clickReady: Boolean = false
+    @Volatile private var tickReady: Boolean = false
+
+    init {
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+        soundPool = SoundPool.Builder()
+            .setMaxStreams(4)
+            .setAudioAttributes(attrs)
+            .build()
+        soundPool.setOnLoadCompleteListener { _, sampleId, status ->
+            if (status == 0) {
+                if (sampleId == clickSoundId) clickReady = true
+                if (sampleId == tickSoundId) tickReady = true
+            }
+        }
+        runCatching {
+            val clickFile = ensureClickWav("berry_click.wav", baseFreq = 1350.0, overtoneFreq = 2900.0, durationMs = 16)
+            val tickFile = ensureClickWav("berry_tick.wav", baseFreq = 1850.0, overtoneFreq = 3400.0, durationMs = 12)
+            clickSoundId = soundPool.load(clickFile.absolutePath, 1)
+            tickSoundId = soundPool.load(tickFile.absolutePath, 1)
+        }
+    }
+
+    private fun ensureClickWav(
+        filename: String,
+        baseFreq: Double,
+        overtoneFreq: Double,
+        durationMs: Int
+    ): File {
+        val file = File(appContext.cacheDir, filename)
+        if (file.exists() && file.length() > 100L) return file
+
+        val sampleRate = 44100
+        val numSamples = (sampleRate * durationMs) / 1000
+        val dataSize = numSamples * 2
+        val totalSize = 36 + dataSize
+        val buf = ByteArray(44 + dataSize)
+
+        fun putAscii(offset: Int, text: String) {
+            for (i in text.indices) buf[offset + i] = text[i].code.toByte()
+        }
+        fun putIntLE(offset: Int, v: Int) {
+            buf[offset] = (v and 0xFF).toByte()
+            buf[offset + 1] = ((v ushr 8) and 0xFF).toByte()
+            buf[offset + 2] = ((v ushr 16) and 0xFF).toByte()
+            buf[offset + 3] = ((v ushr 24) and 0xFF).toByte()
+        }
+        fun putShortLE(offset: Int, v: Int) {
+            buf[offset] = (v and 0xFF).toByte()
+            buf[offset + 1] = ((v ushr 8) and 0xFF).toByte()
+        }
+
+        putAscii(0, "RIFF")
+        putIntLE(4, totalSize)
+        putAscii(8, "WAVE")
+        putAscii(12, "fmt ")
+        putIntLE(16, 16)
+        putShortLE(20, 1) // PCM
+        putShortLE(22, 1) // Mono
+        putIntLE(24, sampleRate)
+        putIntLE(28, sampleRate * 2)
+        putShortLE(32, 2)
+        putShortLE(34, 16)
+        putAscii(36, "data")
+        putIntLE(40, dataSize)
+
+        for (i in 0 until numSamples) {
+            val t = i.toDouble() / sampleRate
+            val env = exp(-t * 280.0)
+            val snap = if (i < 16) 0.55 else 0.0
+            val wave = sin(2.0 * PI * baseFreq * t) * 0.72 +
+                sin(2.0 * PI * overtoneFreq * t) * 0.28 +
+                snap
+            val sample = (wave * env * 22000.0).roundToInt().coerceIn(-32767, 32767)
+            putShortLE(44 + i * 2, sample)
+        }
+
+        FileOutputStream(file).use { it.write(buf) }
+        return file
+    }
+
+    fun play(settings: BerrySettings, isFlick: Boolean = false, view: View? = null) {
+        if (settings.hapticEnabled) {
+            val vib = vibrator
+            var vibrated = false
+            if (vib != null && vib.hasVibrator()) {
+                val effect: VibrationEffect = when {
+                    settings.hapticDurationMs > 0 ->
+                        VibrationEffect.createOneShot(settings.hapticDurationMs.toLong(), 220)
+                    vib.areAllPrimitivesSupported(
+                        if (isFlick) VibrationEffect.Composition.PRIMITIVE_TICK
+                        else VibrationEffect.Composition.PRIMITIVE_CLICK
+                    ) -> VibrationEffect.startComposition()
+                        .addPrimitive(
+                            if (isFlick) VibrationEffect.Composition.PRIMITIVE_TICK
+                            else VibrationEffect.Composition.PRIMITIVE_CLICK,
+                            if (isFlick) 0.9f else 0.75f
+                        )
+                        .compose()
+                    else -> runCatching {
+                        VibrationEffect.createPredefined(
+                            if (isFlick) VibrationEffect.EFFECT_TICK
+                            else VibrationEffect.EFFECT_CLICK
+                        )
+                    }.getOrElse {
+                        VibrationEffect.createOneShot(if (isFlick) 12L else 18L, 210)
+                    }
+                }
+                vibrated = runCatching {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val attrs = VibrationAttributes.Builder()
+                            .setUsage(VibrationAttributes.USAGE_TOUCH)
+                            .build()
+                        vib.vibrate(effect, attrs)
+                    } else {
+                        vib.vibrate(effect)
+                    }
+                    true
+                }.getOrDefault(false)
+            }
+            if (!vibrated) {
+                view?.performHapticFeedback(
+                    if (isFlick) HapticFeedbackConstants.CLOCK_TICK
+                    else HapticFeedbackConstants.KEYBOARD_TAP
+                )
+            }
+        }
+
+        if (settings.soundEnabled) {
+            val vol = (settings.soundVolume.coerceIn(1, 10) / 10f).coerceIn(0.05f, 1f)
+            val played = when {
+                isFlick && tickReady && tickSoundId != 0 ->
+                    soundPool.play(tickSoundId, vol, vol, 1, 0, 1f) != 0
+                clickReady && clickSoundId != 0 ->
+                    soundPool.play(clickSoundId, vol, vol, 1, 0, if (isFlick) 1.15f else 1f) != 0
+                else -> false
+            }
+            if (!played) {
+                audioManager?.playSoundEffect(AudioManager.FX_KEYPRESS_STANDARD, vol)
+            }
+        }
+    }
+
+    fun release() {
+        runCatching { soundPool.release() }
+    }
+}
+`;
+
+import {
+  CORE_EN_LEXICON,
+  CORE_RU_LEXICON,
+  EN_BIGRAMS,
+  EN_TYPOS,
+  RU_BIGRAMS,
+  RU_TYPOS,
+} from '../../engine/lexicons';
+import {
+  EMOJI_QUICK_SEARCH_TAGS,
+  EMOJI_SEARCH_KEYWORDS,
+} from '../../data/emojiCatalog';
+
+function formatKotlinStringList(items: string[], perLine = 8): string {
+  const chunks: string[] = [];
+  for (let i = 0; i < items.length; i += perLine) {
+    const slice = items.slice(i, i + perLine).map((w) => `"${w}"`).join(', ');
+    chunks.push(`        ${slice}`);
+  }
+  return chunks.join(',\n');
+}
+
+function formatKotlinStringMap(map: Record<string, string>, perLine = 3): string {
+  const entries = Object.entries(map);
+  const lines: string[] = [];
+  for (let i = 0; i < entries.length; i += perLine) {
+    const slice = entries
+      .slice(i, i + perLine)
+      .map(([k, v]) => `"${k}" to "${v}"`)
+      .join(', ');
+    lines.push(`        ${slice}`);
+  }
+  return lines.join(',\n');
+}
+
+function formatKotlinBigramMap(map: Record<string, string[]>): string {
+  return Object.entries(map)
+    .map(([k, vals]) => `        "${k}" to listOf(${vals.map((v) => `"${v}"`).join(', ')})`)
+    .join(',\n');
+}
+
+export const KOTLIN_BERRY_ENGINE = `package dev.berrytype.ime
+
+import android.content.Context
+import android.text.InputType
+import android.util.Base64
+import android.view.inputmethod.EditorInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToLong
+import kotlin.math.sqrt
+
+enum class KeyType { CHAR, SHIFT, BACKSPACE, LAYER, SYMPAGE, GLOBE, SPACE, ENTER }
+
+enum class EnterAction(
+    val imeAction: Int,
+    val labelRu: String,
+    val isPrimaryAccent: Boolean
+) {
+    ENTER(EditorInfo.IME_ACTION_NONE, "Перенос строки", false),
+    SEARCH(EditorInfo.IME_ACTION_SEARCH, "Поиск", true),
+    SEND(EditorInfo.IME_ACTION_SEND, "Отправить", true),
+    GO(EditorInfo.IME_ACTION_GO, "Перейти", true),
+    NEXT(EditorInfo.IME_ACTION_NEXT, "Далее", true),
+    PREVIOUS(EditorInfo.IME_ACTION_PREVIOUS, "Назад", true),
+    DONE(EditorInfo.IME_ACTION_DONE, "Готово", true)
+}
+
+data class KeyDef(
+    val id: String,
+    val label: String,
+    val altChar: String? = null,
+    val popupChars: List<String> = emptyList(),
+    val weight: Float = 1f,
+    val type: KeyType = KeyType.CHAR,
+    val isNumberRow: Boolean = false
+)
+
+data class GestureThresholdsDp(
+    val flickUpDp: Float,
+    val swipeLeftDp: Float,
+    val swipeExtDp: Float,
+    val spaceSwipeDp: Float,
+    val holdCancelDp: Float,
+    val altDragDp: Float
+)
+
+data class PredictionCandidate(
+    val word: String,
+    val score: Int,
+    val isAutocorrect: Boolean = false,
+    val isEmoji: Boolean = false
+)
+
+data class PredictionResult(
+    val stripSuggestions: List<PredictionCandidate>,
+    val flickMap: Map<String, String>,
+    val autocorrectPreview: String?
+)
+
+data class T9KeySpec(
+    val digit: String,
+    val letters: String
+)
+
+data class T9SymbolSpec(
+    val id: String,
+    val label: String,
+    val alt: String? = null,
+    val popup: List<String> = emptyList(),
+    val isSpace: Boolean = false
+)
+
+data class T9Candidate(
+    val word: String,
+    val score: Int,
+    val isBigram: Boolean = false
+)
+
+data class EmojiCategory(
+    val id: String,
+    val label: String,
+    val items: List<String>
+)
+
+data class SmartEditDelta(
+    val deleteBefore: Int,
+    val commitText: String,
+    val expectedBefore: String
+)
+
+data class AutocorrectUndoState(
+    val originalWord: String,
+    val correctedWord: String,
+    val expectedTail: String
+)
+
+data class VoiceInsertionDelta(
+    val commitText: String,
+    val expectedBefore: String
+)
+
+data class InputPolicy(
+    val allowSuggestions: Boolean = true,
+    val allowAutocorrect: Boolean = true,
+    val allowLearning: Boolean = true,
+    val allowUserDictionary: Boolean = true,
+    val allowAi: Boolean = true,
+    val allowAutoCapitalize: Boolean = true,
+    val allowDoubleSpacePeriod: Boolean = true,
+    val allowSmartPunctuation: Boolean = true,
+    val allowEmojiPrediction: Boolean = true,
+    val allowClipboardRecord: Boolean = true,
+    val preferNumpad: Boolean = false,
+    val isIncognito: Boolean = false,
+    val stripNotice: String? = null
+)
+
+object BerryEngine {
+    const val DOUBLE_SPACE_WINDOW_MS = 700L
+    private val SMART_PUNCT_CHARS = setOf('.', ',', '!', '?', ':', ';')
+    val DEFAULT_POPULAR_EMOJIS = listOf(
+        "👍", "❤️", "😂", "🔥", "😊", "🙏", "😭", "😍",
+        "🥰", "😘", "👏", "🎉", "✨", "👌", "🤝", "💪",
+        "🤔", "😅", "😎", "🥳", "👋", "💯", "✅", "🚀"
+    )
+
+    val EMOJI_CATEGORIES = listOf(
+        EmojiCategory("popular", "Популярные", DEFAULT_POPULAR_EMOJIS),
+        EmojiCategory(
+            "smileys",
+            "Смайлы и люди",
+            listOf(
+                "😀", "😃", "😄", "😁", "😆", "😅", "🤣", "😂",
+                "🙂", "🙃", "🫠", "😉", "😊", "😇", "🥰", "😍",
+                "🤩", "😘", "😗", "☺️", "😚", "😙", "🥲", "😋",
+                "😛", "😜", "🤪", "😝", "🤑", "🤗", "🤭", "🫢",
+                "🫣", "🤫", "🤔", "🫡", "🤐", "🤨", "😐", "😑",
+                "😶", "🫥", "😏", "😒", "🙄", "😬", "🤥", "🫨",
+                "😌", "😔", "😪", "🤤", "😴", "😷", "🤒", "🤕",
+                "🤢", "🤮", "🤧", "🥵", "🥶", "🥴", "😵", "🤯",
+                "🤠", "🥳", "🥸", "😎", "🤓", "🧐", "😕", "🫤",
+                "😟", "🙁", "☹️", "😮", "😯", "😲", "😳", "🥺",
+                "🥹", "😨", "😰", "😥", "😢", "😭", "😱", "😖",
+                "😣", "😞", "😓", "😩", "😫", "🥱", "😤", "😡",
+                "😠", "🤬", "😈", "💀", "💩", "🤡", "👻", "👽",
+                "🤖", "👋", "🤚", "✋", "👌", "🤌", "🤏", "✌️",
+                "🤞", "🤟", "🤘", "🤙", "👈", "👉", "👆", "👇",
+                "☝️", "👍", "👎", "✊", "👊", "👏", "🙌", "🫶",
+                "🤝", "🙏", "✍️", "💪", "🧠", "👀", "💋", "🫂",
+                "🤦", "🤷", "💃", "🕺", "🧑‍💻", "👩‍💻", "👨‍💻", "🧑‍🚀"
+            )
+        ),
+        EmojiCategory(
+            "animals",
+            "Животные и природа",
+            listOf(
+                "🐶", "🐱", "🐭", "🐹", "🐰", "🦊", "🐻", "🐼",
+                "🐻‍❄️", "🐨", "🐯", "🦁", "🐮", "🐷", "🐸", "🐵",
+                "🙈", "🙉", "🙊", "🐔", "🐧", "🐦", "🐤", "🦆",
+                "🦅", "🦉", "🦇", "🐺", "🐗", "🐴", "🦄", "🐝",
+                "🐛", "🦋", "🐌", "🐞", "🐜", "🕷️", "🐢", "🐍",
+                "🦎", "🦖", "🐙", "🦑", "🦐", "🦀", "🐠", "🐟",
+                "🐬", "🐳", "🦈", "🐊", "🐅", "🐆", "🦓", "🦍",
+                "🐘", "🦒", "🦘", "🐄", "🐎", "🐖", "🐏", "🦌",
+                "🐕", "🐈", "🦚", "🦜", "🦢", "🦩", "🕊️", "🐇",
+                "🦝", "🦫", "🦦", "🦔", "🐾", "🐉", "🌵", "🎄",
+                "🌲", "🌳", "🌴", "🌱", "🌿", "☘️", "🍀", "🪴",
+                "🍃", "🍂", "🍁", "🍄", "💐", "🌷", "🌹", "🌺",
+                "🌸", "🌼", "🌻", "🌞", "🌕", "🌙", "🌎", "🪐",
+                "⭐", "🌟", "✨", "⚡", "💥", "🔥", "🌈", "☀️",
+                "⛅", "☁️", "🌧️", "⛈️", "❄️", "☃️", "💧", "🌊"
+            )
+        ),
+        EmojiCategory(
+            "food",
+            "Еда и напитки",
+            listOf(
+                "🍏", "🍎", "🍐", "🍊", "🍋", "🍌", "🍉", "🍇",
+                "🍓", "🫐", "🍈", "🍒", "🍑", "🥭", "🍍", "🥥",
+                "🥝", "🍅", "🥑", "🥦", "🥒", "🌶️", "🌽", "🥕",
+                "🧄", "🧅", "🥔", "🥐", "🥯", "🍞", "🥖", "🧀",
+                "🥚", "🍳", "🥞", "🧇", "🥓", "🥩", "🍗", "🌭",
+                "🍔", "🍟", "🍕", "🥪", "🌮", "🌯", "🥗", "🍝",
+                "🍜", "🍲", "🍛", "🍣", "🍱", "🥟", "🍤", "🍚",
+                "🥧", "🧁", "🍰", "🎂", "🍮", "🍭", "🍬", "🍫",
+                "🍿", "🍩", "🍪", "🍯", "🥛", "☕", "🍵", "🧃",
+                "🥤", "🧋", "🍺", "🍻", "🥂", "🍷", "🍸", "🍾"
+            )
+        ),
+        EmojiCategory(
+            "activities",
+            "Спорт и досуг",
+            listOf(
+                "⚽", "🏀", "🏈", "⚾", "🎾", "🏐", "🎱", "🏓",
+                "🏸", "🏒", "⛳", "🏹", "🎣", "🥊", "🥋", "🛹",
+                "⛸️", "🎿", "🏂", "🏋️", "🧘", "🏄", "🏊", "🚴",
+                "🏆", "🥇", "🥈", "🥉", "🏅", "🎫", "🎪", "🎭",
+                "🎨", "🎬", "🎤", "🎧", "🎼", "🎹", "🥁", "🎸",
+                "🎻", "🎲", "♟️", "🎯", "🎳", "🎮", "🕹️", "🧩",
+                "🎉", "🎊", "🎈", "🎁", "🎀", "🪩", "🎇", "🎆"
+            )
+        ),
+        EmojiCategory(
+            "travel",
+            "Путешествия и места",
+            listOf(
+                "🚗", "🚕", "🚙", "🚌", "🏎️", "🚓", "🚑", "🚒",
+                "🚚", "🚜", "🛴", "🚲", "🛵", "🏍️", "🚨", "🚆",
+                "🚇", "🚉", "🚂", "✈️", "🛫", "🛬", "🛰️", "🚀",
+                "🛸", "🚁", "🛶", "⛵", "🚤", "🚢", "⚓", "🚧",
+                "🚦", "🗺️", "🗽", "🗼", "🏰", "🏟️", "🎡", "🎢",
+                "⛱️", "🏖️", "🏝️", "🌋", "🏔️", "🏕️", "🏠", "🏡",
+                "🏢", "🏥", "🏦", "🏨", "🏫", "🌆", "🌇", "🌃"
+            )
+        ),
+        EmojiCategory(
+            "objects",
+            "Предметы",
+            listOf(
+                "⌚", "📱", "💻", "⌨️", "🖥️", "🖨️", "🖱️", "💾",
+                "💿", "📷", "📸", "📹", "🎥", "📞", "☎️", "📺",
+                "📻", "🎙️", "🧭", "⏱️", "⏰", "⌛", "📡", "🔋",
+                "🔌", "💡", "🔦", "🕯️", "💸", "💵", "🪙", "💰",
+                "💳", "💎", "⚖️", "🧰", "🔧", "🔨", "🛠️", "⚙️",
+                "🧲", "💣", "🔮", "🧿", "🔬", "🩹", "🩺", "💊",
+                "🔑", "🗝️", "🚪", "🛋️", "🛏️", "🧸", "🛍️", "🎒",
+                "🧳", "📚", "📖", "✉️", "📩", "📦", "📝", "📁",
+                "📅", "📈", "📊", "📋", "📌", "📎", "✂️", "🔒"
+            )
+        ),
+        EmojiCategory(
+            "symbols",
+            "Символы",
+            listOf(
+                "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍",
+                "🤎", "💔", "❤️‍🔥", "❣️", "💕", "💞", "💓", "💗",
+                "💖", "💘", "💝", "☮️", "☯️", "⚛️", "♾️", "🆘",
+                "❌", "⭕", "🛑", "⛔", "🚫", "💯", "💢", "❗",
+                "❓", "‼️", "⁉️", "⚠️", "♻️", "✅", "🌐", "💤",
+                "📶", "▶️", "⏸️", "⏹️", "⬆️", "➡️", "⬇️", "⬅️",
+                "🔄", "➕", "➖", "➗", "✖️", "💲", "™️", "©️",
+                "®️", "✔️", "🔴", "🟠", "🟡", "🟢", "🔵", "🟣"
+            )
+        ),
+        EmojiCategory(
+            "flags",
+            "Флаги",
+            listOf(
+                "🏁", "🚩", "🎌", "🏴", "🏳️", "🏳️‍🌈", "🇷🇺", "🇧🇾",
+                "🇰🇿", "🇺🇿", "🇦🇲", "🇬🇪", "🇦🇿", "🇺🇦", "🇺🇸", "🇬🇧",
+                "🇩🇪", "🇫🇷", "🇮🇹", "🇪🇸", "🇵🇹", "🇳🇱", "🇵🇱", "🇨🇿",
+                "🇦🇹", "🇨🇭", "🇸🇪", "🇳🇴", "🇫🇮", "🇹🇷", "🇦🇪", "🇮🇱",
+                "🇨🇳", "🇯🇵", "🇰🇷", "🇮🇳", "🇹🇭", "🇻🇳", "🇧🇷", "🇨🇦"
+            )
+        )
+    )
+
+    private class LexiconIndex(
+        val words: List<String>,
+        val wordSet: HashSet<String>,
+        val masks: IntArray,
+        val byFirstChar: HashMap<Char, List<String>>,
+        val wordFreq: HashMap<String, Int>,
+        val trieChars: CharArray,
+        val trieFirstChild: IntArray,
+        val trieNextSibling: IntArray,
+        val trieWordIdx: IntArray,
+        val trieTopWords: Array<IntArray>,
+        val t9Exact: HashMap<String, IntArray>,
+        val t9Children: IntArray,
+        val t9BestWords: Array<IntArray>
+    )
+
+    private val CORE_RU_LEXICON = listOf(
+${formatKotlinStringList(CORE_RU_LEXICON)}
+    )
+
+    private val CORE_EN_LEXICON = listOf(
+${formatKotlinStringList(CORE_EN_LEXICON)}
+    )
+
+    val T9_KEYPAD_RU = listOf(
+        T9KeySpec("1", ".,?!"),
+        T9KeySpec("2", "абвг"),
+        T9KeySpec("3", "дежз"),
+        T9KeySpec("4", "ийкл"),
+        T9KeySpec("5", "мноп"),
+        T9KeySpec("6", "рсту"),
+        T9KeySpec("7", "фхцч"),
+        T9KeySpec("8", "шщъы"),
+        T9KeySpec("9", "ьэюя"),
+        T9KeySpec("*", "След."),
+        T9KeySpec("0", "␣"),
+        T9KeySpec("#", "RU/EN")
+    )
+
+    val T9_KEYPAD_EN = listOf(
+        T9KeySpec("1", ".,?!"),
+        T9KeySpec("2", "abc"),
+        T9KeySpec("3", "def"),
+        T9KeySpec("4", "ghi"),
+        T9KeySpec("5", "jkl"),
+        T9KeySpec("6", "mno"),
+        T9KeySpec("7", "pqrs"),
+        T9KeySpec("8", "tuv"),
+        T9KeySpec("9", "wxyz"),
+        T9KeySpec("*", "Next"),
+        T9KeySpec("0", "␣"),
+        T9KeySpec("#", "EN/RU")
+    )
+
+    val T9_PUNCT_CYCLE = listOf(".", ",", "?", "!")
+
+    fun getT9Keypad(isRussian: Boolean): List<T9KeySpec> =
+        if (isRussian) T9_KEYPAD_RU else T9_KEYPAD_EN
+
+    val T9_SYMBOL_PAGES_RU = listOf(
+        listOf(
+            T9SymbolSpec("sym-at", "@", "©", listOf("©", "®", "™", "@")),
+            T9SymbolSpec("sym-hash", "#", "№", listOf("№", "§", "#")),
+            T9SymbolSpec("sym-rub", "₽", "\\$", listOf("\\$", "€", "£", "¥", "₿")),
+            T9SymbolSpec("sym-minus", "-", "—", listOf("—", "–", "_", "-")),
+            T9SymbolSpec("sym-plus", "+", "±", listOf("±", "×", "÷", "+")),
+            T9SymbolSpec("sym-slash", "/", "\\\\", listOf("\\\\", "|", "~", "/")),
+            T9SymbolSpec("sym-lparen", "(", "[", listOf("[", "{", "<", "(")),
+            T9SymbolSpec("sym-rparen", ")", "]", listOf("]", "}", ">", ")")),
+            T9SymbolSpec("sym-colon", ":", "…", listOf("…", ";", ":")),
+            T9SymbolSpec("sym-bang", "!", "*", listOf("*", "¡", "‼", "!")),
+            T9SymbolSpec("sym-space", "0", "␣", listOf("0"), isSpace = true),
+            T9SymbolSpec("sym-qmark", "?", ",", listOf(",", "¿", "⁉", "?"))
+        ),
+        listOf(
+            T9SymbolSpec("sym-star", "*", "•", listOf("•", "★", "×", "*")),
+            T9SymbolSpec("sym-dquote", "\\"", "«", listOf("«", "»", "„", "“", "”")),
+            T9SymbolSpec("sym-squote", "'", "\`", listOf("\`", "‘", "’", "'")),
+            T9SymbolSpec("sym-under", "_", "–", listOf("–", "—", "~", "_")),
+            T9SymbolSpec("sym-eq", "=", "≈", listOf("≈", "≠", "≤", "≥", "=")),
+            T9SymbolSpec("sym-pct", "%", "‰", listOf("‰", "^", "°", "%")),
+            T9SymbolSpec("sym-amp", "&", "§", listOf("§", "¶", "&")),
+            T9SymbolSpec("sym-semi", ";", "…", listOf("…", "⋮", ";")),
+            T9SymbolSpec("sym-comma", ",", ".", listOf(".", "…", "·", ",")),
+            T9SymbolSpec("sym-lbrack", "[", "{", listOf("{", "<", "«", "[")),
+            T9SymbolSpec("sym-space2", "0", "␣", listOf("0"), isSpace = true),
+            T9SymbolSpec("sym-rbrack", "]", "}", listOf("}", ">", "»", "]"))
+        )
+    )
+
+    val T9_SYMBOL_PAGES_EN = listOf(
+        listOf(
+            T9SymbolSpec("sym-at", "@", "©", listOf("©", "®", "™", "@")),
+            T9SymbolSpec("sym-hash", "#", "№", listOf("№", "§", "#")),
+            T9SymbolSpec("sym-dollar", "\\$", "€", listOf("€", "£", "¥", "₽", "₿")),
+            T9SymbolSpec("sym-minus", "-", "—", listOf("—", "–", "_", "-")),
+            T9SymbolSpec("sym-plus", "+", "±", listOf("±", "×", "÷", "+")),
+            T9SymbolSpec("sym-slash", "/", "\\\\", listOf("\\\\", "|", "~", "/")),
+            T9SymbolSpec("sym-lparen", "(", "[", listOf("[", "{", "<", "(")),
+            T9SymbolSpec("sym-rparen", ")", "]", listOf("]", "}", ">", ")")),
+            T9SymbolSpec("sym-colon", ":", "…", listOf("…", ";", ":")),
+            T9SymbolSpec("sym-bang", "!", "*", listOf("*", "¡", "‼", "!")),
+            T9SymbolSpec("sym-space", "0", "␣", listOf("0"), isSpace = true),
+            T9SymbolSpec("sym-qmark", "?", ",", listOf(",", "¿", "⁉", "?"))
+        ),
+        listOf(
+            T9SymbolSpec("sym-star", "*", "•", listOf("•", "★", "×", "*")),
+            T9SymbolSpec("sym-dquote", "\\"", "“", listOf("“", "”", "«", "»", "\\"")),
+            T9SymbolSpec("sym-squote", "'", "\`", listOf("\`", "‘", "’", "'")),
+            T9SymbolSpec("sym-under", "_", "–", listOf("–", "—", "~", "_")),
+            T9SymbolSpec("sym-eq", "=", "≈", listOf("≈", "≠", "≤", "≥", "=")),
+            T9SymbolSpec("sym-pct", "%", "‰", listOf("‰", "^", "°", "%")),
+            T9SymbolSpec("sym-amp", "&", "§", listOf("§", "¶", "&")),
+            T9SymbolSpec("sym-semi", ";", "…", listOf("…", "⋮", ";")),
+            T9SymbolSpec("sym-comma", ",", ".", listOf(".", "…", "·", ",")),
+            T9SymbolSpec("sym-lbrack", "[", "{", listOf("{", "<", "«", "[")),
+            T9SymbolSpec("sym-space2", "0", "␣", listOf("0"), isSpace = true),
+            T9SymbolSpec("sym-rbrack", "]", "}", listOf("}", ">", "»", "]"))
+        )
+    )
+
+    fun getT9SymbolPages(isRussian: Boolean): List<List<T9SymbolSpec>> =
+        if (isRussian) T9_SYMBOL_PAGES_RU else T9_SYMBOL_PAGES_EN
+
+    private val RU_CHAR_TO_T9 = hashMapOf(
+        'а' to '2', 'б' to '2', 'в' to '2', 'г' to '2',
+        'д' to '3', 'е' to '3', 'ё' to '3', 'ж' to '3', 'з' to '3',
+        'и' to '4', 'й' to '4', 'к' to '4', 'л' to '4',
+        'м' to '5', 'н' to '5', 'о' to '5', 'п' to '5',
+        'р' to '6', 'с' to '6', 'т' to '6', 'у' to '6',
+        'ф' to '7', 'х' to '7', 'ц' to '7', 'ч' to '7',
+        'ш' to '8', 'щ' to '8', 'ъ' to '8', 'ы' to '8',
+        'ь' to '9', 'э' to '9', 'ю' to '9', 'я' to '9'
+    )
+
+    private val EN_CHAR_TO_T9 = hashMapOf(
+        'a' to '2', 'b' to '2', 'c' to '2',
+        'd' to '3', 'e' to '3', 'f' to '3',
+        'g' to '4', 'h' to '4', 'i' to '4',
+        'j' to '5', 'k' to '5', 'l' to '5',
+        'm' to '6', 'n' to '6', 'o' to '6',
+        'p' to '7', 'q' to '7', 'r' to '7', 's' to '7',
+        't' to '8', 'u' to '8', 'v' to '8',
+        'w' to '9', 'x' to '9', 'y' to '9', 'z' to '9'
+    )
+
+    fun wordToT9Digits(word: String, isRussian: Boolean): String {
+        val map = if (isRussian) RU_CHAR_TO_T9 else EN_CHAR_TO_T9
+        val sb = StringBuilder(word.length)
+        for (ch in word.lowercase()) {
+            val d = map[ch] ?: return ""
+            sb.append(d)
+        }
+        return sb.toString()
+    }
+
+    private fun buildKeyCoords(rows: List<List<RawKey>>): HashMap<Char, Pair<Float, Float>> {
+        val out = HashMap<Char, Pair<Float, Float>>()
+        rows.forEachIndexed { rIdx, row ->
+            val offset = if (rIdx == 2) 0.8f else 0f
+            row.forEachIndexed { cIdx, spec ->
+                if (spec.ch.length == 1) {
+                    out[spec.ch[0]] = (cIdx.toFloat() + offset) to rIdx.toFloat()
+                }
+            }
+        }
+        return out
+    }
+
+    private fun getKeyDistance(a: Char, b: Char, isRussian: Boolean): Float {
+        if (a == b) return 0f
+        if (a == 'ё' && b == 'е' || a == 'е' && b == 'ё') return 0.1f
+        val coords = if (isRussian) keyCoordsRu else keyCoordsEn
+        val pa = coords[a] ?: return 2.5f
+        val pb = coords[b] ?: return 2.5f
+        val dx = pa.first - pb.first
+        val dy = pa.second - pb.second
+        return sqrt(dx * dx + dy * dy)
+    }
+
+    private fun computeWordMask(word: String): Int {
+        var mask = 0
+        for (i in 0 until word.length) {
+            mask = mask or (1 shl (word[i].code and 31))
+        }
+        return mask
+    }
+
+    private fun appendIntArray(existing: IntArray?, value: Int, maxCap: Int): IntArray {
+        if (existing == null) return intArrayOf(value)
+        if (existing.size >= maxCap) return existing
+        for (v in existing) if (v == value) return existing
+        return existing + value
+    }
+
+    private fun buildLexiconIndex(words: List<String>, isRussian: Boolean): LexiconIndex {
+        val set = HashSet<String>(words.size * 2)
+        val masks = IntArray(words.size)
+        val buckets = HashMap<Char, MutableList<String>>(48)
+        val wordFreq = HashMap<String, Int>(words.size * 2)
+
+        val estCharNodes = max(64, words.size * 4)
+        var cChars = CharArray(estCharNodes)
+        var cFirst = IntArray(estCharNodes) { -1 }
+        var cNext = IntArray(estCharNodes) { -1 }
+        var cWordIdx = IntArray(estCharNodes) { -1 }
+        val cTopWords = ArrayList<IntArray?>(estCharNodes)
+        cTopWords.add(null)
+        var cCount = 1
+
+        fun ensureCharCap(needed: Int) {
+            if (needed < cChars.size) return
+            val nextCap = cChars.size * 2
+            cChars = cChars.copyOf(nextCap)
+            val oldFirst = cFirst
+            cFirst = IntArray(nextCap) { -1 }
+            oldFirst.copyInto(cFirst)
+            val oldNext = cNext
+            cNext = IntArray(nextCap) { -1 }
+            oldNext.copyInto(cNext)
+            val oldWi = cWordIdx
+            cWordIdx = IntArray(nextCap) { -1 }
+            oldWi.copyInto(cWordIdx)
+        }
+
+        val estT9Nodes = max(64, words.size * 3)
+        var t9Ch = IntArray(estT9Nodes * 8) { -1 }
+        val t9TopWords = ArrayList<IntArray?>(estT9Nodes)
+        t9TopWords.add(null)
+        var t9Count = 1
+        val t9ExactLists = HashMap<String, ArrayList<Int>>(words.size)
+
+        fun ensureT9Cap(needed: Int) {
+            val required = needed * 8
+            if (required <= t9Ch.size) return
+            val old = t9Ch
+            t9Ch = IntArray(t9Ch.size * 2) { -1 }
+            old.copyInto(t9Ch)
+        }
+
+        val t9Map = if (isRussian) RU_CHAR_TO_T9 else EN_CHAR_TO_T9
+
+        for (i in words.indices) {
+            val w = words[i]
+            set.add(w)
+            wordFreq[w] = i
+            masks[i] = computeWordMask(w)
+            if (w.isNotEmpty()) {
+                buckets.getOrPut(w[0]) { mutableListOf() }.add(w)
+            }
+
+            // Insert into LCRS Character Trie
+            var cNode = 0
+            for (k in 0 until w.length) {
+                val ch = w[k]
+                var child = cFirst[cNode]
+                while (child != -1 && cChars[child] != ch) {
+                    child = cNext[child]
+                }
+                if (child == -1) {
+                    ensureCharCap(cCount + 1)
+                    child = cCount++
+                    cChars[child] = ch
+                    cNext[child] = cFirst[cNode]
+                    cFirst[cNode] = child
+                    cTopWords.add(null)
+                }
+                cNode = child
+                cTopWords[cNode] = appendIntArray(cTopWords[cNode], i, 5)
+            }
+            if (cWordIdx[cNode] == -1) cWordIdx[cNode] = i
+
+            // Insert into 8-way T9 Digit Trie (max depth 14)
+            var validT9 = true
+            val dBuilder = StringBuilder(w.length)
+            for (k in 0 until w.length) {
+                val d = t9Map[w[k]]
+                if (d == null) {
+                    validT9 = false
+                    break
+                }
+                dBuilder.append(d)
+            }
+            if (validT9 && dBuilder.isNotEmpty()) {
+                val digits = dBuilder.toString()
+                t9ExactLists.getOrPut(digits) { ArrayList(2) }.add(i)
+                var dNode = 0
+                val maxDepth = min(14, digits.length)
+                for (k in 0 until maxDepth) {
+                    val slot = digits[k] - '2'
+                    if (slot !in 0..7) break
+                    val base = dNode * 8
+                    var nextNode = t9Ch[base + slot]
+                    if (nextNode == -1) {
+                        ensureT9Cap(t9Count + 1)
+                        nextNode = t9Count++
+                        t9Ch[base + slot] = nextNode
+                        t9TopWords.add(null)
+                    }
+                    dNode = nextNode
+                    t9TopWords[dNode] = appendIntArray(t9TopWords[dNode], i, 6)
+                }
+            }
+        }
+
+        val t9Exact = HashMap<String, IntArray>(t9ExactLists.size * 2)
+        for ((k, list) in t9ExactLists) {
+            t9Exact[k] = list.toIntArray()
+        }
+
+        val emptyArr = IntArray(0)
+        val topWordArrays = Array(cCount) { idx -> cTopWords[idx] ?: emptyArr }
+        val t9TopArrays = Array(t9Count) { idx -> t9TopWords[idx] ?: emptyArr }
+
+        @Suppress("UNCHECKED_CAST")
+        return LexiconIndex(
+            words = words,
+            wordSet = set,
+            masks = masks,
+            byFirstChar = buckets as HashMap<Char, List<String>>,
+            wordFreq = wordFreq,
+            trieChars = cChars.copyOf(cCount),
+            trieFirstChild = cFirst.copyOf(cCount),
+            trieNextSibling = cNext.copyOf(cCount),
+            trieWordIdx = cWordIdx.copyOf(cCount),
+            trieTopWords = topWordArrays,
+            t9Exact = t9Exact,
+            t9Children = t9Ch.copyOf(t9Count * 8),
+            t9BestWords = t9TopArrays
+        )
+    }
+
+    private val coreRuIndex by lazy { buildLexiconIndex(CORE_RU_LEXICON, isRussian = true) }
+    private val coreEnIndex by lazy { buildLexiconIndex(CORE_EN_LEXICON, isRussian = false) }
+
+    @Volatile
+    private var activeRuIndex: LexiconIndex = coreRuIndex
+
+    @Volatile
+    private var activeEnIndex: LexiconIndex = coreEnIndex
+
+    private val assetsLoaded = AtomicBoolean(false)
+    private val assetsLoading = AtomicBoolean(false)
+
+    private fun loadAssetWordList(context: Context, assetName: String, coreFallback: List<String>): List<String> {
+        val merged = LinkedHashSet<String>(coreFallback.size + 16000)
+        for (w in coreFallback) merged.add(w)
+        context.assets.open(assetName).bufferedReader(Charsets.UTF_8).useLines { lines ->
+            lines.forEach { raw ->
+                val clean = raw.trim().lowercase()
+                if (clean.length >= 2) merged.add(clean)
+            }
+        }
+        return merged.toList()
+    }
+
+    fun loadAssetDictionaries(context: Context): Boolean {
+        if (assetsLoaded.get()) return false
+        if (!assetsLoading.compareAndSet(false, true)) return false
+        return try {
+            val ruWords = loadAssetWordList(context, "dict_ru.txt", CORE_RU_LEXICON)
+            val enWords = loadAssetWordList(context, "dict_en.txt", CORE_EN_LEXICON)
+            activeRuIndex = buildLexiconIndex(ruWords, isRussian = true)
+            activeEnIndex = buildLexiconIndex(enWords, isRussian = false)
+            assetsLoaded.set(true)
+            true
+        } catch (_: Exception) {
+            assetsLoading.set(false)
+            false
+        }
+    }
+
+    fun dictionaryStats(): Pair<Int, Int> = activeRuIndex.words.size to activeEnIndex.words.size
+
+    private val RU_BIGRAMS = mapOf(
+${formatKotlinBigramMap(RU_BIGRAMS)}
+    )
+
+    private val EN_BIGRAMS = mapOf(
+${formatKotlinBigramMap(EN_BIGRAMS)}
+    )
+
+    private val RU_TYPOS = mapOf(
+${formatKotlinStringMap(RU_TYPOS)}
+    )
+
+    private val EN_TYPOS = mapOf(
+${formatKotlinStringMap(EN_TYPOS)}
+    )
+
+    private val EMOJI_KEYWORDS = mapOf(
+        "привет" to listOf("👋", "😊"),
+        "здравствуйте" to listOf("👋", "🤝"),
+        "спасибо" to listOf("🙏", "❤️"),
+        "отлично" to listOf("🔥", "🎉"),
+        "супер" to listOf("🚀", "🔥"),
+        "круто" to listOf("😎", "🔥"),
+        "кофе" to listOf("☕", "🥐"),
+        "созвон" to listOf("📞", "📅"),
+        "встреча" to listOf("🤝", "📅"),
+        "договорились" to listOf("🤝", "✅"),
+        "готово" to listOf("✅", "💪"),
+        "люблю" to listOf("❤️", "🥰"),
+        "утро" to listOf("☀️", "☕"),
+        "hello" to listOf("👋", "😊"),
+        "thanks" to listOf("🙏", "😊"),
+        "awesome" to listOf("🔥", "🚀"),
+        "coffee" to listOf("☕", "✨"),
+        "meeting" to listOf("📅", "🤝"),
+        "love" to listOf("❤️", "🥰")
+    )
+
+    val EMOJI_QUICK_TAGS = listOf(
+${formatKotlinStringList([...EMOJI_QUICK_SEARCH_TAGS], 8)}
+    )
+
+    private val EMOJI_SEARCH_KEYWORDS = mapOf(
+${formatKotlinStringMap(EMOJI_SEARCH_KEYWORDS, 2)}
+    )
+
+    fun searchEmojis(
+        query: String,
+        recentEmojis: List<String> = DEFAULT_POPULAR_EMOJIS,
+        limit: Int = 64
+    ): List<String> {
+        val clean = query.trim().lowercase()
+        if (clean.isEmpty()) {
+            return (recentEmojis + DEFAULT_POPULAR_EMOJIS).distinct().take(limit)
+        }
+        val terms = clean.split(Regex("\\\\s+")).filter { it.isNotEmpty() }
+        val recentRank = HashMap<String, Int>()
+        recentEmojis.forEachIndexed { idx, em -> recentRank.putIfAbsent(em, idx) }
+
+        val seen = HashSet<String>()
+        data class Scored(val emoji: String, val score: Int, val order: Int)
+        val scored = mutableListOf<Scored>()
+        var order = 0
+
+        for (cat in EMOJI_CATEGORIES) {
+            if (cat.id == "popular") continue
+            val catLower = cat.label.lowercase()
+            for (emoji in cat.items) {
+                if (!seen.add(emoji)) continue
+                val kwRaw = EMOJI_SEARCH_KEYWORDS[emoji].orEmpty().lowercase()
+                val kwWords = if (kwRaw.isNotEmpty()) kwRaw.split(' ') else emptyList()
+
+                var matchedAll = true
+                var totalScore = 0
+                for (term in terms) {
+                    if (emoji == term) {
+                        totalScore += 120
+                        continue
+                    }
+                    val exactWord = kwWords.any { it == term }
+                    val prefixWord = !exactWord && kwWords.any { it.startsWith(term) }
+                    val kwSub = !exactWord && !prefixWord && kwRaw.contains(term)
+                    val catSub = !exactWord && !prefixWord && !kwSub && catLower.contains(term)
+                    when {
+                        exactWord -> totalScore += 100
+                        prefixWord -> totalScore += 70
+                        kwSub -> totalScore += 40
+                        catSub -> totalScore += 12
+                        else -> {
+                            matchedAll = false
+                            break
+                        }
+                    }
+                }
+                if (matchedAll) {
+                    val recIdx = recentRank[emoji]
+                    val boost = if (recIdx != null) max(1, 20 - recIdx) else 0
+                    scored.add(Scored(emoji, totalScore + boost, order))
+                }
+                order++
+            }
+        }
+        scored.sortWith(compareByDescending<Scored> { it.score }.thenBy { it.order })
+        return scored.take(limit).map { it.emoji }
+    }
+
+    private val EN_TO_RU = mapOf(
+        'q' to 'й', 'w' to 'ц', 'e' to 'у', 'r' to 'к', 't' to 'е', 'y' to 'н', 'u' to 'г',
+        'i' to 'ш', 'o' to 'щ', 'p' to 'з', '[' to 'х', ']' to 'ъ',
+        'a' to 'ф', 's' to 'ы', 'd' to 'в', 'f' to 'а', 'g' to 'п', 'h' to 'р', 'j' to 'о',
+        'k' to 'л', 'l' to 'д', ';' to 'ж', '\\'' to 'э',
+        'z' to 'я', 'x' to 'ч', 'c' to 'с', 'v' to 'м', 'b' to 'и', 'n' to 'т', 'm' to 'ь',
+        ',' to 'б', '.' to 'ю'
+    )
+    private val RU_TO_EN = EN_TO_RU.entries.associate { (k, v) -> v to k }
+
+    private data class RawKey(val ch: String, val alt: String? = null, val popup: List<String> = emptyList())
+
+    private val RU_ROWS = listOf(
+        listOf(
+            RawKey("й", "1", listOf("1")),
+            RawKey("ц", "2", listOf("2")),
+            RawKey("у", "3", listOf("3")),
+            RawKey("к", "4", listOf("4")),
+            RawKey("е", "5", listOf("ё", "5")),
+            RawKey("н", "6", listOf("6")),
+            RawKey("г", "7", listOf("7")),
+            RawKey("ш", "8", listOf("8")),
+            RawKey("щ", "9", listOf("9")),
+            RawKey("з", "0", listOf("0")),
+            RawKey("х", "ъ", listOf("ъ", "[", "]"))
+        ),
+        listOf(
+            RawKey("ф", "@", listOf("@")),
+            RawKey("ы", "#", listOf("#", "№")),
+            RawKey("в", "₽", listOf("₽", "\\$", "€", "£")),
+            RawKey("а", "%", listOf("%", "‰")),
+            RawKey("п", "&", listOf("&", "§")),
+            RawKey("р", "-", listOf("-", "—", "–", "_")),
+            RawKey("о", "+", listOf("+", "±")),
+            RawKey("л", "(", listOf("(", "[", "{", "<")),
+            RawKey("д", ")", listOf(")", "]", "}", ">")),
+            RawKey("ж", "ё", listOf("ё", ";", ":")),
+            RawKey("э", "\\"", listOf("\\"", "'", "«", "»"))
+        ),
+        listOf(
+            RawKey("я", "*", listOf("*", "•")),
+            RawKey("ч", ":", listOf(":")),
+            RawKey("с", ";", listOf(";")),
+            RawKey("м", "!", listOf("!", "¡")),
+            RawKey("и", "?", listOf("?", "¿")),
+            RawKey("т", "/", listOf("/", "\\\\", "|")),
+            RawKey("ь", ",", listOf("ъ", ",")),
+            RawKey("б", ".", listOf(".", "…")),
+            RawKey("ю", "—", listOf("—", "–", "-", "…"))
+        )
+    )
+
+    private val EN_ROWS = listOf(
+        listOf(
+            RawKey("q", "1", listOf("1")),
+            RawKey("w", "2", listOf("2")),
+            RawKey("e", "3", listOf("3", "é", "è", "ê", "ë")),
+            RawKey("r", "4", listOf("4")),
+            RawKey("t", "5", listOf("5")),
+            RawKey("y", "6", listOf("6", "ÿ")),
+            RawKey("u", "7", listOf("7", "ú", "ù", "û", "ü")),
+            RawKey("i", "8", listOf("8", "í", "ì", "î", "ï")),
+            RawKey("o", "9", listOf("9", "ó", "ò", "ô", "ö", "ø")),
+            RawKey("p", "0", listOf("0"))
+        ),
+        listOf(
+            RawKey("a", "@", listOf("@", "á", "à", "â", "ä", "æ")),
+            RawKey("s", "#", listOf("#", "ß", "§")),
+            RawKey("d", "\\$", listOf("\\$", "₽", "€", "£")),
+            RawKey("f", "%", listOf("%", "‰")),
+            RawKey("g", "&", listOf("&")),
+            RawKey("h", "-", listOf("-", "—", "–", "_")),
+            RawKey("j", "+", listOf("+", "±")),
+            RawKey("k", "(", listOf("(", "[", "{", "<")),
+            RawKey("l", ")", listOf(")", "]", "}", ">"))
+        ),
+        listOf(
+            RawKey("z", "*", listOf("*", "•")),
+            RawKey("x", "\\"", listOf("\\"", "«", "»")),
+            RawKey("c", "'", listOf("'", "ç", "\`")),
+            RawKey("v", ":", listOf(":")),
+            RawKey("b", ";", listOf(";")),
+            RawKey("n", "!", listOf("!", "ñ")),
+            RawKey("m", "?", listOf("?", "¿"))
+        )
+    )
+
+    private val keyCoordsRu by lazy { buildKeyCoords(RU_ROWS) }
+    private val keyCoordsEn by lazy { buildKeyCoords(EN_ROWS) }
+
+    private val SYM_NUM_ROW = listOf(
+        RawKey("1", popup = listOf("¹", "½", "⅓", "¼")),
+        RawKey("2", popup = listOf("²", "⅔")),
+        RawKey("3", popup = listOf("³", "¾")),
+        RawKey("4", popup = listOf("⁴")),
+        RawKey("5", popup = listOf("⁵")),
+        RawKey("6", popup = listOf("⁶")),
+        RawKey("7", popup = listOf("⁷")),
+        RawKey("8", popup = listOf("⁸")),
+        RawKey("9", popup = listOf("⁹")),
+        RawKey("0", popup = listOf("°", "∅"))
+    )
+
+    private val SYM_EXTRA_ROW_RU = listOf(
+        RawKey("—", popup = listOf("–", "-", "―", "…")),
+        RawKey("_", popup = listOf("-", "–", "—")),
+        RawKey("%", popup = listOf("‰", "‱")),
+        RawKey("&", popup = listOf("§", "¶", "№")),
+        RawKey("№", popup = listOf("§", "¶")),
+        RawKey("\\$", popup = listOf("₽", "€", "£", "¥", "₿")),
+        RawKey("€", popup = listOf("₽", "\\$", "£", "¥", "₿")),
+        RawKey("£", popup = listOf("₽", "\\$", "€", "¥", "₿")),
+        RawKey("°", popup = listOf("℃", "℉", "′", "″")),
+        RawKey("…", popup = listOf("·", "•", ":"))
+    )
+
+    private val SYM_EXTRA_ROW_EN = listOf(
+        RawKey("—", popup = listOf("–", "-", "―", "…")),
+        RawKey("_", popup = listOf("-", "–", "—")),
+        RawKey("%", popup = listOf("‰", "‱")),
+        RawKey("&", popup = listOf("§", "¶")),
+        RawKey("€", popup = listOf("\\$", "£", "¥", "₽", "₿")),
+        RawKey("£", popup = listOf("\\$", "€", "¥", "₽", "₿")),
+        RawKey("¥", popup = listOf("\\$", "€", "£", "₽", "₿")),
+        RawKey("₽", popup = listOf("\\$", "€", "£", "¥", "₿")),
+        RawKey("°", popup = listOf("℃", "℉", "′", "″")),
+        RawKey("…", popup = listOf("·", "•", ":"))
+    )
+
+    private fun buildSymbolsPage1Rows(isRussian: Boolean): List<List<RawKey>> = listOf(
+        listOf(
+            RawKey("=", popup = listOf("≈", "≠", "≤", "≥", "∞")),
+            RawKey("-", popup = listOf("—", "–", "•", "_")),
+            RawKey("+", popup = listOf("±", "×", "÷")),
+            RawKey("*", popup = listOf("•", "×", "÷")),
+            RawKey("/", popup = listOf("\\\\", "|", "÷")),
+            RawKey(":", popup = listOf("…", "∷")),
+            RawKey(";", popup = listOf("⋮")),
+            RawKey("'", popup = listOf("\`", "‘", "’", "′")),
+            RawKey("\\"", popup = listOf("«", "»", "„", "“", "”"))
+        ),
+        listOf(
+            RawKey("#", popup = listOf("№", "§", "¶")),
+            RawKey("(", popup = listOf("[", "{", "<", "«")),
+            RawKey(")", popup = listOf("]", "}", ">", "»")),
+            RawKey("?", popup = listOf("¿", "⁉")),
+            RawKey("!", popup = listOf("¡", "‼", "⁉")),
+            RawKey("@", popup = listOf("©", "®", "™")),
+            if (isRussian) RawKey("₽", popup = listOf("\\$", "€", "£", "¥", "₿"))
+            else RawKey("\\$", popup = listOf("₽", "€", "£", "¥", "₿"))
+        )
+    )
+
+    private fun buildSymbolsPage2Rows(isRussian: Boolean): List<List<RawKey>> = listOf(
+        listOf(
+            RawKey("~", popup = listOf("≈", "∼")),
+            RawKey("\`", popup = listOf("‘", "’", "'")),
+            RawKey("{", popup = listOf("(", "[", "<")),
+            RawKey("}", popup = listOf(")", "]", ">")),
+            RawKey("[", popup = listOf("(", "{", "<")),
+            RawKey("]", popup = listOf(")", "}", ">")),
+            RawKey("<", popup = listOf("≤", "«", "{")),
+            RawKey(">", popup = listOf("≥", "»", "}")),
+            RawKey("^", popup = listOf("↑", "↓", "←", "→")),
+            RawKey("%", popup = listOf("‰", "‱"))
+        ),
+        listOf(
+            RawKey("_", popup = listOf("-", "–", "—")),
+            RawKey("÷", popup = listOf("×", "/")),
+            RawKey("±", popup = listOf("+", "-", "≈", "≠")),
+            RawKey("·", popup = listOf("•", "∙", "°", "…")),
+            RawKey("\\\\", popup = listOf("/", "|")),
+            RawKey("|", popup = listOf("¦", "\\\\", "/")),
+            RawKey("&", popup = listOf("§", "¶", "№")),
+            RawKey("“", popup = listOf("«", "„", "\\"")),
+            RawKey("”", popup = listOf("»", "″", "\\""))
+        ),
+        listOf(
+            RawKey("«", popup = listOf("“", "„", "<")),
+            RawKey("»", popup = listOf("”", "″", ">")),
+            RawKey("™", popup = listOf("©", "®", "℠")),
+            RawKey("¿", popup = listOf("?", "⁉")),
+            RawKey("¡", popup = listOf("!", "‼")),
+            RawKey("¦", popup = listOf("|", "§", "¶")),
+            if (isRussian) RawKey("₽", popup = listOf("€", "£", "¥", "₹", "₿"))
+            else RawKey("€", popup = listOf("\\$", "£", "¥", "₽", "₿"))
+        )
+    )
+
+    private val COMMA_POPUP_RU = listOf("!", "?", ";", ":", "…", "«", "»")
+    private val COMMA_POPUP_EN = listOf("!", "?", ";", ":", "…", "\\"", "'")
+    private val PERIOD_POPUP_RU = listOf("!", "?", ",", ":", ";", "…", "—")
+    private val PERIOD_POPUP_EN = listOf("!", "?", ",", ":", ";", "…", "-")
+
+    const val BACKSPACE_HOLD_INITIAL_DELAY_MS = 380L
+    const val KEY_HOLD_POPUP_DELAY_MS = 380L
+    const val HOLD_MOVE_CANCEL_THRESHOLD_PX = 16f
+
+    fun resolveGestureThresholds(sensitivity: String): GestureThresholdsDp = when (sensitivity) {
+        "high" -> GestureThresholdsDp(
+            flickUpDp = 18f,
+            swipeLeftDp = 40f,
+            swipeExtDp = 56f,
+            spaceSwipeDp = 30f,
+            holdCancelDp = 11f,
+            altDragDp = 11f
+        )
+        "low" -> GestureThresholdsDp(
+            flickUpDp = 36f,
+            swipeLeftDp = 74f,
+            swipeExtDp = 102f,
+            spaceSwipeDp = 58f,
+            holdCancelDp = 19f,
+            altDragDp = 18f
+        )
+        else -> GestureThresholdsDp(
+            flickUpDp = 26f,
+            swipeLeftDp = 54f,
+            swipeExtDp = 78f,
+            spaceSwipeDp = 42f,
+            holdCancelDp = 14f,
+            altDragDp = 14f
+        )
+    }
+
+    fun computeBackspaceRepeatDelayMs(repeatIndex: Int): Long {
+        val safeIdx = max(0, repeatIndex)
+        return max(28L, (115.0 * 0.82.pow(safeIdx)).roundToLong())
+    }
+
+    fun resolveAltPopupAlign(col: Int, rowLength: Int, keyId: String): String {
+        if (keyId == "comma" || col <= 1) return "left"
+        if (keyId == "period" || (rowLength > 0 && col >= rowLength - 2)) return "right"
+        return "center"
+    }
+
+    fun buildAltPopupDisplayChars(chars: List<String>, align: String): Pair<List<String>, Int> {
+        if (chars.isEmpty()) return emptyList<String>() to 0
+        return if (align == "right") {
+            val reversed = chars.reversed()
+            reversed to (reversed.size - 1)
+        } else {
+            chars to 0
+        }
+    }
+
+    fun resolveAltPopupIndex(
+        pointerX: Float,
+        popupLeft: Float,
+        popupWidth: Float,
+        itemCount: Int,
+        dxFromStart: Float,
+        defaultIndex: Int = 0,
+        dragActivationPx: Float = 14f
+    ): Int {
+        if (itemCount <= 1) return 0
+        val clampedDefault = defaultIndex.coerceIn(0, itemCount - 1)
+        if (abs(dxFromStart) < dragActivationPx || popupWidth <= 0f) return clampedDefault
+        val ratio = (pointerX - popupLeft) / popupWidth
+        return floor(ratio * itemCount).toInt().coerceIn(0, itemCount - 1)
+    }
+
+    private fun formatPopupChars(popup: List<String>, shiftActive: Boolean): List<String> {
+        if (!shiftActive || popup.isEmpty()) return popup
+        return popup.map { ch ->
+            if (ch.length == 1 && ch[0].isLetter()) ch.uppercase() else ch
+        }
+    }
+
+    fun buildKeyboardRows(
+        isRussian: Boolean,
+        isSymbols: Boolean,
+        shiftActive: Boolean,
+        langSwitchMode: LangSwitchMode,
+        numberRowEnabled: Boolean = false,
+        symbolsPage: Int = 0
+    ): List<List<KeyDef>> {
+        val showGlobe = langSwitchMode != LangSwitchMode.SWIPE
+        val spaceWeight = if (showGlobe) 4.1f else 5.1f
+        val spaceLabel = when (langSwitchMode) {
+            LangSwitchMode.BUTTON -> if (isRussian) "Русский (ЙЦУКЕН)" else "English (QWERTY)"
+            else -> if (isRussian) "◀ Русский · свайп RU/EN ▶" else "◀ English · swipe RU/EN ▶"
+        }
+        val commaPopup = if (isRussian) COMMA_POPUP_RU else COMMA_POPUP_EN
+        val periodPopup = if (isRussian) PERIOD_POPUP_RU else PERIOD_POPUP_EN
+
+        if (isSymbols) {
+            val safePage = if (symbolsPage == 1) 1 else 0
+            val pageRows = if (safePage == 0) {
+                val top = if (numberRowEnabled) {
+                    if (isRussian) SYM_EXTRA_ROW_RU else SYM_EXTRA_ROW_EN
+                } else {
+                    SYM_NUM_ROW
+                }
+                listOf(top) + buildSymbolsPage1Rows(isRussian)
+            } else {
+                buildSymbolsPage2Rows(isRussian)
+            }
+
+            val rows = mutableListOf<MutableList<KeyDef>>()
+            if (numberRowEnabled) {
+                rows.add(
+                    SYM_NUM_ROW.map { spec ->
+                        KeyDef(
+                            id = "sym-numrow-\${spec.ch}",
+                            label = spec.ch,
+                            popupChars = spec.popup,
+                            type = KeyType.CHAR,
+                            isNumberRow = true
+                        )
+                    }.toMutableList()
+                )
+            }
+
+            val lastPageIdx = pageRows.lastIndex
+            pageRows.forEachIndexed { rIdx, row ->
+                val list = row.map { spec ->
+                    KeyDef("sym-p\${safePage}-\${rIdx}-\${spec.ch}", spec.ch, popupChars = spec.popup)
+                }.toMutableList()
+                if (rIdx == lastPageIdx) {
+                    list.add(
+                        0,
+                        KeyDef(
+                            id = "sym-page",
+                            label = if (safePage == 0) "1/2" else "2/2",
+                            weight = 1.4f,
+                            type = KeyType.SYMPAGE
+                        )
+                    )
+                    list.add(KeyDef("backspace", "⌫", weight = 1.4f, type = KeyType.BACKSPACE))
+                }
+                rows.add(list)
+            }
+
+            val bottom = mutableListOf(
+                KeyDef("layer", if (isRussian) "АБВ" else "ABC", weight = 1.4f, type = KeyType.LAYER),
+                KeyDef("comma", ",", popupChars = commaPopup, weight = 0.9f, type = KeyType.CHAR)
+            )
+            if (showGlobe) {
+                bottom.add(KeyDef("globe", if (isRussian) "RU" else "EN", weight = 1.0f, type = KeyType.GLOBE))
+            }
+            bottom.add(KeyDef("space", spaceLabel, weight = spaceWeight, type = KeyType.SPACE))
+            bottom.add(KeyDef("period", ".", popupChars = periodPopup, weight = 0.9f, type = KeyType.CHAR))
+            bottom.add(KeyDef("enter", "↵", weight = 1.5f, type = KeyType.ENTER))
+            rows.add(bottom)
+            return rows
+        }
+
+        val rows = mutableListOf<MutableList<KeyDef>>()
+        if (numberRowEnabled) {
+            rows.add(
+                SYM_NUM_ROW.map { spec ->
+                    KeyDef(
+                        id = "numrow-\${spec.ch}",
+                        label = spec.ch,
+                        popupChars = spec.popup,
+                        type = KeyType.CHAR,
+                        isNumberRow = true
+                    )
+                }.toMutableList()
+            )
+        }
+        val src = if (isRussian) RU_ROWS else EN_ROWS
+        src.forEachIndexed { rIdx, row ->
+            val hideTopRowDigits = numberRowEnabled && rIdx == 0
+            val list = row.map { spec ->
+                val baseAlt = if (hideTopRowDigits && spec.alt != null && spec.alt.length == 1 && spec.alt[0].isDigit()) {
+                    if (spec.ch == "е") "ё" else null
+                } else spec.alt
+                val effectiveAlt = if (shiftActive && baseAlt != null && baseAlt.length == 1 && baseAlt[0].isLetter()) {
+                    baseAlt.uppercase()
+                } else baseAlt
+                val rawPopup = spec.popup.ifEmpty { if (spec.alt != null) listOf(spec.alt) else emptyList() }
+                val filteredPopup = if (hideTopRowDigits) {
+                    rawPopup.filterNot { it.length == 1 && it[0].isDigit() }
+                } else rawPopup
+                KeyDef(
+                    id = spec.ch,
+                    label = if (shiftActive) spec.ch.uppercase() else spec.ch,
+                    altChar = effectiveAlt,
+                    popupChars = formatPopupChars(filteredPopup, shiftActive),
+                    type = KeyType.CHAR
+                )
+            }.toMutableList()
+            if (rIdx == 2) {
+                val edgeWeight = if (isRussian) 1.2f else 1.4f
+                list.add(0, KeyDef("shift", "⇧", weight = edgeWeight, type = KeyType.SHIFT))
+                list.add(KeyDef("backspace", "⌫", weight = edgeWeight, type = KeyType.BACKSPACE))
+            }
+            rows.add(list)
+        }
+
+        val bottom = mutableListOf(
+            KeyDef("layer", "?123", weight = 1.4f, type = KeyType.LAYER),
+            KeyDef("comma", ",", popupChars = commaPopup, weight = 0.9f, type = KeyType.CHAR)
+        )
+        if (showGlobe) {
+            bottom.add(KeyDef("globe", if (isRussian) "RU" else "EN", weight = 1.0f, type = KeyType.GLOBE))
+        }
+        bottom.add(KeyDef("space", spaceLabel, weight = spaceWeight, type = KeyType.SPACE))
+        bottom.add(KeyDef("period", ".", popupChars = periodPopup, weight = 0.9f, type = KeyType.CHAR))
+        bottom.add(KeyDef("enter", "↵", weight = 1.5f, type = KeyType.ENTER))
+        rows.add(bottom)
+        return rows
+    }
+
+    private val OTP_HINT_REGEX = Regex(
+        "(otp|2fa|one[- ]?time|verification|pin\\\\b|одноразов|код подтверж|смс[- ]?код)",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun resolveInputPolicy(info: EditorInfo?): InputPolicy {
+        if (info == null) return InputPolicy()
+        val inputType = info.inputType
+        val imeOptions = info.imeOptions
+        val typeClass = inputType and InputType.TYPE_MASK_CLASS
+        val variation = inputType and InputType.TYPE_MASK_VARIATION
+        val flags = inputType and InputType.TYPE_MASK_FLAGS
+
+        val isIncognito = (imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+        val isPassword = (typeClass == InputType.TYPE_CLASS_TEXT && (
+            variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+            )) || (typeClass == InputType.TYPE_CLASS_NUMBER &&
+            variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD)
+
+        if (isPassword) {
+            return InputPolicy(
+                allowSuggestions = false,
+                allowAutocorrect = false,
+                allowLearning = false,
+                allowUserDictionary = false,
+                allowAi = false,
+                allowAutoCapitalize = false,
+                allowDoubleSpacePeriod = false,
+                allowSmartPunctuation = false,
+                allowEmojiPrediction = false,
+                allowClipboardRecord = false,
+                preferNumpad = (typeClass == InputType.TYPE_CLASS_NUMBER),
+                isIncognito = isIncognito,
+                stripNotice = "Пароль · подсказки, автокоррект и обучение отключены"
+            )
+        }
+
+        val hintBlob = buildString {
+            info.hintText?.let { append(it).append(' ') }
+            info.fieldName?.let { append(it).append(' ') }
+            info.label?.let { append(it).append(' ') }
+            info.extras?.getString("autofillHints")?.let { append(it).append(' ') }
+        }
+        val isOtpHint = hintBlob.isNotBlank() && OTP_HINT_REGEX.containsMatchIn(hintBlob)
+        val isNumericOrPhone = typeClass == InputType.TYPE_CLASS_NUMBER ||
+            typeClass == InputType.TYPE_CLASS_PHONE ||
+            typeClass == InputType.TYPE_CLASS_DATETIME
+
+        if (isNumericOrPhone || isOtpHint) {
+            return InputPolicy(
+                allowSuggestions = false,
+                allowAutocorrect = false,
+                allowLearning = false,
+                allowUserDictionary = false,
+                allowAi = false,
+                allowAutoCapitalize = false,
+                allowDoubleSpacePeriod = false,
+                allowSmartPunctuation = false,
+                allowEmojiPrediction = false,
+                allowClipboardRecord = false,
+                preferNumpad = (typeClass == InputType.TYPE_CLASS_NUMBER ||
+                    typeClass == InputType.TYPE_CLASS_PHONE),
+                isIncognito = isIncognito,
+                stripNotice = if (isOtpHint) {
+                    "Одноразовый код · подсказки и обучение отключены"
+                } else {
+                    "Числовое поле · подсказки и автокоррект отключены"
+                }
+            )
+        }
+
+        val noSuggestions = typeClass == InputType.TYPE_CLASS_TEXT &&
+            (flags and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0
+        val isUriOrEmail = typeClass == InputType.TYPE_CLASS_TEXT && (
+            variation == InputType.TYPE_TEXT_VARIATION_URI ||
+                variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
+            )
+
+        if (noSuggestions) {
+            return InputPolicy(
+                allowSuggestions = false,
+                allowAutocorrect = false,
+                allowLearning = false,
+                allowUserDictionary = false,
+                allowAi = false,
+                allowAutoCapitalize = !isUriOrEmail,
+                allowDoubleSpacePeriod = !isUriOrEmail,
+                allowSmartPunctuation = !isUriOrEmail,
+                allowEmojiPrediction = false,
+                allowClipboardRecord = !isIncognito,
+                preferNumpad = false,
+                isIncognito = isIncognito,
+                stripNotice = if (isIncognito) {
+                    "Приватный ввод · подсказки и обучение отключены"
+                } else {
+                    "Подсказки отключены для этого поля"
+                }
+            )
+        }
+
+        if (isIncognito) {
+            return InputPolicy(
+                allowSuggestions = true,
+                allowAutocorrect = !isUriOrEmail,
+                allowLearning = false,
+                allowUserDictionary = false,
+                allowAi = false,
+                allowAutoCapitalize = !isUriOrEmail,
+                allowDoubleSpacePeriod = !isUriOrEmail,
+                allowSmartPunctuation = !isUriOrEmail,
+                allowEmojiPrediction = !isUriOrEmail,
+                allowClipboardRecord = false,
+                preferNumpad = false,
+                isIncognito = true,
+                stripNotice = "Приватный ввод · обучение, личный словарь и ИИ отключены"
+            )
+        }
+
+        if (isUriOrEmail) {
+            return InputPolicy(
+                allowSuggestions = true,
+                allowAutocorrect = false,
+                allowLearning = false,
+                allowUserDictionary = false,
+                allowAi = false,
+                allowAutoCapitalize = false,
+                allowDoubleSpacePeriod = false,
+                allowSmartPunctuation = false,
+                allowEmojiPrediction = false,
+                allowClipboardRecord = true,
+                preferNumpad = false,
+                isIncognito = false,
+                stripNotice = if (variation == InputType.TYPE_TEXT_VARIATION_URI) {
+                    "Адресная строка · автокоррект отключён"
+                } else {
+                    "Поле email · автокоррект отключён"
+                }
+            )
+        }
+
+        return InputPolicy()
+    }
+
+    fun resolveEnterAction(imeOptions: Int, inputType: Int): EnterAction {
+        if ((imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0) {
+            return EnterAction.ENTER
+        }
+        return when (imeOptions and EditorInfo.IME_MASK_ACTION) {
+            EditorInfo.IME_ACTION_SEARCH -> EnterAction.SEARCH
+            EditorInfo.IME_ACTION_SEND -> EnterAction.SEND
+            EditorInfo.IME_ACTION_GO -> EnterAction.GO
+            EditorInfo.IME_ACTION_NEXT -> EnterAction.NEXT
+            EditorInfo.IME_ACTION_PREVIOUS -> EnterAction.PREVIOUS
+            EditorInfo.IME_ACTION_DONE -> EnterAction.DONE
+            else -> EnterAction.ENTER
+        }
+    }
+
+    fun shouldAutoCapitalize(beforeCursor: String): Boolean {
+        if (beforeCursor.isBlank()) return true
+        if (Regex("\\\\n\\\\s*$").containsMatchIn(beforeCursor)) return true
+        if (Regex("[.!?…]\\\\s+$").containsMatchIn(beforeCursor)) return true
+        return false
+    }
+
+    fun isSmartPunctuation(ch: String): Boolean =
+        ch.length == 1 && SMART_PUNCT_CHARS.contains(ch[0])
+
+    fun computeSmartPunctuationEdit(
+        beforeCursor: String,
+        afterCursor: String,
+        ch: String
+    ): SmartEditDelta {
+        if (!isSmartPunctuation(ch)) {
+            return SmartEditDelta(0, ch, beforeCursor + ch)
+        }
+        var deleteLen = 0
+        if (beforeCursor.isNotEmpty()) {
+            var idx = beforeCursor.length - 1
+            while (idx >= 0 && (beforeCursor[idx] == ' ' || beforeCursor[idx] == '\\t')) {
+                deleteLen++
+                idx--
+            }
+            if (idx < 0 || beforeCursor[idx] == '\\n' || beforeCursor[idx] == '\\r') {
+                deleteLen = 0
+            }
+        }
+        val trimmedBefore = if (deleteLen > 0) beforeCursor.dropLast(deleteLen) else beforeCursor
+        val addTrailingSpace = !(afterCursor.startsWith(" ") || afterCursor.startsWith("\\t"))
+        val suffix = if (addTrailingSpace) " " else ""
+        val committed = ch + suffix
+        return SmartEditDelta(
+            deleteBefore = deleteLen,
+            commitText = committed,
+            expectedBefore = trimmedBefore + committed
+        )
+    }
+
+    fun computeDoubleSpacePeriodDeleteCount(beforeCursor: String): Int {
+        if (beforeCursor.isEmpty()) return 0
+        var spaces = 0
+        var idx = beforeCursor.length - 1
+        while (idx >= 0 && beforeCursor[idx] == ' ' && spaces < 2) {
+            spaces++
+            idx--
+        }
+        if (spaces == 0 || idx < 0) return 0
+        val prev = beforeCursor[idx]
+        val validAnchor =
+            prev.isLetterOrDigit() ||
+                prev == ')' ||
+                prev == '»' ||
+                prev == '"' ||
+                prev == '\\'' ||
+                prev == '%'
+        return if (validAnchor) spaces else 0
+    }
+
+    fun canUndoAutocorrect(
+        beforeCursor: String,
+        pending: AutocorrectUndoState?
+    ): Boolean {
+        if (pending == null) return false
+        val expectedSuffix = "\${pending.correctedWord} "
+        if (!beforeCursor.endsWith(expectedSuffix)) return false
+        return beforeCursor.endsWith(pending.expectedTail)
+    }
+
+    fun extractToken(beforeCursor: String): Pair<String, String> {
+        val m = Regex("([a-zA-Zа-яА-ЯёЁ-]+)$").find(beforeCursor)
+        val cur = m?.value ?: ""
+        val prefix = beforeCursor.dropLast(cur.length).trimEnd()
+        val prev = Regex("([a-zA-Zа-яА-ЯёЁ-]+)$").find(prefix)?.value ?: ""
+        return cur to prev
+    }
+
+    fun isKnownWord(
+        rawWord: String,
+        isRussian: Boolean,
+        learned: List<String>,
+        contacts: List<String>,
+        externalWords: List<String> = emptyList()
+    ): Boolean {
+        val clean = rawWord.trim()
+        if (clean.length < 2) return true
+        val lower = clean.lowercase()
+        val lexSet = (if (isRussian) activeRuIndex else activeEnIndex).wordSet
+        if (lexSet.contains(lower)) return true
+        if (learned.any { it.trim().equals(lower, ignoreCase = true) }) return true
+        if (externalWords.any { it.trim().equals(lower, ignoreCase = true) }) return true
+        if (contacts.any { it.trim().equals(lower, ignoreCase = true) }) return true
+        return false
+    }
+
+    fun resolveSpacebarLearnWord(
+        rawWord: String,
+        isRussian: Boolean,
+        learned: List<String>,
+        contacts: List<String>,
+        userDictionaries: Boolean,
+        hasAutocorrect: Boolean,
+        externalWords: List<String> = emptyList()
+    ): String? {
+        val clean = rawWord.trim()
+        if (clean.length < 2) return null
+        if (!userDictionaries && !hasAutocorrect) return null
+        if (isKnownWord(clean, isRussian, learned, contacts, externalWords)) return null
+        return clean
+    }
+
+    fun correctTypo(
+        rawWord: String,
+        isRussian: Boolean,
+        learned: List<String>,
+        contacts: List<String>,
+        shiftMode: String = "off",
+        externalWords: List<String> = emptyList()
+    ): String? {
+        if (rawWord.length < 2) return null
+        val lower = rawWord.lowercase()
+        val typoMap = if (isRussian) RU_TYPOS else EN_TYPOS
+        val direct = typoMap[lower]
+        if (direct != null) return matchCase(rawWord, direct, shiftMode)
+
+        val index = if (isRussian) activeRuIndex else activeEnIndex
+        val lexSet = index.wordSet
+        val lexicon = index.words
+        val masks = index.masks
+        val converted = convertWrongLayout(lower, isRussian)
+        if (isKnownWord(rawWord, isRussian, learned, contacts, externalWords)) {
+            return null
+        }
+        if (converted.isNotEmpty() && (lexSet.contains(converted) ||
+                learned.any { it.equals(converted, ignoreCase = true) } ||
+                externalWords.any { it.equals(converted, ignoreCase = true) } ||
+                contacts.any { it.equals(converted, ignoreCase = true) })
+        ) {
+            return matchCase(rawWord, converted, shiftMode)
+        }
+
+        if (lower.length < 3) return null
+        val bucket = index.byFirstChar[lower[0]].orEmpty()
+        val isPrefix = bucket.any { it.startsWith(lower) } ||
+            learned.any { it.lowercase().startsWith(lower) } ||
+            externalWords.any { it.lowercase().startsWith(lower) } ||
+            contacts.any { it.lowercase().startsWith(lower) }
+        if (isPrefix) return null
+
+        val priority = learned + externalWords + contacts
+        val maxAllowed = if (lower.length <= 4) 1 else 2
+        val lowerMask = computeWordMask(lower)
+        var best: String? = null
+        var bestDist = Int.MAX_VALUE
+
+        for (cand in priority) {
+            val cl = cand.lowercase()
+            if (abs(cl.length - lower.length) > maxAllowed) continue
+            val cm = computeWordMask(cl)
+            if (Integer.bitCount(lowerMask and cm.inv()) > maxAllowed ||
+                Integer.bitCount(cm and lowerMask.inv()) > maxAllowed
+            ) continue
+            val d = editDistance(lower, cl)
+            if (d in 1..maxAllowed && d < bestDist) {
+                bestDist = d
+                best = cand
+                if (d == 1) break
+            }
+        }
+        if (bestDist > 1) {
+            for (i in lexicon.indices) {
+                val cand = lexicon[i]
+                if (abs(cand.length - lower.length) > maxAllowed) continue
+                val cm = masks[i]
+                if (Integer.bitCount(lowerMask and cm.inv()) > maxAllowed ||
+                    Integer.bitCount(cm and lowerMask.inv()) > maxAllowed
+                ) continue
+                val d = editDistance(lower, cand)
+                if (d in 1..maxAllowed && d < bestDist) {
+                    bestDist = d
+                    best = cand
+                    if (d == 1) break
+                }
+            }
+        }
+        if (best == null && lower.length >= 5) {
+            var bestPrefixScore = Int.MAX_VALUE
+            for (cand in priority) {
+                val cl = cand.lowercase()
+                if (cl.length < 5 || cl.length >= lower.length) continue
+                val tailLen = lower.length - cl.length
+                if (tailLen > 3) continue
+                val cm = computeWordMask(cl)
+                if (Integer.bitCount(cm and lowerMask.inv()) > 1) continue
+                val d = editDistance(lower.take(cl.length), cl)
+                if (d <= 1) {
+                    val score = d * 10 + tailLen
+                    if (score < bestPrefixScore) {
+                        bestPrefixScore = score
+                        best = cand
+                    }
+                }
+            }
+            if (best == null) {
+                for (i in lexicon.indices) {
+                    val cand = lexicon[i]
+                    if (cand.length < 5 || cand.length >= lower.length) continue
+                    val tailLen = lower.length - cand.length
+                    if (tailLen > 3) continue
+                    if (Integer.bitCount(masks[i] and lowerMask.inv()) > 1) continue
+                    val d = editDistance(lower.take(cand.length), cand)
+                    if (d <= 1) {
+                        val score = d * 10 + tailLen
+                        if (score < bestPrefixScore) {
+                            bestPrefixScore = score
+                            best = cand
+                            if (d == 0 && tailLen == 1) break
+                        }
+                    }
+                }
+            }
+        }
+        return best?.let { matchCase(rawWord, it, shiftMode) }
+    }
+
+    private fun predictXt9Sloppy(
+        prefix: String,
+        isRussian: Boolean,
+        index: LexiconIndex,
+        learned: List<String>,
+        externalWords: List<String>,
+        contacts: List<String>,
+        bigramBoosts: Map<String, Int>,
+        limit: Int = 6
+    ): List<Pair<String, Int>> {
+        val lower = prefix.lowercase()
+        if (lower.length < 2 || lower.length > 16) return emptyList()
+
+        data class Beam(val node: Int, val penalty: Float)
+        var beam = ArrayList<Beam>(48)
+        beam.add(Beam(0, 0f))
+
+        for (stepIdx in 0 until lower.length) {
+            val typed = lower[stepIdx]
+            val isFirst = stepIdx == 0
+            val nextBest = HashMap<Int, Float>(64)
+
+            fun pushState(node: Int, penalty: Float) {
+                if (penalty > 2.4f) return
+                val existing = nextBest[node]
+                if (existing == null || penalty < existing) nextBest[node] = penalty
+            }
+
+            for (st in beam) {
+                var chIdx = index.trieFirstChild[st.node]
+                while (chIdx != -1) {
+                    val edgeCh = index.trieChars[chIdx]
+                    if (edgeCh == typed) {
+                        pushState(chIdx, st.penalty)
+                    } else {
+                        val dist = getKeyDistance(typed, edgeCh, isRussian)
+                        val maxD = if (isFirst) 1.35f else 1.85f
+                        if (dist <= maxD) {
+                            pushState(chIdx, st.penalty + (if (isFirst) 1.1f else 0.72f) + dist * 0.42f)
+                        }
+                    }
+                    // Skip one missing letter in typed prefix
+                    if (!isFirst && st.penalty <= 1.25f) {
+                        var skipChild = index.trieFirstChild[chIdx]
+                        while (skipChild != -1) {
+                            if (index.trieChars[skipChild] == typed) {
+                                pushState(skipChild, st.penalty + 1.12f)
+                                break
+                            }
+                            skipChild = index.trieNextSibling[skipChild]
+                        }
+                    }
+                    chIdx = index.trieNextSibling[chIdx]
+                }
+                // Tolerate extra accidental letter in typed prefix
+                if (!isFirst && st.penalty <= 1.2f) {
+                    pushState(st.node, st.penalty + 1.18f)
+                }
+            }
+            if (nextBest.isEmpty()) break
+            val sorted = nextBest.entries.sortedBy { it.value }.take(44)
+            beam = ArrayList(sorted.size)
+            for (e in sorted) beam.add(Beam(e.key, e.value))
+        }
+
+        val scored = HashMap<String, Int>(24)
+        fun pushCandidate(word: String, sc: Int) {
+            val existing = scored[word]
+            if (existing == null || sc > existing) scored[word] = sc
+        }
+
+        for (st in beam) {
+            val exactWi = index.trieWordIdx[st.node]
+            if (exactWi >= 0) {
+                val w = index.words[exactWi]
+                val freqBonus = max(0f, 12f - exactWi * 0.002f)
+                val bg = if ((bigramBoosts[w] ?: 0) > 0) 14 else 0
+                val score = (98f - st.penalty * 14f + freqBonus + bg).toInt()
+                pushCandidate(w, score)
+            }
+            for (wi in index.trieTopWords[st.node]) {
+                val w = index.words[wi]
+                val freqBonus = max(0f, 10f - wi * 0.002f)
+                val bg = if ((bigramBoosts[w] ?: 0) > 0) 14 else 0
+                val exactBonus = if (st.penalty == 0f) 5f else 0f
+                val score = (93f - st.penalty * 14f + freqBonus + bg + exactBonus).toInt()
+                pushCandidate(w, score)
+            }
+        }
+
+        val lowerMask = computeWordMask(lower)
+        fun scanPersonal(list: List<String>, baseScore: Int) {
+            for (raw in list) {
+                val cl = raw.trim().lowercase()
+                if (cl.length < lower.length || cl.length > lower.length + 5) continue
+                if (cl.startsWith(lower)) {
+                    pushCandidate(raw.trim(), baseScore)
+                    continue
+                }
+                if (abs(cl.length - lower.length) <= 1 && lower.length >= 2) {
+                    val cm = computeWordMask(cl)
+                    if (Integer.bitCount(lowerMask and cm.inv()) <= 1) {
+                        val d = editDistance(lower, cl.take(lower.length))
+                        if (d <= 1) pushCandidate(raw.trim(), baseScore - 8)
+                    }
+                }
+            }
+        }
+        scanPersonal(learned, 104)
+        scanPersonal(externalWords, 97)
+        scanPersonal(contacts, 96)
+
+        return scored.entries
+            .sortedByDescending { it.value }
+            .take(limit)
+            .map { it.key to it.value }
+    }
+
+    fun predictT9(
+        digits: String,
+        isRussian: Boolean,
+        shiftMode: String = "off",
+        prevWord: String = "",
+        aiWords: List<String> = emptyList(),
+        learnedWords: List<String> = emptyList(),
+        externalWords: List<String> = emptyList(),
+        contactNames: List<String> = emptyList(),
+        learnedBigrams: Map<String, Map<String, Int>> = emptyMap(),
+        userDictionaries: Boolean = true,
+        limit: Int = 8
+    ): List<T9Candidate> {
+        val cleanDigits = digits.filter { it in '2'..'9' }
+        if (cleanDigits.isEmpty()) return emptyList()
+
+        val index = if (isRussian) activeRuIndex else activeEnIndex
+        val prevLower = prevWord.trim().lowercase()
+        val staticBigrams = (if (isRussian) RU_BIGRAMS else EN_BIGRAMS)[prevLower].orEmpty()
+        val learnedBgMap = if (userDictionaries) learnedBigrams[prevLower].orEmpty() else emptyMap()
+        val results = LinkedHashMap<String, T9Candidate>()
+
+        fun addCandidate(rawWord: String, score: Int, isBigram: Boolean = false) {
+            val formatted = if (shiftMode == "caps") {
+                rawWord.uppercase()
+            } else if (shiftMode == "once") {
+                capitalizeFirst(rawWord)
+            } else rawWord
+            val key = formatted.lowercase()
+            val prev = results[key]
+            if (prev == null || score > prev.score) {
+                results[key] = T9Candidate(formatted, score, isBigram || prev?.isBigram == true)
+            }
+        }
+
+        // 1. AI words matching this T9 digit sequence
+        aiWords.forEachIndexed { idx, w ->
+            val trimmed = w.trim()
+            if (trimmed.isNotEmpty() && !trimmed.contains(' ')) {
+                val wd = wordToT9Digits(trimmed, isRussian)
+                if (wd == cleanDigits) addCandidate(trimmed, 126 - idx * 3)
+                else if (wd.startsWith(cleanDigits)) addCandidate(trimmed, 114 - idx * 3)
+            }
+        }
+
+        // 2. Learned, External & Contact words
+        if (userDictionaries) {
+            for (w in learnedWords) {
+                val wd = wordToT9Digits(w, isRussian)
+                if (wd == cleanDigits) addCandidate(w, 120, learnedBgMap.containsKey(w.lowercase()))
+                else if (wd.startsWith(cleanDigits)) addCandidate(w, 102, learnedBgMap.containsKey(w.lowercase()))
+            }
+            for (w in externalWords) {
+                val wd = wordToT9Digits(w, isRussian)
+                if (wd == cleanDigits) addCandidate(w, 112, learnedBgMap.containsKey(w.lowercase()))
+                else if (wd.startsWith(cleanDigits)) addCandidate(w, 94, learnedBgMap.containsKey(w.lowercase()))
+            }
+        }
+        for (c in contactNames) {
+            val wd = wordToT9Digits(c, isRussian)
+            if (wd == cleanDigits) addCandidate(c, 114)
+            else if (wd.startsWith(cleanDigits)) addCandidate(c, 92)
+        }
+
+        // 3. Exact & Prefix matches from T9 Trie
+        val exactIndices = index.t9Exact[cleanDigits]
+        if (exactIndices != null) {
+            for (wi in exactIndices) {
+                val w = index.words[wi]
+                val freqBonus = max(0f, 18f - wi * 0.002f).toInt()
+                val bgScore = if (learnedBgMap.containsKey(w)) 22 else if (staticBigrams.contains(w)) 15 else 0
+                addCandidate(w, 96 + freqBonus + bgScore, bgScore > 0)
+            }
+        }
+
+        var dNode = 0
+        var walkOk = true
+        val walkLen = min(14, cleanDigits.length)
+        for (k in 0 until walkLen) {
+            val slot = cleanDigits[k] - '2'
+            if (slot !in 0..7) {
+                walkOk = false
+                break
+            }
+            val next = index.t9Children[dNode * 8 + slot]
+            if (next == -1) {
+                walkOk = false
+                break
+            }
+            dNode = next
+        }
+        if (walkOk && dNode > 0) {
+            for (wi in index.t9BestWords[dNode]) {
+                val w = index.words[wi]
+                val isExact = w.length == cleanDigits.length
+                val freqBonus = max(0f, 14f - wi * 0.002f).toInt()
+                val bgScore = if (learnedBgMap.containsKey(w)) 20 else if (staticBigrams.contains(w)) 14 else 0
+                val base = if (isExact) 95 else 78
+                addCandidate(w, base + freqBonus + bgScore, bgScore > 0)
+            }
+        }
+
+        // 4. Learned bigram candidates matching digit sequence
+        for ((nw, cnt) in learnedBgMap) {
+            val wd = wordToT9Digits(nw, isRussian)
+            if (wd == cleanDigits) addCandidate(nw, 122 + min(12, cnt * 2), isBigram = true)
+            else if (wd.startsWith(cleanDigits)) addCandidate(nw, 100 + min(10, cnt * 2), isBigram = true)
+        }
+        for ((idx, nw) in staticBigrams.withIndex()) {
+            val wd = wordToT9Digits(nw, isRussian)
+            if (wd == cleanDigits) addCandidate(nw, 114 - idx * 2, isBigram = true)
+            else if (wd.startsWith(cleanDigits)) addCandidate(nw, 96 - idx * 2, isBigram = true)
+        }
+
+        return results.values
+            .sortedByDescending { it.score }
+            .take(limit)
+    }
+
+    fun predict(
+        beforeCursor: String,
+        isRussian: Boolean,
+        settings: BerrySettings,
+        learnedWords: List<String>,
+        aiWords: List<String> = emptyList(),
+        aiCorrection: String? = null,
+        shiftMode: String = "off",
+        externalWords: List<String> = emptyList(),
+        contactNames: List<String> = emptyList(),
+        policy: InputPolicy = InputPolicy(),
+        learnedBigrams: Map<String, Map<String, Int>> = emptyMap()
+    ): PredictionResult {
+        if (!policy.allowSuggestions) {
+            return PredictionResult(emptyList(), emptyMap(), null)
+        }
+        val (currentWord, prevWord) = extractToken(beforeCursor)
+        val lower = currentWord.lowercase()
+        val prevLower = prevWord.lowercase()
+        val activeLearned = if (settings.userDictionaries && policy.allowUserDictionary) learnedWords else emptyList()
+        val activeExternal = if (settings.userDictionaries && policy.allowUserDictionary) externalWords else emptyList()
+        val activeContacts = if (settings.suggestContactNames && policy.allowUserDictionary) contactNames else emptyList()
+        val activeBgMap = if (settings.userDictionaries && policy.allowUserDictionary) {
+            learnedBigrams[prevLower].orEmpty()
+        } else emptyMap()
+        val index = if (isRussian) activeRuIndex else activeEnIndex
+        val lexicon = index.words
+        val bigrams = if (isRussian) RU_BIGRAMS else EN_BIGRAMS
+
+        val rawAiFix = if (policy.allowAi) aiCorrection?.takeIf { it.isNotBlank() } else null
+        val autocorrect = if (!policy.allowAutocorrect) {
+            null
+        } else if (rawAiFix != null) {
+            matchCase(currentWord, rawAiFix, shiftMode)
+        } else if (settings.autoCorrect && currentWord.length >= 2) {
+            correctTypo(currentWord, isRussian, activeLearned, activeContacts, shiftMode, activeExternal)
+        } else null
+
+        val list = mutableListOf<PredictionCandidate>()
+        fun add(word: String, score: Int, isAuto: Boolean = false, isEmoji: Boolean = false) {
+            if (word.isBlank()) return
+            if (list.any { it.word.equals(word, ignoreCase = true) }) return
+            list.add(PredictionCandidate(word, score, isAuto, isEmoji))
+        }
+
+        if (autocorrect != null) {
+            add(autocorrect, 115, isAuto = true)
+        }
+
+        if (policy.allowAi) {
+            aiWords.forEachIndexed { idx, w ->
+                if (w.isNotBlank()) add(matchCase(currentWord, w.trim(), shiftMode), 108 - idx * 3)
+            }
+        }
+
+        if (lower.isEmpty()) {
+            if (activeBgMap.isNotEmpty()) {
+                activeBgMap.entries.sortedByDescending { it.value }.take(4).forEachIndexed { idx, (w, _) ->
+                    add(matchCase("", w, shiftMode), 103 - idx * 3)
+                }
+            }
+            val next = bigrams[prevLower].orEmpty()
+            next.forEachIndexed { idx, w -> add(matchCase("", w, shiftMode), 95 - idx * 5) }
+            activeLearned.take(3).forEachIndexed { idx, w -> add(matchCase("", w, shiftMode), 80 - idx * 3) }
+            activeExternal.take(2).forEachIndexed { idx, w -> add(matchCase("", w, shiftMode), 76 - idx * 2) }
+            lexicon.take(8).forEachIndexed { idx, w -> add(matchCase("", w, shiftMode), 60 - idx * 2) }
+        } else {
+            activeLearned.filter { it.lowercase().startsWith(lower) && it.lowercase() != lower }
+                .forEach { add(matchCase(currentWord, it, shiftMode), 96) }
+            var extMatched = 0
+            for (w in activeExternal) {
+                val wl = w.lowercase()
+                if (wl.startsWith(lower) && wl != lower) {
+                    add(matchCase(currentWord, w, shiftMode), 92 - extMatched)
+                    extMatched++
+                    if (extMatched >= 10) break
+                }
+            }
+            activeContacts.filter { it.lowercase().startsWith(lower) && it.lowercase() != lower }
+                .forEach {
+                    val formatted = if (shiftMode == "caps") it.uppercase() else it
+                    add(formatted, 90)
+                }
+            var matched = 0
+            for (w in lexicon) {
+                if (w.startsWith(lower) && w != lower) {
+                    val bgBoost = if (activeBgMap.containsKey(w)) 12 else 0
+                    add(matchCase(currentWord, w, shiftMode), 86 - matched * 2 + bgBoost)
+                    matched++
+                    if (matched >= 10) break
+                }
+            }
+            if (settings.xt9Enabled && lower.length >= 2) {
+                val sloppy = predictXt9Sloppy(
+                    prefix = lower,
+                    isRussian = isRussian,
+                    index = index,
+                    learned = activeLearned,
+                    externalWords = activeExternal,
+                    contacts = activeContacts,
+                    bigramBoosts = activeBgMap,
+                    limit = 6
+                )
+                sloppy.forEachIndexed { idx, (w, sc) ->
+                    if (!w.equals(lower, ignoreCase = true)) {
+                        val boosted = if (matched == 0 && idx == 0) max(sc, 104) else sc
+                        add(matchCase(currentWord, w, shiftMode), boosted)
+                    }
+                }
+            }
+        }
+
+        val strip = list.sortedByDescending { it.score }.take(4).toMutableList()
+        if (settings.emojiPrediction && policy.allowEmojiPrediction) {
+            val key = lower.ifEmpty { prevLower }
+            val emojis = EMOJI_KEYWORDS[key]
+            if (!emojis.isNullOrEmpty()) {
+                val pos = min(2, strip.size)
+                strip.add(pos, PredictionCandidate(emojis[0], 99, isEmoji = true))
+                if (strip.size > 4) strip.removeAt(strip.lastIndex)
+            }
+        }
+
+        val flickMap = mutableMapOf<String, String>()
+        for (cand in list.sortedByDescending { it.score }) {
+            if (flickMap.size >= 3) break
+            if (cand.isEmoji) continue
+            val wl = cand.word.lowercase()
+            if (wl == lower) continue
+            val ch = if (lower.isEmpty()) wl.firstOrNull()
+            else if (wl.startsWith(lower) && wl.length > lower.length) wl[lower.length]
+            else wl[min(lower.length, wl.length - 1)]
+            val keyId = if (ch == 'ё') "е" else ch?.toString()
+            if (keyId != null && Regex("^[a-zа-я]$").matches(keyId) && !flickMap.containsKey(keyId)) {
+                flickMap[keyId] = cand.word
+            }
+        }
+
+        return PredictionResult(strip, flickMap, autocorrect)
+    }
+
+    private fun convertWrongLayout(word: String, toRussian: Boolean): String {
+        val map = if (toRussian) EN_TO_RU else RU_TO_EN
+        val sb = StringBuilder()
+        for (c in word) {
+            val mapped = map[c] ?: return ""
+            sb.append(mapped)
+        }
+        return sb.toString()
+    }
+
+    private fun capitalizeFirst(word: String): String {
+        if (word.isEmpty()) return word
+        return word.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+    }
+
+    private fun matchCase(template: String, replacement: String, shiftMode: String = "off"): String {
+        if (replacement.isEmpty()) return replacement
+        if (shiftMode == "caps") return replacement.uppercase()
+        if (template.isEmpty()) {
+            return if (shiftMode == "once") capitalizeFirst(replacement) else replacement
+        }
+        val letters = template.filter { it.isLetter() }
+        if (letters.length > 1 && letters.all { it.isUpperCase() }) {
+            return replacement.uppercase()
+        }
+        return if (template.first().isUpperCase()) {
+            capitalizeFirst(replacement)
+        } else {
+            replacement
+        }
+    }
+
+    fun applyVoiceCommands(rawText: String, isRussian: Boolean): String {
+        var out = rawText.replace("\\r\\n", "\\n").trim()
+        if (out.isEmpty()) return ""
+        val rules = if (isRussian) {
+            listOf(
+                Regex("(^|[\\\\s,«\\"(\\\\n])вопросительный\\\\s+знак(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1?",
+                Regex("(^|[\\\\s,«\\"(\\\\n])восклицательный\\\\s+знак(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1!",
+                Regex("(^|[\\\\s,«\\"(\\\\n])точка\\\\s+с\\\\s+запятой(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1;",
+                Regex("(^|[\\\\s,«\\"(\\\\n])новая\\\\s+строка(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1\\n",
+                Regex("(^|[\\\\s,«\\"(\\\\n])новый\\\\s+абзац(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1\\n",
+                Regex("(^|[\\\\s,«\\"(\\\\n])запятая(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1,",
+                Regex("(^|[\\\\s,«\\"(\\\\n])точка(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1.",
+                Regex("(^|[\\\\s,«\\"(\\\\n])вопрос(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1?",
+                Regex("(^|[\\\\s,«\\"(\\\\n])двоеточие(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1:",
+                Regex("(^|[\\\\s,«\\"(\\\\n])тире(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1 — ",
+                Regex("(^|[\\\\s,«\\"(\\\\n])многоточие(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1...",
+                Regex("(^|[\\\\s,«\\"(\\\\n])абзац(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1\\n"
+            )
+        } else {
+            listOf(
+                Regex("(^|[\\\\s,«\\"(\\\\n])question\\\\s+mark(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1?",
+                Regex("(^|[\\\\s,«\\"(\\\\n])exclamation\\\\s+(?:mark|point)(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1!",
+                Regex("(^|[\\\\s,«\\"(\\\\n])full\\\\s+stop(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1.",
+                Regex("(^|[\\\\s,«\\"(\\\\n])new\\\\s+line(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1\\n",
+                Regex("(^|[\\\\s,«\\"(\\\\n])new\\\\s+paragraph(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1\\n",
+                Regex("(^|[\\\\s,«\\"(\\\\n])comma(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1,",
+                Regex("(^|[\\\\s,«\\"(\\\\n])period(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1.",
+                Regex("(^|[\\\\s,«\\"(\\\\n])colon(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1:",
+                Regex("(^|[\\\\s,«\\"(\\\\n])semicolon(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1;",
+                Regex("(^|[\\\\s,«\\"(\\\\n])dash(?=$|[\\\\s.,!?;:»\\")\\\\n])", RegexOption.IGNORE_CASE) to "$1 — "
+            )
+        }
+        for ((regex, repl) in rules) {
+            out = regex.replace(out, repl)
+        }
+        out = out.replace(Regex("[ \\\\t]+([.,!?;:…])"), "$1")
+        out = out.replace(Regex("([.,!?;:])(?=[A-Za-zА-Яа-яЁё0-9])"), "$1 ")
+        out = out.replace(Regex("[ \\\\t]*\\\\n[ \\\\t]*"), "\\n")
+        out = out.replace(Regex("[ \\\\t]{2,}"), " ").trim()
+        return Regex("(^|[.!?…]\\\\s+|\\\\n\\\\s*)([a-zа-яё])", RegexOption.IGNORE_CASE).replace(out) { m ->
+            m.groupValues[1] + m.groupValues[2].uppercase()
+        }
+    }
+
+    fun buildVoiceInsertion(
+        beforeCursor: String,
+        afterCursor: String,
+        dictatedText: String
+    ): VoiceInsertionDelta {
+        var clean = dictatedText.trim()
+        if (clean.isEmpty()) return VoiceInsertionDelta("", beforeCursor)
+
+        val shouldCap = beforeCursor.trim().isEmpty() ||
+            Regex("[.!?…]\\\\s*$").containsMatchIn(beforeCursor) ||
+            Regex("\\\\n\\\\s*$").containsMatchIn(beforeCursor)
+        if (shouldCap) {
+            val idx = clean.indexOfFirst { it.isLetter() }
+            if (idx >= 0) {
+                val ch = clean[idx]
+                val up = if (ch.isLowerCase()) ch.titlecase() else ch.toString()
+                clean = clean.substring(0, idx) + up + clean.substring(idx + 1)
+            }
+        }
+
+        val startsWithPunct = clean.firstOrNull()?.let { it in ".,!?;:…)]»\\"\\n" || it == '\\'' } == true
+        val needsLeadingSpace = beforeCursor.isNotEmpty() &&
+            beforeCursor.lastOrNull()?.let { !(it.isWhitespace() || it in "([«\\"" || it == '\\'') } == true &&
+            !startsWithPunct
+        val needsTrailingSpace = !clean.endsWith("\\n") &&
+            (afterCursor.isEmpty() || afterCursor.firstOrNull()?.let { !(it.isWhitespace() || it in ".,!?;:") } == true)
+
+        val commit = buildString {
+            if (needsLeadingSpace) append(' ')
+            append(clean)
+            if (needsTrailingSpace) append(' ')
+        }
+        return VoiceInsertionDelta(commit, beforeCursor + commit)
+    }
+
+    fun encodePcm16MonoToWav(pcmBytes: ByteArray, sampleRate: Int = 16000): ByteArray {
+        val totalDataLen = pcmBytes.size + 36
+        val byteRate = sampleRate * 2
+        val out = ByteArrayOutputStream(44 + pcmBytes.size)
+        fun writeIntLE(v: Int) {
+            out.write(v and 0xff)
+            out.write((v shr 8) and 0xff)
+            out.write((v shr 16) and 0xff)
+            out.write((v shr 24) and 0xff)
+        }
+        fun writeShortLE(v: Int) {
+            out.write(v and 0xff)
+            out.write((v shr 8) and 0xff)
+        }
+        out.write("RIFF".toByteArray(Charsets.US_ASCII))
+        writeIntLE(totalDataLen)
+        out.write("WAVEfmt ".toByteArray(Charsets.US_ASCII))
+        writeIntLE(16) // PCM chunk size
+        writeShortLE(1) // AudioFormat = PCM
+        writeShortLE(1) // Mono
+        writeIntLE(sampleRate)
+        writeIntLE(byteRate)
+        writeShortLE(2) // BlockAlign
+        writeShortLE(16) // BitsPerSample
+        out.write("data".toByteArray(Charsets.US_ASCII))
+        writeIntLE(pcmBytes.size)
+        out.write(pcmBytes)
+        return out.toByteArray()
+    }
+
+    private val dpScratch = ThreadLocal.withInitial { IntArray(32 * 32) }
+
+    private fun editDistance(a: String, b: String): Int {
+        val m = a.length
+        val n = b.length
+        val stride = max(m, n) + 1
+        val dp = if (stride <= 32) dpScratch.get()!! else IntArray(stride * stride)
+        for (i in 0..m) dp[i * stride] = i
+        for (j in 0..n) dp[j] = j
+        for (i in 1..m) {
+            val ca = a[i - 1]
+            val row = i * stride
+            val prev = (i - 1) * stride
+            val prev2 = (i - 2) * stride
+            for (j in 1..n) {
+                val cb = b[j - 1]
+                val cost = if (ca == cb) 0 else 1
+                var best = minOf(dp[prev + j] + 1, dp[row + j - 1] + 1, dp[prev + j - 1] + cost)
+                if (i > 1 && j > 1 && ca == b[j - 2] && a[i - 2] == cb) {
+                    best = min(best, dp[prev2 + j - 2] + 1)
+                }
+                dp[row + j] = best
+            }
+        }
+        return dp[m * stride + n]
+    }
+}
+
+data class AiPredictionResponse(
+    val nextWords: List<String> = emptyList(),
+    val smartCorrection: String? = null,
+    val quickReplies: List<String> = emptyList(),
+    val error: String? = null
+)
+
+object BerryAiClient {
+    private const val MODEL = "gemini-2.5-flash"
+
+    suspend fun fetchPredictions(
+        apiKey: String,
+        beforeCursor: String,
+        isRussian: Boolean,
+        tone: String
+    ): AiPredictionResponse = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) return@withContext AiPredictionResponse()
+        val (curWord, _) = BerryEngine.extractToken(beforeCursor)
+        val langLabel = if (isRussian) "Russian" else "English"
+        val toneLabel = when (tone) {
+            "work" -> "polite professional"
+            "concise" -> "brief direct"
+            else -> "natural conversational"
+        }
+        val prompt = buildString {
+            appendLine("Active keyboard language: $langLabel. Style: $toneLabel.")
+            appendLine("Text before cursor: \\"\${beforeCursor.takeLast(300)}\\"")
+            if (curWord.isNotEmpty()) appendLine("Partial word: \\"$curWord\\"")
+            appendLine("Return strict JSON with keys: nextWords (array of up to 4 single words), smartCorrection (string or null), quickReplies (array of up to 2 short 2-4 word phrases).")
+        }
+        try {
+            val raw = callGeminiJson(cleanKey, prompt) ?: return@withContext AiPredictionResponse(error = "Нет ответа от Gemini")
+            val json = JSONObject(raw)
+            val nextArr = json.optJSONArray("nextWords")
+            val nextWords = mutableListOf<String>()
+            if (nextArr != null) {
+                for (i in 0 until nextArr.length()) {
+                    val w = nextArr.optString(i, "").trim()
+                    if (w.isNotEmpty()) nextWords.add(w)
+                }
+            }
+            val repliesArr = json.optJSONArray("quickReplies")
+            val replies = mutableListOf<String>()
+            if (repliesArr != null) {
+                for (i in 0 until repliesArr.length()) {
+                    val r = repliesArr.optString(i, "").trim()
+                    if (r.isNotEmpty()) replies.add(r)
+                }
+            }
+            val sc = json.optString("smartCorrection", "").trim().ifEmpty { null }
+            AiPredictionResponse(nextWords.take(4), sc, replies.take(2), null)
+        } catch (e: Exception) {
+            AiPredictionResponse(error = e.localizedMessage ?: "Ошибка Gemini API")
+        }
+    }
+
+    suspend fun rewriteText(
+        apiKey: String,
+        text: String,
+        isRussian: Boolean,
+        tone: String
+    ): Pair<String?, String?> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) return@withContext null to "Добавьте Gemini API-ключ в настройках"
+        val cleanText = text.trim().take(800)
+        if (cleanText.isEmpty()) return@withContext null to "Введите текст для ИИ-правки"
+        val langLabel = if (isRussian) "Russian" else "English"
+        val toneLabel = when (tone) {
+            "work" -> "clean polite professional tone"
+            "concise" -> "tight concise phrasing"
+            else -> "natural warm tone"
+        }
+        val prompt = "Proofread, fix typos and punctuation, and polish in $langLabel ($toneLabel). Return strict JSON {\\"improvedText\\": \\"...\\"}:\\n\\n\\"$cleanText\\""
+        try {
+            val raw = callGeminiJson(cleanKey, prompt) ?: return@withContext null to "Ошибка ответа Gemini"
+            val json = JSONObject(raw)
+            val improved = json.optString("improvedText", "").trim()
+            if (improved.isNotEmpty()) improved to null else null to "Пустой ответ от ИИ"
+        } catch (e: Exception) {
+            null to (e.localizedMessage ?: "Ошибка Gemini API")
+        }
+    }
+
+    suspend fun refineVoiceDictation(
+        apiKey: String,
+        rawTranscript: String,
+        beforeCursor: String,
+        isRussian: Boolean,
+        tone: String,
+        contactNames: List<String> = emptyList()
+    ): Pair<String?, String?> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        val cleanTranscript = rawTranscript.trim().take(1200)
+        if (cleanKey.isEmpty() || cleanTranscript.isEmpty()) return@withContext null to null
+        val langLabel = if (isRussian) "Russian" else "English"
+        val toneLabel = when (tone) {
+            "work" -> "polite professional"
+            "concise" -> "brief direct"
+            else -> "natural everyday conversational"
+        }
+        val contactsHint = contactNames.take(25).joinToString(", ")
+        val prompt = buildString {
+            appendLine("You are Pixel-style Gemini Voice Typing inside a mobile keyboard.")
+            appendLine("Language: $langLabel. Style: $toneLabel.")
+            if (beforeCursor.isNotBlank()) appendLine("Text already before cursor: \\"\${beforeCursor.takeLast(280)}\\"")
+            if (contactsHint.isNotBlank()) appendLine("Known contacts (prefer exact spelling if spoken): $contactsHint")
+            appendLine("Raw dictated transcript: \\"$cleanTranscript\\"")
+            appendLine("Convert spoken punctuation commands (e.g. запятая, точка, вопросительный знак, новая строка / comma, period, question mark), fix recognition homophones from context, restore punctuation and sentence casing, and keep the meaning exact.")
+            appendLine("Return strict JSON: {\\"refinedText\\": \\"...\\"}")
+        }
+        try {
+            val raw = callGeminiJson(cleanKey, prompt) ?: return@withContext null to "Ошибка ответа Gemini"
+            val refined = JSONObject(raw).optString("refinedText", "").trim()
+            if (refined.isNotEmpty()) refined to null else null to null
+        } catch (e: Exception) {
+            null to (e.localizedMessage ?: "Ошибка Gemini API")
+        }
+    }
+
+    suspend fun transcribeAndRefineAudio(
+        apiKey: String,
+        wavBytes: ByteArray,
+        beforeCursor: String,
+        isRussian: Boolean,
+        tone: String,
+        contactNames: List<String> = emptyList()
+    ): Pair<String?, String?> = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) return@withContext null to "Добавьте Gemini API-ключ в настройках"
+        if (wavBytes.size <= 44) return@withContext null to "Аудиозапись слишком короткая"
+        val langLabel = if (isRussian) "Russian" else "English"
+        val toneLabel = when (tone) {
+            "work" -> "polite professional"
+            "concise" -> "brief direct"
+            else -> "natural everyday conversational"
+        }
+        val contactsHint = contactNames.take(25).joinToString(", ")
+        val prompt = buildString {
+            appendLine("Transcribe this $langLabel mobile keyboard voice dictation accurately and format it like Pixel Gemini Voice Typing.")
+            appendLine("Style: $toneLabel.")
+            if (beforeCursor.isNotBlank()) appendLine("Text already before cursor: \\"\${beforeCursor.takeLast(280)}\\"")
+            if (contactsHint.isNotBlank()) appendLine("Known contact names (prefer exact spelling if spoken): $contactsHint")
+            appendLine("Convert spoken punctuation commands (запятая, точка, вопросительный знак, новая строка / comma, period, question mark), restore punctuation and sentence capitalization.")
+            appendLine("Return strict JSON: {\\"refinedText\\": \\"...\\"}")
+        }
+        try {
+            val b64Audio = Base64.encodeToString(wavBytes, Base64.NO_WRAP)
+            val parts = JSONArray()
+                .put(JSONObject().put("inlineData", JSONObject().apply {
+                    put("mimeType", "audio/wav")
+                    put("data", b64Audio)
+                }))
+                .put(JSONObject().put("text", prompt))
+            val raw = callGeminiPartsJson(cleanKey, parts) ?: return@withContext null to "Нет ответа от Gemini"
+            val refined = JSONObject(raw).optString("refinedText", "").trim()
+            if (refined.isNotEmpty()) refined to null else null to "Речь не распознана"
+        } catch (e: Exception) {
+            null to (e.localizedMessage ?: "Ошибка Gemini Audio")
+        }
+    }
+
+    private fun callGeminiJson(apiKey: String, prompt: String): String? {
+        val parts = JSONArray().put(JSONObject().put("text", prompt))
+        return callGeminiPartsJson(apiKey, parts)
+    }
+
+    private fun callGeminiPartsJson(apiKey: String, parts: JSONArray): String? {
+        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$MODEL:generateContent"
+        val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("x-goog-api-key", apiKey)
+            connectTimeout = 10000
+            readTimeout = 20000
+        }
+        val payload = JSONObject().apply {
+            put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+            put("generationConfig", JSONObject().apply {
+                put("responseMimeType", "application/json")
+                put("temperature", 0.25)
+            })
+        }
+        conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val body = stream?.bufferedReader()?.use { it.readText() } ?: return null
+        if (code !in 200..299) {
+            val errMsg = runCatching { JSONObject(body).optJSONObject("error")?.optString("message") }.getOrNull()
+            throw RuntimeException(errMsg ?: "HTTP $code")
+        }
+        val root = JSONObject(body)
+        return root.optJSONArray("candidates")
+            ?.optJSONObject(0)
+            ?.optJSONObject("content")
+            ?.optJSONArray("parts")
+            ?.optJSONObject(0)
+            ?.optString("text")
+    }
+}
+`;

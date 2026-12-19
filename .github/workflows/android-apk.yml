@@ -1,0 +1,90 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.9'
+
+      - name: Decode signing keystore from Secrets
+        env:
+          BERRY_KEYSTORE_BASE64: ${{ secrets.BERRY_KEYSTORE_BASE64 }}
+          BERRY_KEYSTORE_PASSWORD: ${{ secrets.BERRY_KEYSTORE_PASSWORD }}
+          BERRY_KEY_ALIAS: ${{ secrets.BERRY_KEY_ALIAS }}
+          BERRY_KEY_PASSWORD: ${{ secrets.BERRY_KEY_PASSWORD }}
+        run: |
+          if [ -z "$BERRY_KEYSTORE_BASE64" ] || [ -z "$BERRY_KEYSTORE_PASSWORD" ] || [ -z "$BERRY_KEY_ALIAS" ] || [ -z "$BERRY_KEY_PASSWORD" ]; then
+            echo "::error::Missing signing secrets. Configure BERRY_KEYSTORE_BASE64, BERRY_KEYSTORE_PASSWORD, BERRY_KEY_ALIAS, and BERRY_KEY_PASSWORD in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          printf '%s' "$BERRY_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/berrytype.p12"
+          test -s "$RUNNER_TEMP/berrytype.p12"
+          KS_SHA=$(keytool -list -v -storetype PKCS12 -keystore "$RUNNER_TEMP/berrytype.p12" -storepass:env BERRY_KEYSTORE_PASSWORD -alias "$BERRY_KEY_ALIAS" | grep -m1 'SHA256:' | sed 's/.*SHA256:[[:space:]]*//; s/://g' | tr '[:upper:]' '[:lower:]')
+          if [ -z "$KS_SHA" ]; then
+            echo "::error::Failed to read SHA-256 fingerprint for alias '$BERRY_KEY_ALIAS'. Verify BERRY_KEYSTORE_PASSWORD and BERRY_KEY_ALIAS."
+            exit 1
+          fi
+          echo "Keystore SHA-256: $KS_SHA"
+          echo "EXPECTED_CERT_SHA256=$KS_SHA" >> "$GITHUB_ENV"
+
+      - name: Build Release APK
+        working-directory: android
+        env:
+          BERRY_KEYSTORE_PATH: ${{ runner.temp }}/berrytype.p12
+          BERRY_KEYSTORE_PASSWORD: ${{ secrets.BERRY_KEYSTORE_PASSWORD }}
+          BERRY_KEY_ALIAS: ${{ secrets.BERRY_KEY_ALIAS }}
+          BERRY_KEY_PASSWORD: ${{ secrets.BERRY_KEY_PASSWORD }}
+        run: gradle assembleRelease --no-daemon -PberryBuildNumber=${{ github.run_number }}
+
+      - name: Verify signed Release APK
+        run: |
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            APK_SHA=$("$APKSIGNER" verify --print-certs "$APK" | grep -m1 'SHA-256 digest:' | awk '{print $NF}' | tr '[:upper:]' '[:lower:]')
+            echo "APK SHA-256: $APK_SHA"
+            if [ "$APK_SHA" != "$EXPECTED_CERT_SHA256" ]; then
+              echo "::error::APK signature mismatch! Expected $EXPECTED_CERT_SHA256 but got $APK_SHA"
+              exit 1
+            fi
+          fi
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/berrytype.p12"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: berrytype-v0.0.24-release-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+
+      - name: Publish APK Release
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v0.0.24-b${{ github.run_number }}
+          name: BerryType v0.0.24 (build ${{ github.run_number }})
+          files: android/app/build/outputs/apk/release/app-release.apk

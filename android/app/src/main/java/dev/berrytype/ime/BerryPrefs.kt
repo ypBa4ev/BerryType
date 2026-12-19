@@ -1,0 +1,718 @@
+package dev.berrytype.ime
+
+import android.Manifest
+import android.content.Context
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.provider.ContactsContract
+import org.json.JSONArray
+import org.json.JSONObject
+
+enum class MonetSeed(val id: String, val titleRu: String) {
+    SAGE("sage", "Шалфей"),
+    COBALT("cobalt", "Кобальт"),
+    TERRACOTTA("terracotta", "Терракота"),
+    AMETHYST("amethyst", "Аметист"),
+    GRAPHITE("graphite", "Графит"),
+    SYSTEM("system", "Системная")
+}
+
+enum class ThemeMode(val id: String, val titleRu: String) {
+    SYSTEM("system", "Система"),
+    LIGHT("light", "Светлая"),
+    DARK("dark", "Тёмная"),
+    AMOLED("amoled", "AMOLED")
+}
+
+enum class LangSwitchMode(val id: String, val titleRu: String) {
+    BUTTON("button", "Кнопка"),
+    SWIPE("swipe", "Свайп по пробелу"),
+    BOTH("both", "Оба")
+}
+
+data class BerrySettings(
+    val monetSeed: MonetSeed = MonetSeed.SAGE,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val physicalEmulation: Boolean = true,
+    val keyboardHeightPercent: Int = 100,
+    val langSwitchMode: LangSwitchMode = LangSwitchMode.BOTH,
+    val isRussian: Boolean = true,
+
+    // 1. Прогнозирование и исправление
+    val autoCorrect: Boolean = true,
+    val autoCapitalize: Boolean = true,
+    val doubleSpacePeriod: Boolean = true,
+    val emojiPrediction: Boolean = true,
+    val userDictionaries: Boolean = true,
+    val suggestContactNames: Boolean = true,
+
+    // 2. Обратная связь по нажатию клавиш
+    val hapticEnabled: Boolean = true,
+    val hapticDurationMs: Int = 0, // 0 = системное по умолчанию
+    val soundEnabled: Boolean = true,
+    val soundVolume: Int = 8, // 1..10
+    val keyMagnification: Boolean = true,
+    val popupDismissDelayMs: Int = 0,
+
+    // 3. Расширения клавиатуры
+    val showQuickModesBar: Boolean = true,
+    val swipeExtensionsEnabled: Boolean = true,
+    val numberRowEnabled: Boolean = false,
+    val oneHandedMode: String = "off", // "off" | "left" | "right"
+    val swipeSensitivity: String = "medium", // "low" | "medium" | "high"
+    val keyboardLayoutMode: String = "qwerty", // "qwerty" | "t9"
+
+    // 4. Обновления из GitHub
+    val githubRepo: String = "ypBa4ev/BerryType",
+
+    // 5. ИИ-предиктивный ввод (Gemini), XT9 и голосовой ввод
+    val aiEnabled: Boolean = true,
+    val aiTone: String = "casual", // "casual" | "work" | "concise"
+    val geminiApiKey: String = "",
+    val voiceMode: String = "smart", // "smart" | "gemini_audio"
+    val xt9Enabled: Boolean = true
+)
+
+data class ExternalDictionary(
+    val id: String,
+    val name: String,
+    val lang: String, // "ru" | "en" | "all"
+    val enabled: Boolean,
+    val words: List<String>,
+    val sourceType: String // "file" | "url" | "custom" | "pack"
+)
+
+data class ClipboardEntry(
+    val text: String,
+    val pinned: Boolean = false
+)
+
+object BerryPrefs {
+    private const val PREFS_NAME = "berrytype_prefs_v2"
+    private const val SEP = "\u001F"
+
+    private fun prefs(context: Context): SharedPreferences =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun registerListener(
+        context: Context,
+        listener: SharedPreferences.OnSharedPreferenceChangeListener
+    ) {
+        prefs(context).registerOnSharedPreferenceChangeListener(listener)
+    }
+
+    fun unregisterListener(
+        context: Context,
+        listener: SharedPreferences.OnSharedPreferenceChangeListener
+    ) {
+        prefs(context).unregisterOnSharedPreferenceChangeListener(listener)
+    }
+
+    fun loadSettings(context: Context): BerrySettings {
+        val p = prefs(context)
+        val seedId = p.getString("monet_seed", MonetSeed.SAGE.id)
+        val themeId = p.getString("theme_mode", ThemeMode.SYSTEM.id)
+        val switchId = p.getString("lang_switch", LangSwitchMode.BOTH.id)
+        return BerrySettings(
+            monetSeed = MonetSeed.entries.find { it.id == seedId } ?: MonetSeed.SAGE,
+            themeMode = ThemeMode.entries.find { it.id == themeId } ?: ThemeMode.SYSTEM,
+            physicalEmulation = p.getBoolean("physical_emulation", true),
+            keyboardHeightPercent = p.getInt("keyboard_height", 100).coerceIn(80, 130),
+            langSwitchMode = LangSwitchMode.entries.find { it.id == switchId } ?: LangSwitchMode.BOTH,
+            isRussian = p.getBoolean("is_russian", true),
+            autoCorrect = p.getBoolean("auto_correct", true),
+            autoCapitalize = p.getBoolean("auto_capitalize", true),
+            doubleSpacePeriod = p.getBoolean("double_space_period", true),
+            emojiPrediction = p.getBoolean("emoji_prediction", true),
+            userDictionaries = p.getBoolean("user_dictionaries", true),
+            suggestContactNames = p.getBoolean("suggest_contact_names", true),
+            hapticEnabled = p.getBoolean("haptic_enabled", true),
+            hapticDurationMs = p.getInt("haptic_duration_ms", 0),
+            soundEnabled = p.getBoolean("sound_enabled", true),
+            soundVolume = p.getInt("sound_volume", 8).coerceIn(1, 10),
+            keyMagnification = p.getBoolean("key_magnification", true),
+            popupDismissDelayMs = p.getInt("popup_dismiss_delay_ms", 0),
+            showQuickModesBar = p.getBoolean("show_quick_modes_bar", true),
+            swipeExtensionsEnabled = p.getBoolean("swipe_extensions_enabled", true),
+            numberRowEnabled = p.getBoolean("number_row_enabled", false),
+            oneHandedMode = p.getString("one_handed_mode", "off")?.takeIf { it == "left" || it == "right" } ?: "off",
+            swipeSensitivity = p.getString("swipe_sensitivity", "medium")?.takeIf { it == "low" || it == "high" } ?: "medium",
+            keyboardLayoutMode = p.getString("keyboard_layout_mode", "qwerty")?.takeIf { it == "t9" } ?: "qwerty",
+            githubRepo = p.getString("github_repo", null)?.takeIf { it.isNotBlank() } ?: "ypBa4ev/BerryType",
+            aiEnabled = p.getBoolean("ai_enabled", true),
+            aiTone = p.getString("ai_tone", "casual") ?: "casual",
+            geminiApiKey = p.getString("gemini_api_key", "") ?: "",
+            voiceMode = p.getString("voice_mode", "smart")?.takeIf { it == "gemini_audio" } ?: "smart",
+            xt9Enabled = p.getBoolean("xt9_enabled", true)
+        )
+    }
+
+    fun saveSettings(context: Context, s: BerrySettings) {
+        prefs(context).edit()
+            .putString("monet_seed", s.monetSeed.id)
+            .putString("theme_mode", s.themeMode.id)
+            .putBoolean("physical_emulation", s.physicalEmulation)
+            .putInt("keyboard_height", s.keyboardHeightPercent.coerceIn(80, 130))
+            .putString("lang_switch", s.langSwitchMode.id)
+            .putBoolean("is_russian", s.isRussian)
+            .putBoolean("auto_correct", s.autoCorrect)
+            .putBoolean("auto_capitalize", s.autoCapitalize)
+            .putBoolean("double_space_period", s.doubleSpacePeriod)
+            .putBoolean("emoji_prediction", s.emojiPrediction)
+            .putBoolean("user_dictionaries", s.userDictionaries)
+            .putBoolean("suggest_contact_names", s.suggestContactNames)
+            .putBoolean("haptic_enabled", s.hapticEnabled)
+            .putInt("haptic_duration_ms", s.hapticDurationMs)
+            .putBoolean("sound_enabled", s.soundEnabled)
+            .putInt("sound_volume", s.soundVolume.coerceIn(1, 10))
+            .putBoolean("key_magnification", s.keyMagnification)
+            .putInt("popup_dismiss_delay_ms", s.popupDismissDelayMs)
+            .putBoolean("show_quick_modes_bar", s.showQuickModesBar)
+            .putBoolean("swipe_extensions_enabled", s.swipeExtensionsEnabled)
+            .putBoolean("number_row_enabled", s.numberRowEnabled)
+            .putString("one_handed_mode", if (s.oneHandedMode == "left" || s.oneHandedMode == "right") s.oneHandedMode else "off")
+            .putString("swipe_sensitivity", if (s.swipeSensitivity == "low" || s.swipeSensitivity == "high") s.swipeSensitivity else "medium")
+            .putString("keyboard_layout_mode", if (s.keyboardLayoutMode == "t9") "t9" else "qwerty")
+            .putString("github_repo", s.githubRepo.trim())
+            .putBoolean("ai_enabled", s.aiEnabled)
+            .putString("ai_tone", s.aiTone)
+            .putString("gemini_api_key", s.geminiApiKey.trim())
+            .putString("voice_mode", if (s.voiceMode == "gemini_audio") "gemini_audio" else "smart")
+            .putBoolean("xt9_enabled", s.xt9Enabled)
+            .apply()
+    }
+
+    fun loadRecentEmojis(context: Context): List<String> {
+        val raw = prefs(context).getString("recent_emojis", null)
+        if (raw.isNullOrBlank()) return BerryEngine.DEFAULT_POPULAR_EMOJIS
+        return raw.split(SEP).filter { it.isNotBlank() }
+    }
+
+    fun pushRecentEmoji(context: Context, emoji: String): List<String> {
+        val cur = loadRecentEmojis(context)
+        val next = (listOf(emoji) + cur.filter { it != emoji }).take(24)
+        prefs(context).edit().putString("recent_emojis", next.joinToString(SEP)).apply()
+        return next
+    }
+
+    fun loadLearnedWords(context: Context): List<String> {
+        val raw = prefs(context).getString("learned_words", null) ?: return emptyList()
+        return raw.split(SEP).filter { it.isNotBlank() }
+    }
+
+    fun learnWord(context: Context, word: String, force: Boolean = false): List<String> {
+        val clean = word.trim().lowercase()
+        val minLen = if (force) 2 else 3
+        if (clean.length < minLen || clean.contains(' ')) return loadLearnedWords(context)
+        val cur = loadLearnedWords(context)
+        val next = (listOf(clean) + cur.filter { !it.equals(clean, ignoreCase = true) }).take(150)
+        prefs(context).edit().putString("learned_words", next.joinToString(SEP)).apply()
+        return next
+    }
+
+    fun removeLearnedWord(context: Context, word: String): List<String> {
+        val target = word.trim().lowercase()
+        val next = loadLearnedWords(context).filter { !it.equals(target, ignoreCase = true) }
+        prefs(context).edit().putString("learned_words", next.joinToString(SEP)).apply()
+        return next
+    }
+
+    fun clearLearnedWords(context: Context) {
+        prefs(context).edit().remove("learned_words").apply()
+    }
+
+    fun loadLearnedBigrams(context: Context): Map<String, Map<String, Int>> {
+        val raw = prefs(context).getString("learned_bigrams_json", null) ?: return emptyMap()
+        return runCatching {
+            val root = JSONObject(raw)
+            val out = LinkedHashMap<String, Map<String, Int>>()
+            val keys = root.keys()
+            while (keys.hasNext() && out.size < 200) {
+                val prev = keys.next().trim().lowercase()
+                if (prev.length < 2) continue
+                val childObj = root.optJSONObject(prev) ?: continue
+                val nextMap = LinkedHashMap<String, Int>()
+                val cKeys = childObj.keys()
+                while (cKeys.hasNext() && nextMap.size < 12) {
+                    val nw = cKeys.next().trim().lowercase()
+                    val cnt = childObj.optInt(nw, 0)
+                    if (nw.length >= 2 && cnt > 0) nextMap[nw] = cnt
+                }
+                if (nextMap.isNotEmpty()) out[prev] = nextMap
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    fun recordBigram(context: Context, prevWord: String, nextWord: String): Map<String, Map<String, Int>> {
+        val p = prevWord.trim().lowercase()
+        val n = nextWord.trim().lowercase()
+        val cur = loadLearnedBigrams(context)
+        if (p.length < 2 || n.length < 2 || p.contains(' ') || n.contains(' ')) return cur
+        val updated = LinkedHashMap<String, MutableMap<String, Int>>()
+        for ((k, v) in cur) {
+            if (k != p) updated[k] = v.toMutableMap()
+        }
+        val bucket = (cur[p] ?: emptyMap()).toMutableMap()
+        bucket[n] = (bucket[n] ?: 0) + 1
+        val topNext = bucket.entries.sortedByDescending { it.value }.take(12).associate { it.key to it.value }.toMutableMap()
+        val finalMap = LinkedHashMap<String, Map<String, Int>>()
+        finalMap[p] = topNext
+        for ((k, v) in updated) {
+            if (finalMap.size >= 200) break
+            finalMap[k] = v
+        }
+        val root = JSONObject()
+        for ((k, v) in finalMap) {
+            val child = JSONObject()
+            for ((nw, cnt) in v) child.put(nw, cnt)
+            root.put(k, child)
+        }
+        prefs(context).edit().putString("learned_bigrams_json", root.toString()).apply()
+        return finalMap
+    }
+
+    fun getLearnedNextWords(
+        bigrams: Map<String, Map<String, Int>>,
+        prevWord: String,
+        limit: Int = 6
+    ): List<Pair<String, Int>> {
+        val key = prevWord.trim().lowercase()
+        if (key.isEmpty()) return emptyList()
+        val map = bigrams[key] ?: return emptyList()
+        return map.entries.sortedByDescending { it.value }.take(limit).map { it.key to it.value }
+    }
+
+    fun normalizeDictionaryWord(raw: String): String? {
+        val cleaned = raw.trim()
+            .trim { !it.isLetter() }
+            .lowercase()
+        if (cleaned.length < 2 || cleaned.length > 48) return null
+        if (cleaned.any { it.isWhitespace() }) return null
+        if (!Regex("^[a-zA-Zа-яА-ЯёЁ'-]+$").matches(cleaned)) return null
+        if (cleaned.count { it.isLetter() } < 2) return null
+        return cleaned
+    }
+
+    fun parseDictionaryText(rawText: String, fileName: String = ""): List<String> {
+        val trimmed = rawText.replace("\uFEFF", "").trim()
+        if (trimmed.isEmpty()) return emptyList()
+        val lowerName = fileName.lowercase()
+        val seen = LinkedHashSet<String>()
+
+        fun pushToken(token: String) {
+            if (seen.size >= 5000) return
+            normalizeDictionaryWord(token)?.let { seen.add(it) }
+        }
+
+        if (lowerName.endsWith(".json") || trimmed.startsWith("[") || trimmed.startsWith("{")) {
+            try {
+                if (trimmed.startsWith("[")) {
+                    val arr = JSONArray(trimmed)
+                    for (i in 0 until arr.length()) {
+                        val item = arr.opt(i)
+                        if (item is String) pushToken(item)
+                        else if (item is JSONObject) {
+                            val w = item.optString("word").ifEmpty { item.optString("term") }
+                            if (w.isNotEmpty()) pushToken(w)
+                        }
+                    }
+                } else {
+                    val obj = JSONObject(trimmed)
+                    val arr = obj.optJSONArray("words")
+                        ?: obj.optJSONArray("terms")
+                        ?: obj.optJSONArray("dictionary")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            pushToken(arr.optString(i))
+                        }
+                    } else {
+                        val keys = obj.keys()
+                        while (keys.hasNext()) pushToken(keys.next())
+                    }
+                }
+                if (seen.isNotEmpty()) return seen.toList()
+            } catch (_: Exception) {
+                // Fall back to line-based parsing
+            }
+        }
+
+        val lines = trimmed.lines()
+        val isDic = lowerName.endsWith(".dic") ||
+            (lines.size > 1 && lines[0].trim().all { it.isDigit() } && lines.drop(1).take(5).any { it.contains('/') })
+        val isTabular = lowerName.endsWith(".csv") || lowerName.endsWith(".tsv")
+
+        for ((idx, rawLine) in lines.withIndex()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) continue
+            if (idx == 0 && line.all { it.isDigit() }) continue
+            if (line.startsWith("#") || line.startsWith("//")) continue
+            if (isDic) {
+                val primary = line.split(Regex("\\s+")).firstOrNull()?.substringBefore('/') ?: ""
+                pushToken(primary)
+                continue
+            }
+            if (isTabular) {
+                val cells = line.split(Regex("[\t,;]+"))
+                val first = cells.firstOrNull()?.trim { it == '"' || it == ' ' || it.code == 39 } ?: ""
+                if (idx == 0 && first.lowercase() in listOf("word", "words", "term", "слово", "слова")) continue
+                for (cell in cells) {
+                    pushToken(cell.trim { it == '"' || it == ' ' || it.code == 39 })
+                }
+                continue
+            }
+            for (token in line.split(Regex("[\\s,;|\t]+"))) {
+                pushToken(token)
+            }
+        }
+        return seen.toList()
+    }
+
+    fun detectDictionaryLanguage(words: List<String>): String {
+        var ruCount = 0
+        var enCount = 0
+        for (w in words.take(120)) {
+            if (w.any { it in 'а'..'я' || it in 'А'..'Я' || it == 'ё' || it == 'Ё' }) ruCount++
+            if (w.any { it in 'a'..'z' || it in 'A'..'Z' }) enCount++
+        }
+        val total = ruCount + enCount
+        if (total == 0) return "all"
+        if (ruCount >= 2 && enCount >= 2 && kotlin.math.min(ruCount, enCount).toFloat() / total >= 0.2f) {
+            return "all"
+        }
+        return if (ruCount >= enCount) "ru" else "en"
+    }
+
+    val BUILTIN_EXTERNAL_DICTS: List<ExternalDictionary> = listOf(
+        ExternalDictionary(
+            id = "pack-it-dev",
+            name = "IT и разработка",
+            lang = "all",
+            enabled = true,
+            sourceType = "pack",
+            words = listOf(
+                "репозиторий", "коммит", "деплой", "микросервис", "бэкенд", "фронтенд",
+                "рефакторинг", "асинхронный", "контейнер", "кубернетес", "докер",
+                "тайпскрипт", "котлин", "композиция", "пулреквест", "дебаггер",
+                "профайлер", "кэширование", "вебхук", "линтинг", "пайплайн",
+                "эндпоинт", "скриншот", "кластер", "миграция", "роутинг", "автотест",
+                "фреймворк", "нейросеть", "промпт", "эмбеддинг", "токен", "валидация",
+                "backend", "frontend", "refactor", "kubernetes", "typescript",
+                "coroutine", "composable", "webhook", "endpoint", "payload",
+                "middleware", "deploy", "hotfix", "linter", "changelog", "codebase"
+            )
+        ),
+        ExternalDictionary(
+            id = "pack-medicine-ru",
+            name = "Медицина и фарма",
+            lang = "ru",
+            enabled = true,
+            sourceType = "pack",
+            words = listOf(
+                "терапевт", "кардиолог", "невролог", "анализы", "гемоглобин",
+                "антибиотик", "рецепт", "дозировка", "симптомы", "профилактика",
+                "диагностика", "вакцинация", "иммунитет", "томография", "ультразвук",
+                "электрокардиограмма", "метаболизм", "витамины", "аллерголог",
+                "педиатр", "эндокринолог", "ортопед", "офтальмолог", "стоматолог",
+                "реабилитация", "физиотерапия", "ингаляция", "сатурация", "биохимия",
+                "ферритин", "холестерин", "анамнез", "эпикриз", "госпитализация",
+                "стационар", "поликлиника", "амбулаторно", "консультация", "терапия"
+            )
+        ),
+        ExternalDictionary(
+            id = "pack-business-ru",
+            name = "Бизнес и право",
+            lang = "ru",
+            enabled = true,
+            sourceType = "pack",
+            words = listOf(
+                "контрагент", "накладная", "реквизиты", "бухгалтерия", "счет-фактура",
+                "доверенность", "арбитраж", "допсоглашение", "подписант", "претензия",
+                "аудит", "дебиторка", "кредиторка", "дивиденды", "инвестиции",
+                "капитализация", "оферта", "акцепт", "пролонгация", "расторжение",
+                "неустойка", "юрисконсульт", "комплаенс", "тендер", "котировка",
+                "бюджетирование", "рентабельность", "маржинальность", "франшиза",
+                "эквайринг", "инкассация", "декларация", "налогообложение",
+                "конфиденциальность", "субподряд", "лицензирование", "сертификация"
+            )
+        )
+    )
+
+    fun loadExternalDictionaries(context: Context): List<ExternalDictionary> {
+        val raw = prefs(context).getString("external_dictionaries_json", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<ExternalDictionary>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val wordsArr = obj.optJSONArray("words") ?: JSONArray()
+                val words = mutableListOf<String>()
+                for (j in 0 until wordsArr.length()) {
+                    val w = wordsArr.optString(j)
+                    if (w.isNotBlank()) words.add(w)
+                }
+                list.add(
+                    ExternalDictionary(
+                        id = obj.optString("id"),
+                        name = obj.optString("name"),
+                        lang = obj.optString("lang", "all"),
+                        enabled = obj.optBoolean("enabled", true),
+                        words = words,
+                        sourceType = obj.optString("sourceType", "custom")
+                    )
+                )
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveExternalDictionaries(context: Context, dicts: List<ExternalDictionary>) {
+        val arr = JSONArray()
+        for (dict in dicts) {
+            val obj = JSONObject().apply {
+                put("id", dict.id)
+                put("name", dict.name)
+                put("lang", dict.lang)
+                put("enabled", dict.enabled)
+                put("sourceType", dict.sourceType)
+                put("words", JSONArray(dict.words))
+            }
+            arr.put(obj)
+        }
+        prefs(context).edit().putString("external_dictionaries_json", arr.toString()).apply()
+    }
+
+    fun loadActiveExternalWords(context: Context, isRussian: Boolean): List<String> {
+        val targetLang = if (isRussian) "ru" else "en"
+        val seen = LinkedHashSet<String>()
+        for (dict in loadExternalDictionaries(context)) {
+            if (!dict.enabled) continue
+            if (dict.lang != "all" && dict.lang != targetLang) continue
+            for (w in dict.words) {
+                normalizeDictionaryWord(w)?.let { seen.add(it) }
+            }
+        }
+        return seen.toList()
+    }
+
+    fun loadQuickPhrases(context: Context, isRussian: Boolean): List<String> {
+        val key = if (isRussian) "quick_phrases_ru" else "quick_phrases_en"
+        val raw = prefs(context).getString(key, null)
+        if (raw == null) {
+            return if (isRussian) {
+                listOf(
+                    "Сейчас перезвоню",
+                    "Буду через 10 минут",
+                    "Отправил на почту, проверь пожалуйста",
+                    "Договорились, спасибо!",
+                    "На созвоне, напишу чуть позже",
+                    "Давай обсудим завтра утром"
+                )
+            } else {
+                listOf(
+                    "I will call you right back",
+                    "On my way, 10 mins out",
+                    "Sent to your email, please check",
+                    "Sounds good, thank you!",
+                    "In a meeting right now, text you soon"
+                )
+            }
+        }
+        return raw.split(SEP).filter { it.isNotBlank() }
+    }
+
+    fun saveQuickPhrases(context: Context, isRussian: Boolean, phrases: List<String>) {
+        val key = if (isRussian) "quick_phrases_ru" else "quick_phrases_en"
+        prefs(context).edit().putString(key, phrases.joinToString(SEP)).apply()
+    }
+
+    private fun sortClipboardEntries(entries: List<ClipboardEntry>): List<ClipboardEntry> {
+        val pinned = entries.filter { it.pinned }
+        val unpinned = entries.filter { !it.pinned }
+        return pinned + unpinned
+    }
+
+    private fun saveClipboardEntries(context: Context, entries: List<ClipboardEntry>) {
+        val arr = JSONArray()
+        for (entry in entries) {
+            arr.put(JSONObject().apply {
+                put("text", entry.text)
+                put("pinned", entry.pinned)
+            })
+        }
+        prefs(context).edit().putString("clipboard_entries_json", arr.toString()).apply()
+    }
+
+    fun loadClipboardEntries(context: Context): List<ClipboardEntry> {
+        val jsonRaw = prefs(context).getString("clipboard_entries_json", null)
+        if (!jsonRaw.isNullOrBlank()) {
+            val parsed = runCatching {
+                val arr = JSONArray(jsonRaw)
+                val seen = HashSet<String>()
+                val out = mutableListOf<ClipboardEntry>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val txt = obj.optString("text", "").trim()
+                    if (txt.isEmpty() || !seen.add(txt)) continue
+                    out.add(ClipboardEntry(text = txt, pinned = obj.optBoolean("pinned", false)))
+                }
+                sortClipboardEntries(out)
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        val legacyRaw = prefs(context).getString("clipboard_history", null) ?: return emptyList()
+        val seen = HashSet<String>()
+        val migrated = legacyRaw.split(SEP)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && seen.add(it) }
+            .map { ClipboardEntry(text = it, pinned = false) }
+        if (migrated.isNotEmpty()) {
+            saveClipboardEntries(context, migrated)
+        }
+        return migrated
+    }
+
+    fun loadClipboardHistory(context: Context): List<String> =
+        loadClipboardEntries(context).map { it.text }
+
+    fun pushClipboardItem(context: Context, text: String): List<ClipboardEntry> {
+        val clean = text.trim().take(2000)
+        val cur = loadClipboardEntries(context)
+        if (clean.isEmpty()) return cur
+        val existingPinned = cur.any { it.text == clean && it.pinned }
+        if (existingPinned) return cur
+        val pinned = cur.filter { it.pinned }
+        val unpinned = cur.filter { !it.pinned && it.text != clean }
+        val next = pinned + (listOf(ClipboardEntry(clean, pinned = false)) + unpinned).take(15)
+        saveClipboardEntries(context, next)
+        return next
+    }
+
+    fun togglePinClipboardItem(context: Context, text: String): List<ClipboardEntry> {
+        val clean = text.trim()
+        val cur = loadClipboardEntries(context)
+        if (clean.isEmpty()) return cur
+        val exists = cur.any { it.text == clean }
+        val updated = if (exists) {
+            cur.map { if (it.text == clean) it.copy(pinned = !it.pinned) else it }
+        } else {
+            listOf(ClipboardEntry(clean, pinned = true)) + cur
+        }
+        val next = sortClipboardEntries(updated)
+        saveClipboardEntries(context, next)
+        return next
+    }
+
+    fun addPinnedClipboardTemplate(context: Context, text: String): List<ClipboardEntry> {
+        val clean = text.trim()
+        val cur = loadClipboardEntries(context)
+        if (clean.isEmpty()) return cur
+        val next = sortClipboardEntries(
+            listOf(ClipboardEntry(clean, pinned = true)) + cur.filter { it.text != clean }
+        )
+        saveClipboardEntries(context, next)
+        return next
+    }
+
+    fun removeClipboardItem(context: Context, text: String): List<ClipboardEntry> {
+        val cur = loadClipboardEntries(context)
+        val next = cur.filter { it.text != text }
+        saveClipboardEntries(context, next)
+        return next
+    }
+
+    fun clearUnpinnedClipboardHistory(context: Context): List<ClipboardEntry> {
+        val next = loadClipboardEntries(context).filter { it.pinned }
+        saveClipboardEntries(context, next)
+        return next
+    }
+
+    fun hasContactsPermission(context: Context): Boolean {
+        return context.checkSelfPermission(Manifest.permission.READ_CONTACTS) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    fun hasAudioPermission(context: Context): Boolean {
+        return context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    fun parseContactDisplayNames(rawDisplayNames: List<String>, maxNames: Int = 400): List<String> {
+        val byLower = LinkedHashMap<String, String>()
+        val splitRegex = Regex("[\\s,.;:()\\[\\]\"«»/\\\\|]+")
+        for (raw in rawDisplayNames) {
+            if (raw.isBlank()) continue
+            for (part in raw.split(splitRegex)) {
+                val token = part.trim { !it.isLetter() }
+                if (token.length < 2 || token.length > 40) continue
+                if (!token.all { it.isLetter() || it == '-' || it.code == 39 }) continue
+                if (token.count { it.isLetter() } < 2) continue
+                val lower = token.lowercase()
+                val existing = byLower[lower]
+                if (existing == null) {
+                    if (byLower.size >= maxNames) return byLower.values.toList()
+                    byLower[lower] = token
+                } else if (existing == lower && token != lower) {
+                    byLower[lower] = token
+                }
+            }
+        }
+        return byLower.values.toList()
+    }
+
+    fun loadCachedContactNames(context: Context): List<String> {
+        if (!hasContactsPermission(context)) return emptyList()
+        val raw = prefs(context).getString("device_contact_names", null) ?: return emptyList()
+        return raw.split(SEP).filter { it.isNotBlank() }
+    }
+
+    fun loadContactsLastSyncedAt(context: Context): Long {
+        return prefs(context).getLong("contacts_synced_at", 0L)
+    }
+
+    fun clearCachedContactNames(context: Context) {
+        prefs(context).edit()
+            .remove("device_contact_names")
+            .remove("contacts_synced_at")
+            .apply()
+    }
+
+    fun syncContactsFromDevice(context: Context): List<String> {
+        if (!hasContactsPermission(context)) {
+            clearCachedContactNames(context)
+            return emptyList()
+        }
+        val rawNames = ArrayList<String>()
+        try {
+            val projection = arrayOf(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY)
+            val sortOrder =
+                "${ContactsContract.Contacts.STARRED} DESC, ${ContactsContract.Contacts.DISPLAY_NAME_PRIMARY} ASC"
+            context.contentResolver.query(
+                ContactsContract.Contacts.CONTENT_URI,
+                projection,
+                "${ContactsContract.Contacts.DISPLAY_NAME_PRIMARY} IS NOT NULL",
+                null,
+                sortOrder
+            )?.use { cursor ->
+                val idx = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME_PRIMARY)
+                while (idx >= 0 && cursor.moveToNext() && rawNames.size < 1200) {
+                    val value = cursor.getString(idx)
+                    if (!value.isNullOrBlank()) rawNames.add(value)
+                }
+            }
+        } catch (_: SecurityException) {
+            clearCachedContactNames(context)
+            return emptyList()
+        } catch (_: Exception) {
+            return loadCachedContactNames(context)
+        }
+        val parsed = parseContactDisplayNames(rawNames)
+        prefs(context).edit()
+            .putString("device_contact_names", parsed.joinToString(SEP))
+            .putLong("contacts_synced_at", System.currentTimeMillis())
+            .apply()
+        return parsed
+    }
+}

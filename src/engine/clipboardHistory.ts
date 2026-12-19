@@ -1,0 +1,131 @@
+export interface ClipboardEntry {
+  text: string;
+  pinned: boolean;
+  updatedAt: number;
+}
+
+export const DEFAULT_MAX_UNPINNED_CLIPBOARD = 15;
+
+export function normalizeClipboardEntries(
+  raw: unknown,
+  now = Date.now()
+): ClipboardEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const normalized: ClipboardEntry[] = [];
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    let text = '';
+    let pinned = false;
+    let updatedAt = now - i;
+
+    if (typeof item === 'string') {
+      text = item.trim();
+    } else if (item && typeof item === 'object') {
+      const obj = item as Partial<ClipboardEntry>;
+      if (typeof obj.text === 'string') {
+        text = obj.text.trim();
+      }
+      pinned = Boolean(obj.pinned);
+      if (typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt)) {
+        updatedAt = obj.updatedAt;
+      }
+    }
+
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    normalized.push({ text, pinned, updatedAt });
+  }
+
+  return sortClipboardEntries(normalized);
+}
+
+export function sortClipboardEntries(
+  entries: ClipboardEntry[]
+): ClipboardEntry[] {
+  const pinned: ClipboardEntry[] = [];
+  const unpinned: ClipboardEntry[] = [];
+  for (const entry of entries) {
+    if (entry.pinned) pinned.push(entry);
+    else unpinned.push(entry);
+  }
+  return [...pinned, ...unpinned];
+}
+
+export function pushClipboardEntry(
+  entries: ClipboardEntry[],
+  rawText: string,
+  maxUnpinned = DEFAULT_MAX_UNPINNED_CLIPBOARD,
+  now = Date.now()
+): ClipboardEntry[] {
+  const clean = rawText.trim();
+  if (!clean) return entries;
+
+  const existing = entries.find((e) => e.text === clean);
+  if (existing?.pinned) {
+    const updatedPinned = entries.map((e) =>
+      e.text === clean ? { ...e, updatedAt: now } : e
+    );
+    return sortClipboardEntries(updatedPinned);
+  }
+
+  const pinned = entries.filter((e) => e.pinned);
+  const unpinned = entries.filter((e) => !e.pinned && e.text !== clean);
+  const nextUnpinned = [
+    { text: clean, pinned: false, updatedAt: now },
+    ...unpinned,
+  ].slice(0, maxUnpinned);
+
+  return [...pinned, ...nextUnpinned];
+}
+
+export function togglePinClipboardEntry(
+  entries: ClipboardEntry[],
+  text: string,
+  now = Date.now()
+): ClipboardEntry[] {
+  const clean = text.trim();
+  if (!clean) return entries;
+
+  const exists = entries.some((e) => e.text === clean);
+  if (!exists) {
+    return sortClipboardEntries([
+      { text: clean, pinned: true, updatedAt: now },
+      ...entries,
+    ]);
+  }
+
+  const toggled = entries.map((e) =>
+    e.text === clean ? { ...e, pinned: !e.pinned, updatedAt: now } : e
+  );
+  return sortClipboardEntries(toggled);
+}
+
+export function addPinnedClipboardTemplate(
+  entries: ClipboardEntry[],
+  rawText: string,
+  now = Date.now()
+): ClipboardEntry[] {
+  const clean = rawText.trim();
+  if (!clean) return entries;
+
+  const withoutDup = entries.filter((e) => e.text !== clean);
+  return sortClipboardEntries([
+    { text: clean, pinned: true, updatedAt: now },
+    ...withoutDup,
+  ]);
+}
+
+export function removeClipboardEntry(
+  entries: ClipboardEntry[],
+  text: string
+): ClipboardEntry[] {
+  return entries.filter((e) => e.text !== text);
+}
+
+export function clearUnpinnedClipboardEntries(
+  entries: ClipboardEntry[]
+): ClipboardEntry[] {
+  return entries.filter((e) => e.pinned);
+}

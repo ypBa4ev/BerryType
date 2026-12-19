@@ -1,0 +1,6 @@
+{
+  "name": "BerryType — Material You Keyboard",
+  "description": "Современный аналог BlackBerry Keyboard для актуальных версий Android: предиктивный ввод свайпом, физическая эмуляция клавиш, ИИ-подсказки и интерфейс Material You.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,511 @@
+import type { ZipEntryInput } from '../utils/zipBuilder';
+import {
+  KOTLIN_BERRY_ENGINE,
+  KOTLIN_BERRY_PREFS,
+  KOTLIN_BERRY_THEME,
+} from './androidTemplate/kotlinEngine';
+import {
+  KOTLIN_BERRY_DRAWERS,
+  KOTLIN_BERRY_IME_SERVICE,
+  KOTLIN_MAIN_ACTIVITY,
+} from './androidTemplate/kotlinUi';
+import {
+  IC_LAUNCHER_ADAPTIVE_XML,
+  IC_LAUNCHER_BACKGROUND_XML,
+  IC_LAUNCHER_FOREGROUND_XML,
+  IC_LAUNCHER_MONOCHROME_XML,
+} from './androidTemplate/launcherIcon';
+import { EN_LEXICON, RU_LEXICON } from '../engine/lexicons';
+
+export function getAndroidGitHubTemplateFiles(): ZipEntryInput[] {
+  return [
+    {
+      path: 'README.md',
+      content: `# BerryType — Material You BlackBerry Keyboard
+
+Современный аналог **BlackBerry Keyboard** для актуальных версий Android (Android 12–16, minSdk 31 / targetSdk 35) с нативным **Kotlin + Jetpack Compose + Material 3 Dynamic Color** и интерактивной веб-студией.
+
+Актуальная версия сборки: **\`v0.0.24\`** (\`versionCode 227+\`).
+
+---
+
+## Основные возможности
+
+### Клавиатура и эргономика BlackBerry
+- **Физическая эмуляция клавиш** — металлические межрядные разделители (fret bars), тактильный щелчок (\`SoundPool\`) и виброотклик (\`VibrationAttributes.USAGE_TOUCH\`).
+- **Material You (Monet)** — адаптация светлой и тёмной палитр под обои системы с фиксированной высотой рабочей области без скачков при переключении панелей.
+- **Свайп-предикт вверх по клавишам** — плавающие подсказки прямо над нужной буквой выбираются **только свайпом вверх** (тап по плашке отключён, чтобы избежать случайных нажатий на компактной клавиатуре; обучение новым словам — свайпом вверх по пробелу).
+- **Постоянный верхний ряд цифр (1–0)** — опциональная строка цифр с автоматическим переназначением верхнего буквенного ряда (зажатие открывает альтернативные символы, например \`ё\` на \`е\`, вместо дублирования цифр) и сохранением 5 полных рядов в меню \`?123\`.
+- **Двухстраничное меню символов \`?123\`** — раскладка в стиле BlackBerry с вертикальным переключателем страниц \`•∘ / ∘•\`: все основные и расширенные знаки (\`~\`, \`\` \` \`\`, \`{}\`, \`[]\`, \`<>\`, \`÷\`, \`±\`, \`·\`, \`\\\`, \`|\`, \`“”\`, \`«»\`, \`™\`, \`¿\`, \`¡\`, \`¦\`, \`№\`, \`—\`, \`€\`, \`£\`, \`°\`, \`…\`) без пустого пространства снизу.
+- **Режим одной рукой** — смещение клавиатуры влево или вправо с быстрой сменой стороны и возвратом в полный размер.
+- **Настраиваемая чувствительность свайпов** — выбор порога срабатывания (\`низкая\` / \`средняя\` / \`высокая\`) для свайпов, удаления слов и трекпада.
+- **Адаптивные клавиши и жесты** — 3-позиционный Shift (выкл / одиночный / Caps Lock по удержанию), ускоряющийся Backspace, двойной пробел для точки, всплывающие окна альтернативных символов при удержании и адаптивная иконка Enter (поиск, отправка, далее, готово).
+
+### Движок XT9 и классический режим T9 (3×4)
+- **Единый движок XT9** — префиксный поиск по **Trie**, коррекция промахов по соседним клавишам на лету (sloppy-type), учет **обучаемых биграмм** (следующее слово по контексту) и мгновенное обновление словаря.
+- **Классическая сетка T9 (3×4)** — полноценный ввод одной рукой с XT9-предсказанием слов по цифровым кодам, циклическим перебором знаков на клавише \`1\` и вводом цифр долгим нажатием.
+- **Адаптированное меню \`?123\` для T9 (3×4)** — нажатие на \`?123\` в режиме T9 больше не сбрасывает клавиатуру в QWERTY/ЙЦУКЕН, а открывает двухстраничное символьное меню в той же сетке \`3×4\` для RU и EN.
+
+### Круглый джойстик — редактор курсора и выделения
+- **Крестообразный D-pad с пилюлевидной дорожкой** — 4 круглые кнопки со стрелками (с автоповтором при удержании) и центральный **концентрический джойстик / оптический трекпад**: тяните для плавного движения курсора по символам и строкам, тап переключает режим выделения.
+- **4 угловые круглые кнопки**:
+  - **Копировать** (с кратким индикатором подтверждения).
+  - **Вставить** (мгновенная вставка из буфера обмена).
+  - **Режим выделения** (\`|□\`) — включает расширение/сужение выделения стрелками и джойстиком (на Android через \`KeyEvent.META_SHIFT_ON\`).
+  - **Меню «⋮»** — встроенное компактное меню (\`Выбрать всё\`, \`Вырезать\`, \`В начало\`, \`В конец\`, \`Удалить слово\`, \`АБВ\`).
+
+### Буфер обмена и эмодзи
+- **Умный буфер обмена** — автоматическое фоновое отслеживание новых копирований (\`ClipboardManager.addPrimaryClipChangedListener\`) с фильтрацией защищённых полей (\`EXTRA_IS_SENSITIVE\`).
+- **Закреплённые шаблоны (Pin)** — сохранение постоянных фраз и очистка только незакреплённой истории.
+- **Панель эмодзи с поиском** — категории с закреплёнными заголовками, список недавних и **двуязычный поиск по ключевым словам** (RU / EN).
+
+### Словари, контакты и защита полей ввода
+- **Встроенные словари RU и EN** — по **15 000+ распространённых слов** в \`assets/dict_ru.txt\` и \`assets/dict_en.txt\` с асинхронной подгрузкой и компактным fallback-ядром.
+- **Внешние словари и личный словарь** — импорт файлов \`.txt\` / \`.dic\` / \`.csv\` / \`.json\`, готовые наборы, управление и удаление выученных слов.
+- **Синхронизация контактов** — опциональное чтение имён контактов устройства (\`READ_CONTACTS\`) для точных подсказок фамилий и имён.
+- **Политика полей ввода (\`InputPolicy\`)** — автоматическое отключение подсказок, обучения, ИИ и записи в буфер для паролей, OTP-кодов и полей в режиме инкогнито.
+
+### Голосовой ввод и ИИ (Gemini)
+- **Встроенная диктовка** — системный \`SpeechRecognizer\` и режим **Gemini Аудио** (\`AudioRecord\` → WAV) с голосовыми командами, отменой последней вставки и постобработкой текста.
+- **ИИ-подсказки и корректура** — контекстные предикты, быстрые ответы и кнопка **«ИИ-правка»** для полировки стиля прямо из строки подсказок.
+
+---
+
+## Состав репозитория
+
+- \`android/\` — нативный Android-проект (\`Kotlin + Jetpack Compose + Material 3\`, 6 основных файлов: \`BerryPrefs.kt\`, \`BerryTheme.kt\`, \`BerryEngine.kt\`, \`BerryDrawers.kt\`, \`MainActivity.kt\`, \`BerryImeService.kt\`).
+- \`.github/workflows/android-apk.yml\` — workflow **GitHub Actions** для автоматической сборки APK и публикации релизов (Node 24 actions).
+- \`src/\` и \`server.ts\` — интерактивная веб-студия (симулятор клавиатуры, проверка всех режимов, экспорт Android-проекта).
+
+---
+
+## Сборка Android APK на GitHub и обновления поверх
+
+1. Загрузите содержимое проекта в репозиторий на GitHub (или обновите файлы в существующем репозитории).
+2. Откройте вкладку **Actions** → запустите **Build Android APK** (либо сделайте \`git push\` в \`main\` / \`master\`).
+3. Скачайте готовый артефакт **\`berrytype-v0.0.24-release-apk\`** или APK из раздела **Releases** и установите на Android-смартфон.
+4. **Обновления без переустановки с нуля**: все сборки подписываются постоянным PKCS12-ключом из **GitHub Actions Secrets** с автоувеличением \`versionCode\`. Перед запуском сборки добавьте в **Settings → Secrets and variables → Actions** четыре секрета:
+   - \`BERRY_KEYSTORE_BASE64\` — содержимое файла \`.p12\` в формате base64 (в одну строку)
+   - \`BERRY_KEYSTORE_PASSWORD\` — пароль хранилища ключей
+   - \`BERRY_KEY_ALIAS\` — alias ключа
+   - \`BERRY_KEY_PASSWORD\` — пароль ключа
+   Новые версии ставятся поверх старых с сохранением настроек, словарей, биграмм и закреплённых шаблонов буфера обмена. Поддерживается проверка релизов прямо из приложения.
+
+---
+
+## Что нового в последних обновлениях
+
+- **v0.0.24** — все настройки ИИ перенесены в отдельную вкладку **«ИИ»**, а версия приложения и проверка обновлений на GitHub — во вкладку **«О приложении»** (и в веб-студии, и в Android-настройках).
+- **v0.0.23** — расширено меню символов \`?123\` в стиле BlackBerry: добавлены 2 полноценные страницы символов с вертикальным переключателем \`•∘ / ∘•\`, включая \`~\`, \`{}\`, \`[]\`, \`<>\`, \`÷\`, \`±\`, \`·\`, \`\\\`, \`|\`, \`“”\`, \`«»\`, \`™\`, \`¿\`, \`¡\`, \`¦\`, а при включённом ряде цифр \`1–0\` в \`?123\` добавлен дополнительный ряд частых символов (\`—\`, \`_\`, \`%\`, \`&\`, \`№\`, \`$\`, \`€\`, \`£\`, \`°\`, \`…\`) — пустое пространство снизу полностью устранено.
+- **v0.0.22** — устранено «проседание» нижних рядов клавиш при нажатии на компактной высоте: высота каждого ряда и обёртки клавиши жёстко зафиксирована, анимация нажатия переведена в \`graphicsLayer\`, а всплывающие окна увеличения и альтернативных символов больше не расширяют строку.
+- **v0.0.21** — выбор слов из плавающих подсказок над клавишами и плашки обучения над пробелом переведён строго на **свайп вверх**: тап по плашкам отключён и свободно проходит к клавишам (избавляет от случайных нажатий при малой высоте клавиатуры).
+- **v0.0.20** — переработан «Редактор курсора и выделения» в формате круглого джойстика с крестообразной дорожкой, 4 угловыми кнопками (Копировать, Вставить, Режим выделения, Меню \`⋮\`) и выделением текста через \`META_SHIFT_ON\`; полностью обновлён \`README.md\`.
+- **v0.0.19** — адаптировано меню \`?123\` в режиме **T9 (3×4)**: двухстраничная символьная сетка \`3×4\` для RU и EN без сброса в QWERTY/ЙЦУКЕН.
+- **v0.0.18** — объединён движок **XT9** (Trie + коррекция промахов + обучаемые биграммы) и классическая раскладка **T9 (3×4)**.
+- **v0.0.17** — добавлены расширенные словари RU и EN (15 000+ слов) с асинхронной загрузкой из \`assets\`.
+- **v0.0.16** — исправлены ошибки компиляции Kotlin и сжатие нижнего ряда клавиш после длительной паузы в фоне.
+- **v0.0.15** — закрепление постоянных шаблонов в буфере обмена, фоновое отслеживание копирований и поиск эмодзи по ключевым словам.
+- **v0.0.14** — отключение/подмена дублирующихся цифр при зажатии верхнего буквенного ряда при включённой строке цифр.
+
+---
+
+## Локальный запуск веб-студии
+
+\`\`\`bash
+npm install
+GEMINI_API_KEY=your_key npm run dev
+\`\`\`
+
+Запуск автотестов (движок, XT9/T9, словари, синхронизация Android-шаблона):
+
+\`\`\`bash
+npx tsx --test src/engine/*.test.ts src/data/*.test.ts src/utils/*.test.ts
+\`\`\`
+`,
+    },
+    {
+      path: '.github/workflows/android-apk.yml',
+      content: `name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.9'
+
+      - name: Decode signing keystore from Secrets
+        env:
+          BERRY_KEYSTORE_BASE64: \${{ secrets.BERRY_KEYSTORE_BASE64 }}
+          BERRY_KEYSTORE_PASSWORD: \${{ secrets.BERRY_KEYSTORE_PASSWORD }}
+          BERRY_KEY_ALIAS: \${{ secrets.BERRY_KEY_ALIAS }}
+          BERRY_KEY_PASSWORD: \${{ secrets.BERRY_KEY_PASSWORD }}
+        run: |
+          if [ -z "$BERRY_KEYSTORE_BASE64" ] || [ -z "$BERRY_KEYSTORE_PASSWORD" ] || [ -z "$BERRY_KEY_ALIAS" ] || [ -z "$BERRY_KEY_PASSWORD" ]; then
+            echo "::error::Missing signing secrets. Configure BERRY_KEYSTORE_BASE64, BERRY_KEYSTORE_PASSWORD, BERRY_KEY_ALIAS, and BERRY_KEY_PASSWORD in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          printf '%s' "$BERRY_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/berrytype.p12"
+          test -s "$RUNNER_TEMP/berrytype.p12"
+          KS_SHA=$(keytool -list -v -storetype PKCS12 -keystore "$RUNNER_TEMP/berrytype.p12" -storepass:env BERRY_KEYSTORE_PASSWORD -alias "$BERRY_KEY_ALIAS" | grep -m1 'SHA256:' | sed 's/.*SHA256:[[:space:]]*//; s/://g' | tr '[:upper:]' '[:lower:]')
+          if [ -z "$KS_SHA" ]; then
+            echo "::error::Failed to read SHA-256 fingerprint for alias '$BERRY_KEY_ALIAS'. Verify BERRY_KEYSTORE_PASSWORD and BERRY_KEY_ALIAS."
+            exit 1
+          fi
+          echo "Keystore SHA-256: $KS_SHA"
+          echo "EXPECTED_CERT_SHA256=$KS_SHA" >> "$GITHUB_ENV"
+
+      - name: Build Release APK
+        working-directory: android
+        env:
+          BERRY_KEYSTORE_PATH: \${{ runner.temp }}/berrytype.p12
+          BERRY_KEYSTORE_PASSWORD: \${{ secrets.BERRY_KEYSTORE_PASSWORD }}
+          BERRY_KEY_ALIAS: \${{ secrets.BERRY_KEY_ALIAS }}
+          BERRY_KEY_PASSWORD: \${{ secrets.BERRY_KEY_PASSWORD }}
+        run: gradle assembleRelease --no-daemon -PberryBuildNumber=\${{ github.run_number }}
+
+      - name: Verify signed Release APK
+        run: |
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          test -s "$APK"
+          APKSIGNER=$(find "\${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            APK_SHA=$("$APKSIGNER" verify --print-certs "$APK" | grep -m1 'SHA-256 digest:' | awk '{print $NF}' | tr '[:upper:]' '[:lower:]')
+            echo "APK SHA-256: $APK_SHA"
+            if [ "$APK_SHA" != "$EXPECTED_CERT_SHA256" ]; then
+              echo "::error::APK signature mismatch! Expected $EXPECTED_CERT_SHA256 but got $APK_SHA"
+              exit 1
+            fi
+          fi
+
+      - name: Remove temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/berrytype.p12"
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: berrytype-v0.0.24-release-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+
+      - name: Publish APK Release
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v0.0.24-b\${{ github.run_number }}
+          name: BerryType v0.0.24 (build \${{ github.run_number }})
+          files: android/app/build/outputs/apk/release/app-release.apk
+`,
+    },
+    {
+      path: 'android/settings.gradle.kts',
+      content: `pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = "BerryType"
+include(":app")
+`,
+    },
+    {
+      path: 'android/gradle.properties',
+      content: `org.gradle.jvmargs=-Xmx3072m -Dfile.encoding=UTF-8
+android.useAndroidX=true
+kotlin.code.style=official
+android.nonTransitiveRClass=true
+`,
+    },
+    {
+      path: 'android/build.gradle.kts',
+      content: `plugins {
+    id("com.android.application") version "8.6.1" apply false
+    id("org.jetbrains.kotlin.android") version "2.0.20" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.0.20" apply false
+}
+`,
+    },
+    {
+      path: 'android/app/build.gradle.kts',
+      content: `plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+android {
+    namespace = "dev.berrytype.ime"
+    compileSdk = 35
+
+    val buildNum = providers.gradleProperty("berryBuildNumber").orNull?.toIntOrNull()
+        ?: System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+        ?: 1
+
+    defaultConfig {
+        applicationId = "dev.berrytype.ime"
+        minSdk = 31
+        targetSdk = 35
+        versionCode = if (buildNum <= 1) 227 else 221 + buildNum
+        versionName = "0.0.24"
+    }
+
+    val keystorePath = providers.environmentVariable("BERRY_KEYSTORE_PATH").orNull
+        ?: providers.gradleProperty("berryKeystorePath").orNull
+    val keystorePassword = providers.environmentVariable("BERRY_KEYSTORE_PASSWORD").orNull
+        ?: providers.gradleProperty("berryKeystorePassword").orNull
+    val signingKeyAlias = providers.environmentVariable("BERRY_KEY_ALIAS").orNull
+        ?: providers.gradleProperty("berryKeyAlias").orNull
+    val signingKeyPassword = providers.environmentVariable("BERRY_KEY_PASSWORD").orNull
+        ?: providers.gradleProperty("berryKeyPassword").orNull
+    val hasSigningConfig = !keystorePath.isNullOrBlank() &&
+        file(keystorePath).exists() &&
+        !keystorePassword.isNullOrBlank() &&
+        !signingKeyAlias.isNullOrBlank() &&
+        !signingKeyPassword.isNullOrBlank()
+
+    if (System.getenv("CI") == "true" && !hasSigningConfig) {
+        throw GradleException(
+            "Missing BerryType signing config in CI. Refusing to fall back to a random debug keystore."
+        )
+    }
+
+    signingConfigs {
+        if (hasSigningConfig) {
+            create("berrytype") {
+                storeFile = file(keystorePath!!)
+                storePassword = keystorePassword
+                keyAlias = signingKeyAlias
+                keyPassword = signingKeyPassword
+                storeType = "PKCS12"
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            if (hasSigningConfig) {
+                signingConfig = signingConfigs.getByName("berrytype")
+            }
+        }
+        release {
+            if (hasSigningConfig) {
+                signingConfig = signingConfigs.getByName("berrytype")
+            }
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+}
+
+dependencies {
+    val composeBom = platform("androidx.compose:compose-bom:2024.10.01")
+    implementation(composeBom)
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-extended")
+    implementation("androidx.lifecycle:lifecycle-service:2.8.7")
+    implementation("androidx.savedstate:savedstate-ktx:1.2.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+}
+`,
+    },
+    {
+      path: 'android/app/proguard-rules.pro',
+      content: `# Keep IME service, launcher activity, and generated BuildConfig
+-keep class dev.berrytype.ime.BerryImeService { *; }
+-keep class dev.berrytype.ime.MainActivity { *; }
+-keep class dev.berrytype.ime.BuildConfig { *; }
+-keep class androidx.core.content.FileProvider { *; }
+
+# Preserve Kotlin enums used in settings and IME state
+-keepclassmembers enum dev.berrytype.ime.* {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+    *;
+}
+
+# Preserve readable line numbers without leaking local source file paths
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
+`,
+    },
+    {
+      path: 'android/app/src/main/AndroidManifest.xml',
+      content: `<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <application
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="BerryType Keyboard"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.DeviceDefault.DayNight">
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="\${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".BerryImeService"
+            android:label="BerryType Keyboard"
+            android:permission="android.permission.BIND_INPUT_METHOD"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data
+                android:name="android.view.im"
+                android:resource="@xml/method" />
+        </service>
+    </application>
+</manifest>
+`,
+    },
+    {
+      path: 'android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml',
+      content: IC_LAUNCHER_ADAPTIVE_XML,
+    },
+    {
+      path: 'android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml',
+      content: IC_LAUNCHER_ADAPTIVE_XML,
+    },
+    {
+      path: 'android/app/src/main/res/drawable/ic_launcher_background.xml',
+      content: IC_LAUNCHER_BACKGROUND_XML,
+    },
+    {
+      path: 'android/app/src/main/res/drawable/ic_launcher_foreground.xml',
+      content: IC_LAUNCHER_FOREGROUND_XML,
+    },
+    {
+      path: 'android/app/src/main/res/drawable/ic_launcher_monochrome.xml',
+      content: IC_LAUNCHER_MONOCHROME_XML,
+    },
+    {
+      path: 'android/app/src/main/res/xml/file_paths.xml',
+      content: `<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="updates" path="updates/" />
+</paths>
+`,
+    },
+    {
+      path: 'android/app/src/main/res/xml/method.xml',
+      content: `<?xml version="1.0" encoding="utf-8"?>
+<input-method xmlns:android="http://schemas.android.com/apk/res/android"
+    android:settingsActivity="dev.berrytype.ime.MainActivity">
+    <subtype
+        android:label="Русский (ЙЦУКЕН)"
+        android:imeSubtypeLocale="ru_RU"
+        android:imeSubtypeMode="keyboard" />
+    <subtype
+        android:label="English (QWERTY)"
+        android:imeSubtypeLocale="en_US"
+        android:imeSubtypeMode="keyboard" />
+</input-method>
+`,
+    },
+    {
+      path: 'android/app/src/main/assets/dict_ru.txt',
+      content: `${RU_LEXICON.join('\n')}\n`,
+    },
+    {
+      path: 'android/app/src/main/assets/dict_en.txt',
+      content: `${EN_LEXICON.join('\n')}\n`,
+    },
+    {
+      path: 'android/app/src/main/java/dev/berrytype/ime/BerryPrefs.kt',
+      content: KOTLIN_BERRY_PREFS,
+    },
+    {
+      path: 'android/app/src/main/java/dev/berrytype/ime/BerryTheme.kt',
+      content: KOTLIN_BERRY_THEME,
+    },
+    {
+      path: 'android/app/src/main/java/dev/berrytype/ime/BerryEngine.kt',
+      content: KOTLIN_BERRY_ENGINE,
+    },
+    {
+      path: 'android/app/src/main/java/dev/berrytype/ime/BerryDrawers.kt',
+      content: KOTLIN_BERRY_DRAWERS,
+    },
+    {
+      path: 'android/app/src/main/java/dev/berrytype/ime/MainActivity.kt',
+      content: KOTLIN_MAIN_ACTIVITY,
+    },
+    {
+      path: 'android/app/src/main/java/dev/berrytype/ime/BerryImeService.kt',
+      content: KOTLIN_BERRY_IME_SERVICE,
+    },
+  ];
+}

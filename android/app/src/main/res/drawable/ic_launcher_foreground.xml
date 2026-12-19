@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Floating swipe-up prediction pill -->
+    <path
+        android:fillColor="#FF86D6AD"
+        android:pathData="M49.3,32.5h9.4a2.8,2.8,0,0,1,2.8,2.8v0a2.8,2.8,0,0,1,-2.8,2.8h-9.4a2.8,2.8,0,0,1,-2.8,-2.8v0a2.8,2.8,0,0,1,2.8,-2.8z" />
+
+    <!-- Subtle tactile keycap base shadows -->
+    <path android:fillColor="#FF07090B" android:pathData="M36,42.7h5.6a3,3,0,0,1,3,3v5.5a3,3,0,0,1,-3,3h-5.6a3,3,0,0,1,-3,-3v-5.5a3,3,0,0,1,3,-3z" />
+    <path android:fillColor="#FF07090B" android:pathData="M51.2,42.7h5.6a3,3,0,0,1,3,3v5.5a3,3,0,0,1,-3,3h-5.6a3,3,0,0,1,-3,-3v-5.5a3,3,0,0,1,3,-3z" />
+    <path android:fillColor="#FF07090B" android:pathData="M66.4,42.7h5.6a3,3,0,0,1,3,3v5.5a3,3,0,0,1,-3,3h-5.6a3,3,0,0,1,-3,-3v-5.5a3,3,0,0,1,3,-3z" />
+    <path android:fillColor="#FF07090B" android:pathData="M36,61.6h3.2a3,3,0,0,1,3,3v5.5a3,3,0,0,1,-3,3h-3.2a3,3,0,0,1,-3,-3v-5.5a3,3,0,0,1,3,-3z" />
+    <path android:fillColor="#FF488A6B" android:pathData="M48.4,61.6h11.2a3,3,0,0,1,3,3v5.5a3,3,0,0,1,-3,3h-11.2a3,3,0,0,1,-3,-3v-5.5a3,3,0,0,1,3,-3z" />
+    <path android:fillColor="#FF07090B" android:pathData="M68.8,61.6h3.2a3,3,0,0,1,3,3v5.5a3,3,0,0,1,-3,3h-3.2a3,3,0,0,1,-3,-3v-5.5a3,3,0,0,1,3,-3z" />
+
+    <!-- Row 1 sculpted BlackBerry keys -->
+    <path android:fillColor="#FF262C34" android:pathData="M36,41.5h5.6a3,3,0,0,1,3,3v5.5a3,3,0,0,1,-3,3h-5.6a3,3,0,0,1,-3,-3v-5.5a3,3,0,0,1,3,-3z" />
+    <path android:fillColor="#FF3E4856" android:pathData="M36.1,42.2h5.4a0.5,0.5,0,0,1,0.5,0.5v0a0.5,0.5,0,0,1,-0.5,0.5h-5.4a0.5,0.5,0,0,1,-0.5,-0.5v0a0.5,0.5,0,0,1,0.5,-0.5z" />
+
+    <path android:fillColor="#FF2B3B35" android:pathData="M51.2,41.5h5.6a3,3,0,0,1,3,3v5.5a3,3,0,0,1,-3,3h-5.6a3,3,0,0,1,-3,-3v-5.5a3,3,0,0,1,3,-3z" />
+    <path android:fillColor="#FF6BC097" android:pathData="M51.3,42.2h5.4a0.5,0.5,0,0,1,0.5,0.5v0a0.5,0.5,0,0,1,-0.5,0.5h-5.4a0.5,0.5,0,0,1,-0.5,-0.5v0a0.5,0.5,0,0,1,0.5,-0.5z" />
+
+    <path android:fillColor="#FF262C34" android:pathData="M66.4,41.5h5.6a3,3,0,0,1,3,3v5.5a3,3,0,0,1,-3,3h-5.6a3,3,0,0,1,-3,-3v-5.5a3,3,0,0,1,3,-3z" />
+    <path android:fillColor="#FF3E4856" android:pathData="M66.5,42.2h5.4a0.5,0.5,0,0,1,0.5,0.5v0a0.5,0.5,0,0,1,-0.5,0.5h-5.4a0.5,0.5,0,0,1,-0.5,-0.5v0a0.5,0.5,0,0,1,0.5,-0.5z" />
+
+    <!-- Upper metallic fret divider -->
+    <path android:fillColor="#FF6C7887" android:pathData="M33.9,55.8h40.2a0.9,0.9,0,0,1,0.9,0.9v0a0.9,0.9,0,0,1,-0.9,0.9h-40.2a0.9,0.9,0,0,1,-0.9,-0.9v0a0.9,0.9,0,0,1,0.9,-0.9z" />
+
+    <!-- Row 2 sculpted keys + sage spacebar -->
+    <path android:fillColor="#FF22272E" android:pathData="M36,60.4h3.2a3,3,0,0,1,3,3v5.5a3,3,0,0,1,-3,3h-3.2a3,3,0,0,1,-3,-3v-5.5a3,3,0,0,1,3,-3z" />
+    <path android:fillColor="#FF38414E" android:pathData="M35.7,61.1h3.8a0.5,0.5,0,0,1,0.5,0.5v0a0.5,0.5,0,0,1,-0.5,0.5h-3.8a0.5,0.5,0,0,1,-0.5,-0.5v0a0.5,0.5,0,0,1,0.5,-0.5z" />
+
+    <path android:fillColor="#FF86D6AD" android:pathData="M48.4,60.4h11.2a3,3,0,0,1,3,3v5.5a3,3,0,0,1,-3,3h-11.2a3,3,0,0,1,-3,-3v-5.5a3,3,0,0,1,3,-3z" />
+    <path android:fillColor="#FFC0F0D7" android:pathData="M48.9,61.1h10.2a0.5,0.5,0,0,1,0.5,0.5v0a0.5,0.5,0,0,1,-0.5,0.5h-10.2a0.5,0.5,0,0,1,-0.5,-0.5v0a0.5,0.5,0,0,1,0.5,-0.5z" />
+
+    <path android:fillColor="#FF22272E" android:pathData="M68.8,60.4h3.2a3,3,0,0,1,3,3v5.5a3,3,0,0,1,-3,3h-3.2a3,3,0,0,1,-3,-3v-5.5a3,3,0,0,1,3,-3z" />
+    <path android:fillColor="#FF38414E" android:pathData="M68.5,61.1h3.8a0.5,0.5,0,0,1,0.5,0.5v0a0.5,0.5,0,0,1,-0.5,0.5h-3.8a0.5,0.5,0,0,1,-0.5,-0.5v0a0.5,0.5,0,0,1,0.5,-0.5z" />
+
+    <!-- Lower metallic fret divider -->
+    <path android:fillColor="#FF596472" android:pathData="M33.9,74.6h40.2a0.9,0.9,0,0,1,0.9,0.9v0a0.9,0.9,0,0,1,-0.9,0.9h-40.2a0.9,0.9,0,0,1,-0.9,-0.9v0a0.9,0.9,0,0,1,0.9,-0.9z" />
+</vector>
