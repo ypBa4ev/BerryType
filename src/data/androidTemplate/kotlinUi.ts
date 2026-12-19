@@ -2025,6 +2025,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.AbstractComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -2055,6 +2056,7 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 private data class AltPopupOverlay(
@@ -4412,6 +4414,14 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                     rows.forEachIndexed { rowIdx, row ->
                                         val rowHasPopup = row.any { it.id == popupKey?.id || it.id == altPopup?.keyId }
                                         val rowKeyHeight = if (row.firstOrNull()?.isNumberRow == true) metrics.numberRowHeight else metrics.keyHeight
+                                        val rowGapAboveDp = if (rowIdx == 0) {
+                                            metrics.rowsTopPad
+                                        } else if (settings.physicalEmulation) {
+                                            metrics.rowTopPad + metrics.fretHeight + metrics.rowGap * 2f
+                                        } else {
+                                            metrics.rowTopPad + metrics.rowGap
+                                        }
+                                        val rowGapAbovePx = with(density) { rowGapAboveDp.toPx() }
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -4902,7 +4912,13 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                             modifier = Modifier
                                                                 .align(Alignment.TopCenter)
                                                                 .wrapContentWidth(align = Alignment.CenterHorizontally, unbounded = true)
-                                                                .offset { IntOffset(0, with(density) { metrics.flickTopOffset.roundToPx() }) }
+                                                                .layout { measurable, constraints ->
+                                                                    val placeable = measurable.measure(constraints)
+                                                                    val topY = (-(rowGapAbovePx / 2f + placeable.height / 2f)).roundToInt()
+                                                                    layout(placeable.width, placeable.height) {
+                                                                        placeable.placeRelative(0, topY)
+                                                                    }
+                                                                }
                                                                 .zIndex(25f)
                                                                 .shadow(2.5.dp, RoundedCornerShape(6.dp))
                                                                 .clip(RoundedCornerShape(6.dp))
@@ -4936,7 +4952,13 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                             modifier = Modifier
                                                                 .align(Alignment.TopCenter)
                                                                 .wrapContentWidth(align = Alignment.CenterHorizontally, unbounded = true)
-                                                                .offset { IntOffset(0, with(density) { metrics.flickTopOffset.roundToPx() }) }
+                                                                .layout { measurable, constraints ->
+                                                                    val placeable = measurable.measure(constraints)
+                                                                    val topY = (-(rowGapAbovePx / 2f + placeable.height / 2f)).roundToInt()
+                                                                    layout(placeable.width, placeable.height) {
+                                                                        placeable.placeRelative(0, topY)
+                                                                    }
+                                                                }
                                                                 .zIndex(25f)
                                                                 .shadow(2.5.dp, RoundedCornerShape(6.dp))
                                                                 .clip(RoundedCornerShape(6.dp))

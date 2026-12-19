@@ -326,8 +326,11 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
     'Floating flick-up prediction chips must not have direct tap/clickable handler'
   );
   assert.ok(
-    theme.includes('coerceIn(16, 20)') && theme.includes('flickTopOffset = (-(flick * 0.61f).roundToInt()).dp'),
-    'BerryTheme must render doubled readable flick chip (16-20sp) clearing key engraving'
+    ime.includes('import androidx.compose.ui.layout.layout') &&
+      ime.includes('import kotlin.math.roundToInt') &&
+      ime.includes('val rowGapAboveDp = if (rowIdx == 0)') &&
+      ime.includes('val topY = (-(rowGapAbovePx / 2f + placeable.height / 2f)).roundToInt()'),
+    'IME must center flick chips symmetrically across the inter-row gap regardless of fontScale or chip height'
   );
   const spaceChipSection = ime.slice(ime.indexOf('4) BlackBerry Floating Spacebar Swipe-Up Add-to-Dictionary Word'), ime.indexOf('Berry Metallic Fret Bar'));
   assert.ok(

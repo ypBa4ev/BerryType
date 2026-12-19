@@ -1898,7 +1898,14 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                 paddingTop: `${metrics.rowsTopPadPx}px`,
               }}
             >
-        {rows.map((row, rowIdx) => (
+        {rows.map((row, rowIdx) => {
+          const rowGapAbovePx =
+            rowIdx === 0
+              ? metrics.rowsTopPadPx
+              : physicalEmulation
+                ? metrics.rowTopPadPx + metrics.fretHeightPx + metrics.rowGapPx * 2
+                : metrics.rowTopPadPx + metrics.rowGapPx;
+          return (
           <React.Fragment key={rowIdx}>
             <div
               className="flex items-stretch justify-center px-0.5"
@@ -2025,7 +2032,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                         aria-hidden="true"
                         className="pointer-events-none select-none absolute left-1/2 z-20 flex items-center justify-center px-[8px] py-[2px] rounded-[6px] font-semibold leading-none whitespace-nowrap text-center shadow transition-transform duration-150"
                         style={{
-                          top: `${metrics.flickTopOffsetPx}px`,
+                          top: `${-(rowGapAbovePx / 2)}px`,
                           fontSize: `${metrics.flickFontPx}px`,
                           backgroundColor: isFlickPrimed
                             ? tokens.primary
@@ -2034,8 +2041,8 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                             ? tokens.onPrimary
                             : tokens.flickText,
                           transform: isFlickPrimed
-                            ? 'translate(-50%, -4px) scale(1.12)'
-                            : 'translate(-50%, 0)',
+                            ? 'translate(-50%, calc(-50% - 4px)) scale(1.12)'
+                            : 'translate(-50%, -50%)',
                         }}
                       >
                         <span>{flickTarget.word}</span>
@@ -2052,7 +2059,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                           aria-hidden="true"
                           className="pointer-events-none select-none absolute left-1/2 z-20 flex items-center justify-center px-[9px] py-[2px] rounded-[6px] font-semibold leading-none whitespace-nowrap text-center shadow transition-transform duration-150"
                           style={{
-                            top: `${metrics.flickTopOffsetPx}px`,
+                            top: `${-(rowGapAbovePx / 2)}px`,
                             fontSize: `${metrics.flickFontPx}px`,
                             backgroundColor: spaceUpPrimed
                               ? tokens.primary
@@ -2061,8 +2068,8 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                               ? tokens.onPrimary
                               : tokens.flickText,
                             transform: spaceUpPrimed
-                              ? 'translate(-50%, -4px) scale(1.12)'
-                              : 'translate(-50%, 0)',
+                              ? 'translate(-50%, calc(-50% - 4px)) scale(1.12)'
+                              : 'translate(-50%, -50%)',
                           }}
                         >
                           <span>
@@ -2350,7 +2357,8 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
               />
             )}
           </React.Fragment>
-        ))}
+          );
+        })}
         </div>
           )}
         </div>
