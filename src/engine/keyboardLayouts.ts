@@ -539,6 +539,12 @@ EN_ALPHA_ROWS.forEach((row, r) => {
   });
 });
 
+export function getKeyCoordMap(
+  lang: LanguageCode
+): Readonly<Record<string, { x: number; y: number }>> {
+  return lang === 'ru' ? KEY_COORDS_RU : KEY_COORDS_EN;
+}
+
 export function getKeyDistance(a: string, b: string, lang: LanguageCode): number {
   const map = lang === 'ru' ? KEY_COORDS_RU : KEY_COORDS_EN;
   const pa = map[a.toLowerCase()];

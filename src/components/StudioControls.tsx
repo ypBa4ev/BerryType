@@ -20,6 +20,7 @@ import type { KeyboardSettings } from '../engine/keyboardSettings';
 import type { ExternalDictionary } from '../engine/userDictionary';
 import type { TextShortcut } from '../engine/textShortcuts';
 import { BlackBerrySettingsCard } from './BlackBerrySettingsCard';
+import type { BackupCounts, BackupImportMode } from '../engine/backup';
 
 export type AiTone = 'casual' | 'work' | 'concise';
 
@@ -74,6 +75,12 @@ interface StudioControlsProps {
   onUpsertTextShortcut: (trigger: string, replacement: string) => string | null;
   onRemoveTextShortcut: (id: string) => void;
   onResetTextShortcuts: () => void;
+  backupSummary: Omit<BackupCounts, 'settingsCount'>;
+  onExportBackup: () => BackupCounts;
+  onImportBackup: (
+    rawJson: string,
+    mode: BackupImportMode
+  ) => { ok: true; counts: BackupCounts } | { ok: false; error: string };
 }
 
 export const StudioControls: React.FC<StudioControlsProps> = ({
@@ -117,6 +124,9 @@ export const StudioControls: React.FC<StudioControlsProps> = ({
   onUpsertTextShortcut,
   onRemoveTextShortcut,
   onResetTextShortcuts,
+  backupSummary,
+  onExportBackup,
+  onImportBackup,
 }) => {
   const activeTokens = resolveMonetTokens(monetSeed, themeMode);
 
@@ -209,6 +219,9 @@ export const StudioControls: React.FC<StudioControlsProps> = ({
         onUpsertTextShortcut={onUpsertTextShortcut}
         onRemoveTextShortcut={onRemoveTextShortcut}
         onResetTextShortcuts={onResetTextShortcuts}
+        backupSummary={backupSummary}
+        onExportBackup={onExportBackup}
+        onImportBackup={onImportBackup}
       />
 
       {/* Iconic Gestures & Instant Autocorrect Tests */}

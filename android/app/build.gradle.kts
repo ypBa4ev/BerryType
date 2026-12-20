@@ -16,8 +16,8 @@ android {
         applicationId = "dev.berrytype.ime"
         minSdk = 31
         targetSdk = 35
-        versionCode = if (buildNum <= 1) 227 else 221 + buildNum
-        versionName = "0.0.24"
+        versionCode = if (buildNum <= 1) 230 else 224 + buildNum
+        versionName = "0.0.27"
     }
 
     val keystorePath = providers.environmentVariable("BERRY_KEYSTORE_PATH").orNull

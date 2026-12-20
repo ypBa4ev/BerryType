@@ -433,27 +433,36 @@ class BerryTactileFeedback(context: Context) {
             val vib = vibrator
             var vibrated = false
             if (vib != null && vib.hasVibrator()) {
-                val effect: VibrationEffect = when {
-                    settings.hapticDurationMs > 0 ->
-                        VibrationEffect.createOneShot(settings.hapticDurationMs.toLong(), 220)
-                    vib.areAllPrimitivesSupported(
-                        if (isFlick) VibrationEffect.Composition.PRIMITIVE_TICK
-                        else VibrationEffect.Composition.PRIMITIVE_CLICK
-                    ) -> VibrationEffect.startComposition()
-                        .addPrimitive(
+                val effect: VibrationEffect = if (settings.hapticFeedbackEnabled) {
+                    when {
+                        settings.hapticDurationMs > 0 ->
+                            VibrationEffect.createOneShot(settings.hapticDurationMs.toLong(), 255)
+                        vib.areAllPrimitivesSupported(
                             if (isFlick) VibrationEffect.Composition.PRIMITIVE_TICK
-                            else VibrationEffect.Composition.PRIMITIVE_CLICK,
-                            if (isFlick) 0.9f else 0.75f
-                        )
-                        .compose()
-                    else -> runCatching {
-                        VibrationEffect.createPredefined(
-                            if (isFlick) VibrationEffect.EFFECT_TICK
-                            else VibrationEffect.EFFECT_CLICK
-                        )
-                    }.getOrElse {
-                        VibrationEffect.createOneShot(if (isFlick) 12L else 18L, 210)
+                            else VibrationEffect.Composition.PRIMITIVE_CLICK
+                        ) -> VibrationEffect.startComposition()
+                            .addPrimitive(
+                                if (isFlick) VibrationEffect.Composition.PRIMITIVE_TICK
+                                else VibrationEffect.Composition.PRIMITIVE_CLICK,
+                                if (isFlick) 0.9f else 0.75f
+                            )
+                            .compose()
+                        else -> runCatching {
+                            VibrationEffect.createPredefined(
+                                if (isFlick) VibrationEffect.EFFECT_TICK
+                                else VibrationEffect.EFFECT_CLICK
+                            )
+                        }.getOrElse {
+                            VibrationEffect.createOneShot(if (isFlick) 12L else 18L, 210)
+                        }
                     }
+                } else {
+                    val durationMs = if (settings.hapticDurationMs > 0) {
+                        settings.hapticDurationMs.toLong()
+                    } else {
+                        if (isFlick) 12L else 18L
+                    }
+                    VibrationEffect.createOneShot(durationMs, 180)
                 }
                 vibrated = runCatching {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -467,7 +476,7 @@ class BerryTactileFeedback(context: Context) {
                     true
                 }.getOrDefault(false)
             }
-            if (!vibrated) {
+            if (!vibrated && settings.hapticFeedbackEnabled) {
                 view?.performHapticFeedback(
                     if (isFlick) HapticFeedbackConstants.CLOCK_TICK
                     else HapticFeedbackConstants.KEYBOARD_TAP

@@ -51,14 +51,14 @@ test('isSafeGithubReleaseUrl and isSafeDictionaryHttpsUrl block unsafe URLs', ()
 });
 
 test('parseSemverTuple and isNewerVersion compare release tags accurately', () => {
-  assert.deepEqual(parseSemverTuple('v0.0.25-b14'), [0, 0, 25]);
-  assert.deepEqual(parseSemverTuple('0.0.24'), [0, 0, 24]);
+  assert.deepEqual(parseSemverTuple('v0.0.28-b14'), [0, 0, 28]);
+  assert.deepEqual(parseSemverTuple('0.0.27'), [0, 0, 27]);
   assert.equal(parseSemverTuple('latest'), null);
 
-  assert.equal(isNewerVersion('v0.0.25-b1', '0.0.24'), true);
-  assert.equal(isNewerVersion('v0.1.0', '0.0.24'), true);
-  assert.equal(isNewerVersion('v0.0.24-b10', '0.0.24'), false);
-  assert.equal(isNewerVersion('v0.0.23', '0.0.24'), false);
-  assert.ok(APP_VERSION.length > 0 && APP_VERSION_CODE >= 227);
+  assert.equal(isNewerVersion('v0.0.28-b1', '0.0.27'), true);
+  assert.equal(isNewerVersion('v0.1.0', '0.0.27'), true);
+  assert.equal(isNewerVersion('v0.0.27-b10', '0.0.27'), false);
+  assert.equal(isNewerVersion('v0.0.26', '0.0.27'), false);
+  assert.ok(APP_VERSION.length > 0 && APP_VERSION_CODE >= 230);
   assert.equal(DEFAULT_GITHUB_REPO, 'ypBa4ev/BerryType');
 });

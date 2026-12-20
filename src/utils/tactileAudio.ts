@@ -63,18 +63,31 @@ export function playTactileClick(
   osc.stop(now + duration + 0.005);
 }
 
+export function computeHapticPulseMs(
+  durationMs = 0,
+  kind: TactileSoundKind = 'tap',
+  hapticFeedbackEnabled = true
+): number {
+  const isAccent = kind === 'flick' || kind === 'enter';
+  if (hapticFeedbackEnabled) {
+    const baseMs = durationMs > 0 ? durationMs : 10;
+    return isAccent
+      ? Math.min(60, Math.round(baseMs * (durationMs > 0 ? 1.15 : 1.4)))
+      : baseMs;
+  }
+  const baseMs = durationMs > 0 ? durationMs : 16;
+  return isAccent ? Math.min(60, Math.round(baseMs * 1.3)) : baseMs;
+}
+
 export function triggerHapticFeedback(
   enabled: boolean,
   durationMs = 0,
-  kind: TactileSoundKind = 'tap'
+  kind: TactileSoundKind = 'tap',
+  hapticFeedbackEnabled = true
 ): void {
   if (!enabled || typeof navigator === 'undefined') return;
   if (typeof navigator.vibrate !== 'function') return;
-  const baseMs = durationMs > 0 ? durationMs : 12;
-  const pulse =
-    kind === 'flick' || kind === 'enter'
-      ? Math.min(60, Math.round(baseMs * 1.3))
-      : baseMs;
+  const pulse = computeHapticPulseMs(durationMs, kind, hapticFeedbackEnabled);
   try {
     navigator.vibrate(pulse);
   } catch {

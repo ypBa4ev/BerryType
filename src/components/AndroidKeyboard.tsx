@@ -61,6 +61,12 @@ import type {
   ShiftMode,
 } from '../engine/predictor';
 import {
+  decodeGlidePath,
+  estimateKeyUnitDistance,
+  type GlidePoint,
+} from '../engine/glideTyping';
+import type { LearnedBigramsMap } from '../engine/xt9';
+import {
   resolveMonetTokens,
   type MonetTokens,
   type ThemeVariant,
@@ -70,7 +76,10 @@ import {
   triggerHapticFeedback,
   type TactileSoundKind,
 } from '../utils/tactileAudio';
-import type { KeyboardSettings } from '../engine/keyboardSettings';
+import {
+  resolveFlickChipMetrics,
+  type KeyboardSettings,
+} from '../engine/keyboardSettings';
 import type { InputPolicy } from '../engine/inputPolicy';
 import { NumpadPanel, QuickPhrasesPanel } from './KeyboardExtensionsPanels';
 import { T9KeypadGrid } from './T9KeypadGrid';
@@ -168,6 +177,11 @@ interface AndroidKeyboardProps {
   onEnter: () => void;
   enterAction?: EnterActionType;
   onAcceptPrediction: (word: string, source: 'flick' | 'strip' | 'quick-reply') => void;
+  prevWord?: string;
+  learnedWords?: string[];
+  externalWords?: string[];
+  learnedBigrams?: LearnedBigramsMap;
+  onGlideCommit?: (word: string, replacePrevious?: boolean) => void;
   onCursorMove: (delta: number, extendSelection?: boolean) => void;
   onCursorLineMove: (dir: -1 | 1, extendSelection?: boolean) => void;
   onCursorEdge: (edge: 'start' | 'end', extendSelection?: boolean) => void;
@@ -232,6 +246,19 @@ interface AltPopupState {
   selectedIndex: number;
 }
 
+interface GlideSession {
+  gridLeft: number;
+  gridTop: number;
+  centers: Record<string, GlidePoint>;
+  keyUnitPx: number;
+  points: GlidePoint[];
+  visited: string[];
+  isGliding: boolean;
+  lastDecodeTs: number;
+  candidates: string[];
+  pathLen: number;
+}
+
 export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
   lang,
   langSwitchMode,
@@ -261,6 +288,11 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
   onEnter,
   enterAction = 'enter',
   onAcceptPrediction,
+  prevWord = '',
+  learnedWords = [],
+  externalWords = [],
+  learnedBigrams,
+  onGlideCommit,
   onCursorMove,
   onCursorLineMove,
   onCursorEdge,
@@ -314,6 +346,10 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
   const [spaceScrubbing, setSpaceScrubbing] = useState(false);
   const [spaceLangPrimed, setSpaceLangPrimed] = useState(false);
   const [spaceUpPrimed, setSpaceUpPrimed] = useState(false);
+  const [glideTrail, setGlideTrail] = useState<GlidePoint[]>([]);
+  const [glideActive, setGlideActive] = useState(false);
+  const [glideLiveCandidates, setGlideLiveCandidates] = useState<string[]>([]);
+  const [glidePostCandidates, setGlidePostCandidates] = useState<string[]>([]);
 
   const [listening, setListening] = useState(false);
   const [voiceMode, setVoiceMode] = useState<VoiceMode>('smart');
@@ -322,6 +358,8 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
   const [voiceRmsLevel, setVoiceRmsLevel] = useState(0);
 
   const sessionRef = useRef<PointerSession | null>(null);
+  const keysContainerRef = useRef<HTMLDivElement | null>(null);
+  const glideSessionRef = useRef<GlideSession | null>(null);
   const badgeTimerRef = useRef<number | null>(null);
   const popupTimerRef = useRef<number | null>(null);
   const altHoldTimerRef = useRef<number | null>(null);
@@ -489,6 +527,14 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
   }, [effectiveAiEnabled, voiceMode]);
 
   useEffect(() => {
+    glideSessionRef.current = null;
+    setGlideTrail([]);
+    setGlideActive(false);
+    setGlideLiveCandidates([]);
+    setGlidePostCandidates([]);
+  }, [lang, layer, settings.glideTypingEnabled, settings.keyboardLayoutMode]);
+
+  useEffect(() => {
     return () => {
       if (badgeTimerRef.current) window.clearTimeout(badgeTimerRef.current);
       if (popupTimerRef.current) window.clearTimeout(popupTimerRef.current);
@@ -503,9 +549,20 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
   const emitFeedback = useCallback(
     (kind: TactileSoundKind) => {
       playTactileClick(kind, soundEnabled, settings.soundVolume);
-      triggerHapticFeedback(settings.hapticEnabled, settings.hapticDurationMs, kind);
+      triggerHapticFeedback(
+        settings.hapticEnabled,
+        settings.hapticDurationMs,
+        kind,
+        settings.hapticFeedbackEnabled
+      );
     },
-    [settings.hapticDurationMs, settings.hapticEnabled, settings.soundVolume, soundEnabled]
+    [
+      settings.hapticDurationMs,
+      settings.hapticEnabled,
+      settings.hapticFeedbackEnabled,
+      settings.soundVolume,
+      soundEnabled,
+    ]
   );
   const emitFeedbackRef = useRef(emitFeedback);
   emitFeedbackRef.current = emitFeedback;
@@ -873,6 +930,47 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
       }, 420);
     }
 
+    // Seed Glide Typing session when starting on an alpha letter key
+    glideSessionRef.current = null;
+    if (
+      settings.glideTypingEnabled &&
+      layer === 'alpha' &&
+      settings.keyboardLayoutMode !== 't9' &&
+      key.type === 'char' &&
+      key.label.length === 1 &&
+      keysContainerRef.current
+    ) {
+      const gridRect = keysContainerRef.current.getBoundingClientRect();
+      const keyButtons = keysContainerRef.current.querySelectorAll<HTMLButtonElement>(
+        'button[data-glide-char]'
+      );
+      const centers: Record<string, GlidePoint> = {};
+      keyButtons.forEach((btn) => {
+        const ch = btn.getAttribute('data-glide-char');
+        if (!ch) return;
+        const r = btn.getBoundingClientRect();
+        centers[ch] = {
+          x: r.left + r.width / 2 - gridRect.left,
+          y: r.top + r.height / 2 - gridRect.top,
+        };
+      });
+      const keyUnitPx = estimateKeyUnitDistance(centers);
+      const sx = e.clientX - gridRect.left;
+      const sy = e.clientY - gridRect.top;
+      glideSessionRef.current = {
+        gridLeft: gridRect.left,
+        gridTop: gridRect.top,
+        centers,
+        keyUnitPx,
+        points: [{ x: sx, y: sy }],
+        visited: [key.label.toLowerCase()],
+        isGliding: false,
+        lastDecodeTs: 0,
+        candidates: [],
+        pathLen: 0,
+      };
+    }
+
     sessionRef.current = {
       key,
       rowLength,
@@ -972,10 +1070,92 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
       return;
     }
 
+    // Track continuous Glide Typing path across alpha keys
+    const gSess = glideSessionRef.current;
+    if (gSess && settings.glideTypingEnabled && layer === 'alpha') {
+      const gx = e.clientX - gSess.gridLeft;
+      const gy = e.clientY - gSess.gridTop;
+      const lastPt = gSess.points[gSess.points.length - 1];
+      const segLen = Math.hypot(gx - lastPt.x, gy - lastPt.y);
+      if (segLen >= 2.5) {
+        gSess.points.push({ x: gx, y: gy });
+        gSess.pathLen += segLen;
+        let bestCh = '';
+        let bestD = Infinity;
+        for (const [ch, pos] of Object.entries(gSess.centers)) {
+          const d = Math.hypot(gx - pos.x, gy - pos.y);
+          if (d < bestD) {
+            bestD = d;
+            bestCh = ch;
+          }
+        }
+        let addedLetter = false;
+        if (bestCh && bestD <= gSess.keyUnitPx * 0.68) {
+          if (gSess.visited[gSess.visited.length - 1] !== bestCh) {
+            gSess.visited.push(bestCh);
+            addedLetter = true;
+          }
+        }
+
+        if (!gSess.isGliding) {
+          const isVerticalFlickUp =
+            dyTotal < 0 &&
+            Math.abs(dyTotal) > Math.abs(dxTotal) * 1.5 &&
+            Boolean(flickMap[sess.key.id]) &&
+            gSess.pathLen < gSess.keyUnitPx * 1.38;
+          const isVerticalSwipeDown =
+            dyTotal > 0 &&
+            Math.abs(dyTotal) > Math.abs(dxTotal) * 1.5 &&
+            Boolean(sess.key.altChar) &&
+            gSess.pathLen < gSess.keyUnitPx * 1.38;
+          if (
+            gSess.visited.length >= 3 ||
+            (gSess.visited.length >= 2 && !isVerticalFlickUp && !isVerticalSwipeDown) ||
+            (gSess.visited.length >= 2 && gSess.pathLen >= gSess.keyUnitPx * 1.38)
+          ) {
+            gSess.isGliding = true;
+            clearAltHoldTimer();
+            if (popupTimerRef.current) window.clearTimeout(popupTimerRef.current);
+            setPopupKeyId(null);
+            setFlickHighlightKey(null);
+            setGlidePostCandidates([]);
+            setGlideActive(true);
+            emitFeedback('tap');
+          }
+        }
+
+        if (gSess.isGliding) {
+          setGlideTrail([...gSess.points]);
+          const now = performance.now();
+          if (addedLetter || now - gSess.lastDecodeTs >= 32) {
+            gSess.lastDecodeTs = now;
+            const decoded = decodeGlidePath({
+              points: gSess.points,
+              lang,
+              keyCenters: gSess.centers,
+              keyUnitPx: gSess.keyUnitPx,
+              prevWord,
+              learnedWords,
+              externalWords,
+              learnedBigrams,
+              maxResults: 4,
+            }).map((c) => c.word);
+            gSess.candidates = decoded;
+            setGlideLiveCandidates(decoded);
+            if (decoded[0]) {
+              setGestureBadge(`〰 ${decoded[0]}`);
+            }
+          }
+          return;
+        }
+      }
+    }
+
     if (
       settings.swipeExtensionsEnabled &&
       dxTotal >= gestureThresholds.extensionSwipeThresholdPx &&
-      Math.abs(dxTotal) > Math.abs(dyTotal) * 1.35
+      Math.abs(dxTotal) > Math.abs(dyTotal) * 1.35 &&
+      (!settings.glideTypingEnabled || sess.key.type === 'backspace' || layer === 'symbols')
     ) {
       setGestureBadge('→ Цифровая панель');
       return;
@@ -990,7 +1170,9 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
       setFlickHighlightKey(null);
     }
 
-    if (gesture === 'swipe-left-delete') {
+    const canSwipeLeftDelete =
+      !settings.glideTypingEnabled || sess.key.type === 'backspace';
+    if (gesture === 'swipe-left-delete' && canSwipeLeftDelete) {
       setGestureBadge('← Удалить слово');
     } else if (gesture === 'swipe-down' && sess.key.altChar) {
       setGestureBadge(`↓ Символ «${sess.key.altChar}»`);
@@ -1014,14 +1196,50 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
 
     const sess = sessionRef.current;
     sessionRef.current = null;
+    const gSess = glideSessionRef.current;
+    glideSessionRef.current = null;
     setActiveKeyId(null);
     dismissPopup();
     setFlickHighlightKey(null);
     setSpaceScrubbing(false);
     setSpaceLangPrimed(false);
     setSpaceUpPrimed(false);
+    setGlideTrail([]);
+    setGlideActive(false);
+    setGlideLiveCandidates([]);
 
     if (!sess) return;
+    if (gSess && gSess.isGliding) {
+      const gx = e.clientX - gSess.gridLeft;
+      const gy = e.clientY - gSess.gridTop;
+      const finalPts = [...gSess.points, { x: gx, y: gy }];
+      const decoded = decodeGlidePath({
+        points: finalPts,
+        lang,
+        keyCenters: gSess.centers,
+        keyUnitPx: gSess.keyUnitPx,
+        prevWord,
+        learnedWords,
+        externalWords,
+        learnedBigrams,
+        maxResults: 4,
+      }).map((c) => c.word);
+      const finalCandidates = decoded.length > 0 ? decoded : gSess.candidates;
+      if (finalCandidates.length > 0) {
+        const topWord = finalCandidates[0];
+        emitFeedback('flick');
+        if (onGlideCommit) {
+          onGlideCommit(topWord, false);
+        } else {
+          onAcceptPrediction(topWord, 'strip');
+        }
+        setGlidePostCandidates(finalCandidates.length > 1 ? finalCandidates : []);
+        flashBanner(`〰 ${topWord}`);
+      } else {
+        setGestureBadge(null);
+      }
+      return;
+    }
     if (sess.key.type === 'backspace' && wasBackspaceRepeat) {
       setGestureBadge(null);
       return;
@@ -1076,8 +1294,10 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
       settings.swipeExtensionsEnabled &&
       sess.key.type !== 'space' &&
       dx >= gestureThresholds.extensionSwipeThresholdPx &&
-      Math.abs(dx) > Math.abs(dy) * 1.35
+      Math.abs(dx) > Math.abs(dy) * 1.35 &&
+      (!settings.glideTypingEnabled || sess.key.type === 'backspace' || layer === 'symbols')
     ) {
+      setGlidePostCandidates([]);
       emitFeedback('flick');
       setExtensionPanel('numpad');
       flashBanner('Цифровая панель');
@@ -1085,8 +1305,11 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
     }
 
     const gesture = classifyKeyGesture(dx, dy, gestureThresholds);
+    const canSwipeLeftDelete =
+      !settings.glideTypingEnabled || sess.key.type === 'backspace';
 
-    if (gesture === 'swipe-left-delete') {
+    if (gesture === 'swipe-left-delete' && canSwipeLeftDelete) {
+      setGlidePostCandidates([]);
       emitFeedback('delete');
       onDeleteWord();
       flashBanner('Слово удалено свайпом');
@@ -1098,6 +1321,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
       layer === 'alpha' &&
       flickMap[sess.key.id]
     ) {
+      setGlidePostCandidates([]);
       const target = flickMap[sess.key.id];
       emitFeedback('flick');
       onAcceptPrediction(target.word, 'flick');
@@ -1107,12 +1331,14 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
     }
 
     if (gesture === 'swipe-down' && sess.key.altChar) {
+      setGlidePostCandidates([]);
       emitFeedback('tap');
       onCharInput(sess.key.altChar);
       flashBanner(`↓ Введён «${sess.key.altChar}»`);
       return;
     }
 
+    setGlidePostCandidates([]);
     setGestureBadge(null);
     executeTap(sess.key);
   };
@@ -1128,6 +1354,10 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
     setAltPopup(null);
     shiftLongPressedRef.current = false;
     sessionRef.current = null;
+    glideSessionRef.current = null;
+    setGlideTrail([]);
+    setGlideActive(false);
+    setGlideLiveCandidates([]);
     setActiveKeyId(null);
     setPopupKeyId(null);
     setFlickHighlightKey(null);
@@ -1372,6 +1602,51 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                 {policyNotice ?? 'Подсказки и автокоррект отключены'}
               </span>
             </span>
+          ) : glideActive && glideLiveCandidates.length > 0 ? (
+            <div
+              data-testid="glide-live-strip"
+              className="flex items-center divide-x divide-black/10 dark:divide-white/10"
+            >
+              {glideLiveCandidates.map((word, idx) => (
+                <span
+                  key={`glide-live-${word}-${idx}`}
+                  className="px-2.5 py-1 min-h-[28px] flex items-center whitespace-nowrap shrink-0 text-[12px]"
+                  style={{
+                    color: idx === 0 ? tokens.primary : tokens.keyText,
+                    fontWeight: idx === 0 ? 700 : 500,
+                  }}
+                >
+                  {word}
+                </span>
+              ))}
+            </div>
+          ) : glidePostCandidates.length > 1 ? (
+            <div
+              data-testid="glide-alt-strip"
+              className="flex items-center divide-x divide-black/10 dark:divide-white/10"
+            >
+              {glidePostCandidates.map((word, idx) => (
+                <button
+                  key={`glide-alt-${word}-${idx}`}
+                  type="button"
+                  onClick={() => {
+                    emitFeedback('flick');
+                    if (idx > 0 && onGlideCommit) {
+                      onGlideCommit(word, true);
+                    }
+                    setGlidePostCandidates([]);
+                  }}
+                  className="flex items-center justify-center px-2.5 py-1 min-h-[28px] whitespace-nowrap shrink-0 rounded-lg text-[12px] transition-colors hover:bg-black/5 dark:hover:bg-white/10 active:scale-95"
+                  style={{
+                    color: idx === 0 ? tokens.primary : tokens.keyText,
+                    fontWeight: idx === 0 ? 700 : 500,
+                  }}
+                  title={idx === 0 ? 'Введённое слово' : 'Заменить на этот вариант'}
+                >
+                  {word}
+                </button>
+              ))}
+            </div>
           ) : stripSuggestions.length === 0 ? (
             <span
               className="px-2 text-xs truncate"
@@ -1892,6 +2167,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
           ) : (
             /* Keyboard Rows + Iconic BlackBerry Horizontal Fret Bars */
             <div
+              ref={keysContainerRef}
               className="flex-1 min-h-0 flex flex-col relative"
               style={{
                 gap: `${metrics.rowGapPx}px`,
@@ -2026,59 +2302,87 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                     )}
 
                     {/* Iconic BlackBerry Floating Flick-Up Prediction Word (Swipe-only, non-interactive overlay) */}
-                    {flickTarget && !isPopupVisible && !isAltPopupOpen && (
-                      <div
-                        data-testid="flick-prediction-chip"
-                        aria-hidden="true"
-                        className="pointer-events-none select-none absolute left-1/2 z-20 flex items-center justify-center px-[8px] py-[2px] rounded-[6px] font-semibold leading-none whitespace-nowrap text-center shadow transition-transform duration-150"
-                        style={{
-                          top: `${-(rowGapAbovePx / 2)}px`,
-                          fontSize: `${metrics.flickFontPx}px`,
-                          backgroundColor: isFlickPrimed
-                            ? tokens.primary
-                            : tokens.flickBg,
-                          color: isFlickPrimed
-                            ? tokens.onPrimary
-                            : tokens.flickText,
-                          transform: isFlickPrimed
-                            ? 'translate(-50%, calc(-50% - 4px)) scale(1.12)'
-                            : 'translate(-50%, -50%)',
-                        }}
-                      >
-                        <span>{flickTarget.word}</span>
-                      </div>
-                    )}
+                    {flickTarget && !isPopupVisible && !isAltPopupOpen && (() => {
+                      const chip = resolveFlickChipMetrics(settings, metrics.flickFontPx);
+                      const chipAccent = isFlickPrimed ? tokens.primary : tokens.flickBg;
+                      return (
+                        <div
+                          data-testid="flick-prediction-chip"
+                          aria-hidden="true"
+                          className={`pointer-events-none select-none absolute left-1/2 z-20 flex items-center justify-center rounded-[6px] font-semibold leading-none whitespace-nowrap text-center transition-transform duration-150 ${
+                            chip.widthPx ? 'px-[4px] overflow-hidden' : 'px-[8px]'
+                          } ${chip.heightPx ? 'py-0' : 'py-[2px]'} ${
+                            chip.outlined ? 'shadow-none border-[1.5px]' : 'shadow'
+                          }`}
+                          style={{
+                            top: `${-(rowGapAbovePx / 2)}px`,
+                            fontSize: `${chip.fontSizePx}px`,
+                            width: chip.widthPx ? `${chip.widthPx}px` : undefined,
+                            height: chip.heightPx ? `${chip.heightPx}px` : undefined,
+                            backgroundColor: chip.outlined
+                              ? 'transparent'
+                              : chipAccent,
+                            borderColor: chip.outlined ? chipAccent : undefined,
+                            color: chip.outlined
+                              ? chipAccent
+                              : isFlickPrimed
+                                ? tokens.onPrimary
+                                : tokens.flickText,
+                            transform: isFlickPrimed
+                              ? 'translate(-50%, calc(-50% - 4px)) scale(1.12)'
+                              : 'translate(-50%, -50%)',
+                          }}
+                        >
+                          <span className={chip.widthPx ? 'truncate max-w-full' : undefined}>
+                            {flickTarget.word}
+                          </span>
+                        </div>
+                      );
+                    })()}
 
                     {/* BlackBerry Floating Spacebar Swipe-Up Add-to-Dictionary Word (Swipe-only, non-interactive overlay) */}
                     {key.type === 'space' &&
                       spaceLearnWord &&
                       !spaceScrubbing &&
-                      !spaceLangPrimed && (
-                        <div
-                          data-testid="space-learn-chip"
-                          aria-hidden="true"
-                          className="pointer-events-none select-none absolute left-1/2 z-20 flex items-center justify-center px-[9px] py-[2px] rounded-[6px] font-semibold leading-none whitespace-nowrap text-center shadow transition-transform duration-150"
-                          style={{
-                            top: `${-(rowGapAbovePx / 2)}px`,
-                            fontSize: `${metrics.flickFontPx}px`,
-                            backgroundColor: spaceUpPrimed
-                              ? tokens.primary
-                              : tokens.flickBg,
-                            color: spaceUpPrimed
-                              ? tokens.onPrimary
-                              : tokens.flickText,
-                            transform: spaceUpPrimed
-                              ? 'translate(-50%, calc(-50% - 4px)) scale(1.12)'
-                              : 'translate(-50%, -50%)',
-                          }}
-                        >
-                          <span>
-                            {spaceAutocorrectWord
-                              ? spaceLearnWord
-                              : `+ ${spaceLearnWord}`}
-                          </span>
-                        </div>
-                      )}
+                      !spaceLangPrimed && (() => {
+                        const chip = resolveFlickChipMetrics(settings, metrics.flickFontPx);
+                        const chipAccent = spaceUpPrimed ? tokens.primary : tokens.flickBg;
+                        return (
+                          <div
+                            data-testid="space-learn-chip"
+                            aria-hidden="true"
+                            className={`pointer-events-none select-none absolute left-1/2 z-20 flex items-center justify-center rounded-[6px] font-semibold leading-none whitespace-nowrap text-center transition-transform duration-150 ${
+                              chip.widthPx ? 'px-[4px] overflow-hidden' : 'px-[9px]'
+                            } ${chip.heightPx ? 'py-0' : 'py-[2px]'} ${
+                              chip.outlined ? 'shadow-none border-[1.5px]' : 'shadow'
+                            }`}
+                            style={{
+                              top: `${-(rowGapAbovePx / 2)}px`,
+                              fontSize: `${chip.fontSizePx}px`,
+                              width: chip.widthPx ? `${chip.widthPx}px` : undefined,
+                              height: chip.heightPx ? `${chip.heightPx}px` : undefined,
+                              backgroundColor: chip.outlined
+                                ? 'transparent'
+                                : chipAccent,
+                              borderColor: chip.outlined ? chipAccent : undefined,
+                              color: chip.outlined
+                                ? chipAccent
+                                : spaceUpPrimed
+                                  ? tokens.onPrimary
+                                  : tokens.flickText,
+                              transform: spaceUpPrimed
+                                ? 'translate(-50%, calc(-50% - 4px)) scale(1.12)'
+                                : 'translate(-50%, -50%)',
+                            }}
+                          >
+                            <span className={chip.widthPx ? 'truncate max-w-full' : undefined}>
+                              {spaceAutocorrectWord
+                                ? spaceLearnWord
+                                : `+ ${spaceLearnWord}`}
+                            </span>
+                          </div>
+                        );
+                      })()}
 
                     {/* Physical / Material You Keycap */}
                     <button
@@ -2116,6 +2420,14 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                               : undefined
                       }
                       data-key-id={key.id}
+                      data-glide-char={
+                        layer === 'alpha' &&
+                        key.type === 'char' &&
+                        key.label.length === 1 &&
+                        settings.keyboardLayoutMode !== 't9'
+                          ? key.label.toLowerCase()
+                          : undefined
+                      }
                       data-testid={key.type === 'sym-page' ? 'sym-page-toggle' : undefined}
                       data-sym-page={key.type === 'sym-page' ? String(symbolsPage + 1) : undefined}
                       data-number-row={key.isNumberRow ? 'true' : undefined}
@@ -2359,6 +2671,48 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
           </React.Fragment>
           );
         })}
+            {glideActive && glideTrail.length >= 2 && (
+              <svg
+                data-testid="glide-trail-svg"
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 z-30 overflow-visible w-full h-full"
+              >
+                <polyline
+                  points={glideTrail.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')}
+                  fill="none"
+                  stroke={tokens.primary}
+                  strokeWidth={12}
+                  strokeOpacity={0.22}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <polyline
+                  points={glideTrail.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')}
+                  fill="none"
+                  stroke={tokens.primary}
+                  strokeWidth={6}
+                  strokeOpacity={0.55}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <polyline
+                  points={glideTrail.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')}
+                  fill="none"
+                  stroke={tokens.primary}
+                  strokeWidth={3}
+                  strokeOpacity={0.95}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <circle
+                  cx={glideTrail[glideTrail.length - 1].x}
+                  cy={glideTrail[glideTrail.length - 1].y}
+                  r={5.5}
+                  fill={tokens.primary}
+                  fillOpacity={0.9}
+                />
+              </svg>
+            )}
         </div>
           )}
         </div>

@@ -16,6 +16,7 @@ export interface KeyboardSettings {
 
   // 2. Обратная связь по нажатию клавиш
   hapticEnabled: boolean;
+  hapticFeedbackEnabled: boolean; // Haptic-вибросигнал (короткий тактильный отклик)
   hapticDurationMs: number; // 0 = системное по умолчанию (12 мс)
   soundVolume: number; // 1..10 (по умолчанию 8)
   keyMagnification: boolean;
@@ -29,6 +30,13 @@ export interface KeyboardSettings {
   swipeSensitivity: SwipeSensitivity;
   keyboardLayoutMode: KeyboardLayoutMode;
   textShortcutsEnabled: boolean;
+  glideTypingEnabled: boolean; // Непрерывный ввод свайпом по буквам (Glide Typing)
+
+  // 4. Карточка предиктивного ввода (вкладка «Темы и макет»)
+  flickChipFontSize: number; // 0 = авто по высоте клавиатуры, иначе 10..26 px
+  flickChipWidthPx: number; // 0 = авто по длине слова, иначе 36..180 px
+  flickChipHeightPx: number; // 0 = авто по шрифту, иначе 16..48 px
+  flickChipOutlined: boolean; // прозрачный фон, только рамка
 }
 
 export const DEFAULT_KEYBOARD_SETTINGS: KeyboardSettings = {
@@ -40,6 +48,7 @@ export const DEFAULT_KEYBOARD_SETTINGS: KeyboardSettings = {
   suggestContactNames: true,
   xt9Enabled: true,
   hapticEnabled: true,
+  hapticFeedbackEnabled: true,
   hapticDurationMs: 0,
   soundVolume: 8,
   keyMagnification: true,
@@ -51,7 +60,65 @@ export const DEFAULT_KEYBOARD_SETTINGS: KeyboardSettings = {
   swipeSensitivity: 'medium',
   keyboardLayoutMode: 'qwerty',
   textShortcutsEnabled: true,
+  glideTypingEnabled: true,
+  flickChipFontSize: 0,
+  flickChipWidthPx: 0,
+  flickChipHeightPx: 0,
+  flickChipOutlined: false,
 };
+
+export const FLICK_CHIP_FONT_MIN = 10;
+export const FLICK_CHIP_FONT_MAX = 26;
+export const FLICK_CHIP_WIDTH_MIN = 36;
+export const FLICK_CHIP_WIDTH_MAX = 180;
+export const FLICK_CHIP_HEIGHT_MIN = 16;
+export const FLICK_CHIP_HEIGHT_MAX = 48;
+
+export interface ResolvedFlickChipMetrics {
+  fontSizePx: number;
+  widthPx: number | null;
+  heightPx: number | null;
+  outlined: boolean;
+}
+
+export function resolveFlickChipMetrics(
+  settings: Pick<
+    KeyboardSettings,
+    | 'flickChipFontSize'
+    | 'flickChipWidthPx'
+    | 'flickChipHeightPx'
+    | 'flickChipOutlined'
+  >,
+  autoFontSizePx: number
+): ResolvedFlickChipMetrics {
+  const fontSizePx =
+    settings.flickChipFontSize > 0
+      ? Math.max(
+          FLICK_CHIP_FONT_MIN,
+          Math.min(FLICK_CHIP_FONT_MAX, Math.round(settings.flickChipFontSize))
+        )
+      : autoFontSizePx;
+  const widthPx =
+    settings.flickChipWidthPx > 0
+      ? Math.max(
+          FLICK_CHIP_WIDTH_MIN,
+          Math.min(FLICK_CHIP_WIDTH_MAX, Math.round(settings.flickChipWidthPx))
+        )
+      : null;
+  const heightPx =
+    settings.flickChipHeightPx > 0
+      ? Math.max(
+          FLICK_CHIP_HEIGHT_MIN,
+          Math.min(FLICK_CHIP_HEIGHT_MAX, Math.round(settings.flickChipHeightPx))
+        )
+      : null;
+  return {
+    fontSizePx,
+    widthPx,
+    heightPx,
+    outlined: Boolean(settings.flickChipOutlined),
+  };
+}
 
 export function shouldAutoCapitalize(textBeforeCursor: string): boolean {
   if (!textBeforeCursor || textBeforeCursor.trim().length === 0) {

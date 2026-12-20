@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -63,6 +64,35 @@ import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private var pendingAudioPermRequest by mutableStateOf(false)
+    private var imeEnabled by mutableStateOf(false)
+    private var imeSelected by mutableStateOf(false)
+
+    private fun refreshImeActivationState() {
+        imeEnabled = try {
+            val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.enabledInputMethodList.any { it.packageName == packageName }
+        } catch (_: Exception) {
+            false
+        }
+        imeSelected = try {
+            val defaultIme = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD) ?: ""
+            defaultIme.startsWith(packageName + "/") || defaultIme == packageName
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshImeActivationState()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            refreshImeActivationState()
+        }
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -75,6 +105,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        refreshImeActivationState()
         if (intent?.getBooleanExtra("request_audio_perm", false) == true) {
             pendingAudioPermRequest = true
         }
@@ -125,11 +156,16 @@ class MainActivity : ComponentActivity() {
             var newShortcutTrigger by remember { mutableStateOf("") }
             var newShortcutReplacement by remember { mutableStateOf("") }
             var shortcutError by remember { mutableStateOf<String?>(null) }
+            var backupModeMerge by remember { mutableStateOf(true) }
+            var backupStatusMsg by remember { mutableStateOf<String?>(null) }
+            var backupStatusIsError by remember { mutableStateOf(false) }
+            var backupSummaryCounts by remember { mutableStateOf(BerryPrefs.countBackupSummary(context)) }
 
             LaunchedEffect(prefReloadTick) {
                 learnedWords = BerryPrefs.loadLearnedWords(context)
                 externalDicts = BerryPrefs.loadExternalDictionaries(context)
                 textShortcuts = BerryPrefs.loadTextShortcuts(context)
+                backupSummaryCounts = BerryPrefs.countBackupSummary(context)
                 contactsGranted = BerryPrefs.hasContactsPermission(context)
                 cachedContactNames = BerryPrefs.loadCachedContactNames(context)
                 audioGranted = BerryPrefs.hasAudioPermission(context)
@@ -312,6 +348,53 @@ class MainActivity : ComponentActivity() {
                         saveExternal(listOf(created) + externalDicts.filter { it.id != created.id })
                     }
                     dictStatusMsg = outcome.second
+                }
+            }
+
+            val backupExportLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("application/json")
+            ) { uri ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                scope.launch {
+                    val outcome = withContext(Dispatchers.IO) {
+                        try {
+                            val (json, summary) = BerryPrefs.exportBackupJson(context, BuildConfig.VERSION_NAME)
+                            context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(json) }
+                                ?: return@withContext false to "Не удалось открыть файл для записи."
+                            true to summary
+                        } catch (e: Exception) {
+                            false to ("Ошибка сохранения: ${e.localizedMessage ?: "сбой"}")
+                        }
+                    }
+                    backupStatusIsError = !outcome.first
+                    backupStatusMsg = outcome.second
+                }
+            }
+
+            val backupImportLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri == null) return@rememberLauncherForActivityResult
+                val mergeNow = backupModeMerge
+                scope.launch {
+                    val outcome = withContext(Dispatchers.IO) {
+                        try {
+                            val rawText = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                                ?: ""
+                            BerryPrefs.importBackupJson(context, rawText, mergeNow)
+                        } catch (e: Exception) {
+                            false to ("Ошибка чтения файла: ${e.localizedMessage ?: "сбой"}")
+                        }
+                    }
+                    if (outcome.first) {
+                        settings = BerryPrefs.loadSettings(context)
+                        learnedWords = BerryPrefs.loadLearnedWords(context)
+                        externalDicts = BerryPrefs.loadExternalDictionaries(context)
+                        textShortcuts = BerryPrefs.loadTextShortcuts(context)
+                        backupSummaryCounts = BerryPrefs.countBackupSummary(context)
+                    }
+                    backupStatusIsError = !outcome.first
+                    backupStatusMsg = outcome.second
                 }
             }
 
@@ -744,20 +827,89 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier.padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Button(
-                                    onClick = { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("1. Включить BerryType в настройках Android")
+                                if (imeEnabled) {
+                                    FilledTonalButton(
+                                        onClick = { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "1. Клавиатура включена в настройках",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = { startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "1. Включить BerryType в настройках Android",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
-                                OutlinedButton(
-                                    onClick = {
-                                        val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-                                        imm.showInputMethodPicker()
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("2. Выбрать BerryType как активную клавиатуру")
+
+                                val pickImeAction: () -> Unit = {
+                                    val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+                                    imm.showInputMethodPicker()
+                                }
+                                if (imeSelected) {
+                                    FilledTonalButton(
+                                        onClick = pickImeAction,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "2. BerryType выбрана активной клавиатурой",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                } else if (imeEnabled) {
+                                    Button(
+                                        onClick = pickImeAction,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "2. Выбрать BerryType как активную клавиатуру",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = pickImeAction,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "2. Выбрать BerryType как активную клавиатуру",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -957,20 +1109,39 @@ class MainActivity : ComponentActivity() {
                                             if (it) tactile.play(next, isFlick = false, view = hostView)
                                         }
 
-                                        Column(modifier = Modifier.alpha(if (settings.hapticEnabled) 1f else 0.45f)) {
-                                            Text("Продолжительность вибрации", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                listOf(0 to "По умолч.", 10 to "10 мс", 20 to "20 мс", 35 to "35 мс").forEach { (ms, label) ->
-                                                    FilterChip(
-                                                        selected = settings.hapticDurationMs == ms,
-                                                        enabled = settings.hapticEnabled,
-                                                        onClick = {
-                                                            val next = settings.copy(hapticDurationMs = ms)
-                                                            update(next)
-                                                            tactile.play(next, isFlick = false, view = hostView)
-                                                        },
-                                                        label = { Text(label, fontSize = 11.sp) }
-                                                    )
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 12.dp)
+                                                .alpha(if (settings.hapticEnabled) 1f else 0.45f),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            SettingSwitchRow(
+                                                "Haptic-вибросигнал",
+                                                "Короткий системный тактильный отклик",
+                                                settings.hapticFeedbackEnabled,
+                                                enabled = settings.hapticEnabled
+                                            ) {
+                                                val next = settings.copy(hapticFeedbackEnabled = it)
+                                                update(next)
+                                                tactile.play(next, isFlick = false, view = hostView)
+                                            }
+
+                                            Column {
+                                                Text("Продолжительность вибрации", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    listOf(0 to "По умолч.", 10 to "10 мс", 20 to "20 мс", 35 to "35 мс").forEach { (ms, label) ->
+                                                        FilterChip(
+                                                            selected = settings.hapticDurationMs == ms,
+                                                            enabled = settings.hapticEnabled,
+                                                            onClick = {
+                                                                val next = settings.copy(hapticDurationMs = ms)
+                                                                update(next)
+                                                                tactile.play(next, isFlick = false, view = hostView)
+                                                            },
+                                                            label = { Text(label, fontSize = 11.sp) }
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -1078,6 +1249,12 @@ class MainActivity : ComponentActivity() {
                                             "Передвиньте виртуальную клавиатуру влево или вправо, чтобы получить доступ к цифровой панели и быстрым фразам.",
                                             settings.swipeExtensionsEnabled
                                         ) { update(settings.copy(swipeExtensionsEnabled = it)) }
+
+                                        SettingSwitchRow(
+                                            "Непрерывный ввод свайпом (Glide Typing)",
+                                            "Ввод слов скольжением пальца по буквам поверх XT9 (удаление слова свайпом влево — с Backspace)",
+                                            settings.glideTypingEnabled
+                                        ) { update(settings.copy(glideTypingEnabled = it)) }
 
                                         HorizontalDivider()
 
@@ -1778,6 +1955,208 @@ class MainActivity : ComponentActivity() {
                                             )
                                         }
 
+                                        HorizontalDivider()
+
+                                        val previewTokens = resolveBerryTokens(context, settings.monetSeed, isDark, isAmoled)
+                                        val autoMetrics = computeBerryMetrics(settings.keyboardHeightPercent)
+                                        val previewFontSp = if (settings.flickChipFontSize > 0) settings.flickChipFontSize.coerceIn(10, 26).sp else autoMetrics.flickSp
+                                        val previewWidthDp = if (settings.flickChipWidthPx > 0) settings.flickChipWidthPx.coerceIn(36, 180).dp else null
+                                        val previewHeightDp = if (settings.flickChipHeightPx > 0) settings.flickChipHeightPx.coerceIn(16, 48).dp else null
+                                        val previewShape = RoundedCornerShape(6.dp)
+                                        val hasCustomChip = settings.flickChipFontSize > 0 ||
+                                            settings.flickChipWidthPx > 0 ||
+                                            settings.flickChipHeightPx > 0 ||
+                                            settings.flickChipOutlined
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                Text(
+                                                    text = "Карточка предиктивного ввода",
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                Text(
+                                                    text = "Шрифт, длина, высота и рамка",
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (hasCustomChip) {
+                                                TextButton(
+                                                    onClick = {
+                                                        update(
+                                                            settings.copy(
+                                                                flickChipFontSize = 0,
+                                                                flickChipWidthPx = 0,
+                                                                flickChipHeightPx = 0,
+                                                                flickChipOutlined = false
+                                                            )
+                                                        )
+                                                    },
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text("Сбросить", fontSize = 11.sp)
+                                                }
+                                            }
+                                        }
+
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(previewTokens.keyboardBg)
+                                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                                                .padding(vertical = 10.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .then(if (previewWidthDp != null) Modifier.width(previewWidthDp) else Modifier)
+                                                    .then(if (previewHeightDp != null) Modifier.height(previewHeightDp) else Modifier)
+                                                    .then(
+                                                        if (settings.flickChipOutlined) {
+                                                            Modifier
+                                                                .clip(previewShape)
+                                                                .border(1.5.dp, previewTokens.flickBg, previewShape)
+                                                        } else {
+                                                            Modifier
+                                                                .clip(previewShape)
+                                                                .background(previewTokens.flickBg)
+                                                        }
+                                                    )
+                                                    .padding(
+                                                        horizontal = if (previewWidthDp != null) 4.dp else 8.dp,
+                                                        vertical = if (previewHeightDp != null) 0.dp else 2.dp
+                                                    ),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "Привет",
+                                                    fontSize = previewFontSp,
+                                                    lineHeight = previewFontSp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (settings.flickChipOutlined) previewTokens.flickBg else previewTokens.flickText,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+
+                                        SettingSwitchRow(
+                                            title = "Прозрачная карточка (только рамка)",
+                                            subtitle = "Без заливки и тени, только контур и текст",
+                                            checked = settings.flickChipOutlined
+                                        ) { update(settings.copy(flickChipOutlined = it)) }
+
+                                        Column {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = if (settings.flickChipFontSize > 0) {
+                                                        "Размер шрифта: ${settings.flickChipFontSize} sp"
+                                                    } else {
+                                                        "Размер шрифта: Авто (${autoMetrics.flickSp.value.roundToInt()} sp)"
+                                                    },
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                                if (settings.flickChipFontSize > 0) {
+                                                    Text(
+                                                        text = "Авто",
+                                                        fontSize = 11.sp,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.clickable { update(settings.copy(flickChipFontSize = 0)) }
+                                                    )
+                                                }
+                                            }
+                                            Slider(
+                                                value = (if (settings.flickChipFontSize > 0) settings.flickChipFontSize else autoMetrics.flickSp.value.roundToInt()).toFloat(),
+                                                onValueChange = {
+                                                    update(settings.copy(flickChipFontSize = it.roundToInt().coerceIn(10, 26)))
+                                                },
+                                                valueRange = 10f..26f,
+                                                steps = 15
+                                            )
+                                        }
+
+                                        Column {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = if (settings.flickChipWidthPx > 0) {
+                                                        "Длина карточки: ${settings.flickChipWidthPx} dp"
+                                                    } else {
+                                                        "Длина карточки: Авто"
+                                                    },
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                                if (settings.flickChipWidthPx > 0) {
+                                                    Text(
+                                                        text = "Авто",
+                                                        fontSize = 11.sp,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.clickable { update(settings.copy(flickChipWidthPx = 0)) }
+                                                    )
+                                                }
+                                            }
+                                            Slider(
+                                                value = (if (settings.flickChipWidthPx > 0) settings.flickChipWidthPx else 84).toFloat(),
+                                                onValueChange = {
+                                                    val stepped = ((it / 4f).roundToInt() * 4).coerceIn(36, 180)
+                                                    update(settings.copy(flickChipWidthPx = stepped))
+                                                },
+                                                valueRange = 36f..180f
+                                            )
+                                        }
+
+                                        Column {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = if (settings.flickChipHeightPx > 0) {
+                                                        "Высота карточки: ${settings.flickChipHeightPx} dp"
+                                                    } else {
+                                                        "Высота карточки: Авто"
+                                                    },
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                                if (settings.flickChipHeightPx > 0) {
+                                                    Text(
+                                                        text = "Авто",
+                                                        fontSize = 11.sp,
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.clickable { update(settings.copy(flickChipHeightPx = 0)) }
+                                                    )
+                                                }
+                                            }
+                                            Slider(
+                                                value = (if (settings.flickChipHeightPx > 0) settings.flickChipHeightPx else 22).toFloat(),
+                                                onValueChange = {
+                                                    val stepped = ((it / 2f).roundToInt() * 2).coerceIn(16, 48)
+                                                    update(settings.copy(flickChipHeightPx = stepped))
+                                                },
+                                                valueRange = 16f..48f
+                                            )
+                                        }
+
+                                        HorizontalDivider()
+
                                         Text("Переключение языка (RU / EN)", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             LangSwitchMode.entries.forEach { mode ->
@@ -2026,6 +2405,104 @@ class MainActivity : ComponentActivity() {
                                                 color = MaterialTheme.colorScheme.primary
                                             )
                                         }
+
+                                        HorizontalDivider()
+
+                                        Text(
+                                            text = "Резервная копия (JSON)",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Локальный перенос настроек, словаря, биграмм, сокращений, фраз и закреплённых шаблонов без облака.",
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            lineHeight = 15.sp
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            val summaryItems = listOf(
+                                                backupSummaryCounts.first.toString() to "личных слов",
+                                                backupSummaryCounts.second.toString() to "биграмм",
+                                                backupSummaryCounts.third.toString() to "шаблонов"
+                                            )
+                                            summaryItems.forEach { (num, lbl) ->
+                                                Surface(
+                                                    modifier = Modifier.weight(1f),
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                                                        horizontalAlignment = Alignment.CenterHorizontally
+                                                    ) {
+                                                        Text(num, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                                        Text(
+                                                            lbl,
+                                                            fontSize = 10.sp,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("Режим импорта:", fontSize = 12.sp)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                FilterChip(
+                                                    selected = backupModeMerge,
+                                                    onClick = { backupModeMerge = true },
+                                                    label = { Text("Объединить", fontSize = 11.sp) }
+                                                )
+                                                FilterChip(
+                                                    selected = !backupModeMerge,
+                                                    onClick = { backupModeMerge = false },
+                                                    label = { Text("Заменить", fontSize = 11.sp) }
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+                                                    backupExportLauncher.launch("berrytype-backup-v${BuildConfig.VERSION_NAME}-$today.json")
+                                                },
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text("Экспорт JSON", fontSize = 12.sp)
+                                            }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    backupImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                                },
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text("Импорт JSON", fontSize = 12.sp)
+                                            }
+                                        }
+                                        if (backupStatusMsg != null) {
+                                            Text(
+                                                text = backupStatusMsg ?: "",
+                                                fontSize = 11.sp,
+                                                color = if (backupStatusIsError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        Text(
+                                            text = "Для безопасности API-ключ Gemini и незакреплённая история буфера обмена в файл не включаются.",
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            lineHeight = 14.sp
+                                        )
                                     }
                                 }
                             }
@@ -2042,12 +2519,13 @@ private fun SettingSwitchRow(
     title: String,
     subtitle: String?,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -2063,6 +2541,6 @@ private fun SettingSwitchRow(
                 )
             }
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
     }
 }

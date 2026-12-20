@@ -14,6 +14,8 @@ import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -2771,6 +2773,243 @@ object BerryEngine {
             }
         }
         return dp[m * stride + n]
+    }
+
+    // ---- Glide Typing (continuous swipe word decoder over XT9 lexicon) ----
+    private fun glidePathLength(pts: List<Pair<Float, Float>>): Float {
+        var len = 0f
+        for (i in 1 until pts.size) {
+            len += hypot(pts[i].first - pts[i - 1].first, pts[i].second - pts[i - 1].second)
+        }
+        return len
+    }
+
+    private fun resampleGlidePolyline(
+        pts: List<Pair<Float, Float>>,
+        count: Int = 24
+    ): List<Pair<Float, Float>> {
+        if (pts.isEmpty()) return emptyList()
+        if (pts.size == 1 || count <= 1) {
+            return List(max(1, count)) { pts[0] }
+        }
+        val total = glidePathLength(pts)
+        if (total < 1e-4f) {
+            return List(count) { pts[0] }
+        }
+        val step = total / (count - 1).toFloat()
+        val out = ArrayList<Pair<Float, Float>>(count)
+        out.add(pts[0])
+        var acc = 0f
+        var prevX = pts[0].first
+        var prevY = pts[0].second
+        var idx = 1
+        while (idx < pts.size && out.size < count) {
+            val curX = pts[idx].first
+            val curY = pts[idx].second
+            val seg = hypot(curX - prevX, curY - prevY)
+            if (seg < 1e-5f) {
+                idx++
+                continue
+            }
+            if (acc + seg >= step) {
+                val t = (step - acc) / seg
+                val nx = prevX + (curX - prevX) * t
+                val ny = prevY + (curY - prevY) * t
+                out.add(nx to ny)
+                prevX = nx
+                prevY = ny
+                acc = 0f
+            } else {
+                acc += seg
+                prevX = curX
+                prevY = curY
+                idx++
+            }
+        }
+        val last = pts.last()
+        while (out.size < count) out.add(last)
+        return out
+    }
+
+    private fun minDistToGlidePolyline(px: Float, py: Float, pts: List<Pair<Float, Float>>): Float {
+        if (pts.isEmpty()) return Float.MAX_VALUE
+        if (pts.size == 1) return hypot(px - pts[0].first, py - pts[0].second)
+        var best = Float.MAX_VALUE
+        for (i in 1 until pts.size) {
+            val ax = pts[i - 1].first
+            val ay = pts[i - 1].second
+            val bx = pts[i].first
+            val by = pts[i].second
+            val dx = bx - ax
+            val dy = by - ay
+            val lenSq = dx * dx + dy * dy
+            val d = if (lenSq < 1e-6f) {
+                hypot(px - ax, py - ay)
+            } else {
+                val t = (((px - ax) * dx + (py - ay) * dy) / lenSq).coerceIn(0f, 1f)
+                hypot(px - (ax + t * dx), py - (ay + t * dy))
+            }
+            if (d < best) best = d
+        }
+        return best
+    }
+
+    private fun collapseConsecutiveChars(word: String): List<Char> {
+        val out = ArrayList<Char>(word.length)
+        for (ch in word) {
+            if (out.isEmpty() || out.last() != ch) out.add(ch)
+        }
+        return out
+    }
+
+    fun decodeGlide(
+        points: List<Pair<Float, Float>>,
+        keyCenters: Map<Char, Pair<Float, Float>>,
+        isRussian: Boolean,
+        prevWord: String = "",
+        learnedWords: List<String> = emptyList(),
+        externalWords: List<String> = emptyList(),
+        learnedBigrams: Map<String, Map<String, Int>> = emptyMap(),
+        maxResults: Int = 4
+    ): List<String> {
+        if (points.size < 2 || keyCenters.size < 2) return emptyList()
+
+        // Estimate average nearest-neighbor spacing between rendered key centers
+        var spacingSum = 0f
+        var spacingCnt = 0
+        val centerList = keyCenters.values.toList()
+        for (i in centerList.indices) {
+            var minD = Float.MAX_VALUE
+            val a = centerList[i]
+            for (j in centerList.indices) {
+                if (i == j) continue
+                val b = centerList[j]
+                val d = hypot(a.first - b.first, a.second - b.second)
+                if (d > 4f && d < minD) minD = d
+            }
+            if (minD < Float.MAX_VALUE) {
+                spacingSum += minD
+                spacingCnt++
+            }
+        }
+        val unit = if (spacingCnt > 0) spacingSum / spacingCnt else 1f
+        if (unit < 1e-3f) return emptyList()
+
+        val normCenters = HashMap<Char, Pair<Float, Float>>(keyCenters.size + 2)
+        for ((ch, pos) in keyCenters) {
+            normCenters[ch.lowercaseChar()] = (pos.first / unit) to (pos.second / unit)
+        }
+        if (isRussian && !normCenters.containsKey('ё') && normCenters.containsKey('е')) {
+            normCenters['ё'] = normCenters['е']!!
+        }
+
+        val normPts = points.map { (it.first / unit) to (it.second / unit) }
+        val pathLen = glidePathLength(normPts)
+        if (pathLen < 0.7f) return emptyList()
+
+        val startPt = normPts.first()
+        val endPt = normPts.last()
+        val startHits = normCenters.entries
+            .map { it.key to hypot(it.value.first - startPt.first, it.value.second - startPt.second) }
+            .filter { it.second <= 1.05f }
+            .sortedBy { it.second }
+            .take(2)
+        if (startHits.isEmpty()) return emptyList()
+
+        val userResampled = resampleGlidePolyline(normPts, 24)
+        val index = if (isRussian) activeRuIndex else activeEnIndex
+        val totalLex = max(1, index.words.size).toFloat()
+
+        val prevNorm = prevWord.lowercase().trim()
+        val bigramSet = HashSet<String>()
+        if (prevNorm.isNotEmpty()) {
+            val staticBigrams = if (isRussian) RU_BIGRAMS else EN_BIGRAMS
+            staticBigrams[prevNorm]?.forEach { bigramSet.add(it.lowercase()) }
+            learnedBigrams[prevNorm]?.entries
+                ?.sortedByDescending { it.value }
+                ?.take(6)
+                ?.forEach { bigramSet.add(it.key.lowercase()) }
+        }
+
+        val learnedSet = learnedWords.map { it.lowercase().trim() }.toHashSet()
+        val startChars = startHits.map { it.first }.toHashSet()
+        val seen = HashSet<String>(1024)
+        val candidates = ArrayList<Pair<String, Float>>(24)
+
+        fun evalWord(rawWord: String, isLearned: Boolean, isExternal: Boolean) {
+            val w = rawWord.lowercase().trim()
+            if (w.length < 2 || !seen.add(w)) return
+            val firstPos = normCenters[w[0]] ?: return
+            val lastPos = normCenters[w[w.length - 1]] ?: return
+            val startDist = hypot(firstPos.first - startPt.first, firstPos.second - startPt.second)
+            val endDist = hypot(lastPos.first - endPt.first, lastPos.second - endPt.second)
+            if (startDist > 1.15f || endDist > 1.35f) return
+
+            val uniq = collapseConsecutiveChars(w)
+            val idealPts = ArrayList<Pair<Float, Float>>(uniq.size)
+            for (c in uniq) {
+                val p = normCenters[c] ?: return
+                idealPts.add(p)
+            }
+            val idealLen = glidePathLength(idealPts)
+            if (idealLen > 0.5f && pathLen > 0.8f) {
+                val ratio = idealLen / pathLen
+                if (ratio < 0.35f || ratio > 2.4f) return
+            }
+            val idealResampled = resampleGlidePolyline(idealPts, 24)
+            var shapeSum = 0f
+            for (k in 0 until 24) {
+                shapeSum += hypot(
+                    userResampled[k].first - idealResampled[k].first,
+                    userResampled[k].second - idealResampled[k].second
+                )
+            }
+            val shapeCost = shapeSum / 24f
+
+            var missingPenalty = 0f
+            if (idealPts.size >= 3) {
+                for (j in 1 until idealPts.size - 1) {
+                    val d = minDistToGlidePolyline(idealPts[j].first, idealPts[j].second, userResampled)
+                    if (d > 1.05f) missingPenalty += (d - 1.05f) * 0.45f
+                }
+            }
+            val lenPenalty = if (pathLen > 0.5f) {
+                abs(ln(max(0.4f, idealLen) / pathLen)) * 0.14f
+            } else 0f
+
+            val rank = index.wordFreq[w] ?: index.words.size
+            val freqBonus = when {
+                isLearned -> 0.18f
+                isExternal -> 0.10f
+                else -> (1f - (rank.toFloat() / totalLex).coerceIn(0f, 1f)) * 0.18f
+            }
+            val bigramBonus = if (bigramSet.contains(w)) 0.22f else 0f
+
+            val totalCost = shapeCost + startDist * 0.45f + endDist * 0.55f +
+                missingPenalty + lenPenalty - freqBonus - bigramBonus
+            if (totalCost <= 1.45f) {
+                candidates.add(w to totalCost)
+            }
+        }
+
+        for (w in learnedWords) {
+            val lw = w.lowercase().trim()
+            if (lw.length >= 2 && startChars.contains(lw[0])) evalWord(lw, isLearned = true, isExternal = false)
+        }
+        for (w in externalWords) {
+            val lw = w.lowercase().trim()
+            if (lw.length >= 2 && startChars.contains(lw[0])) {
+                evalWord(lw, isLearned = learnedSet.contains(lw), isExternal = true)
+            }
+        }
+        for ((ch, _) in startHits) {
+            val bucket = index.byFirstChar[ch] ?: continue
+            for (w in bucket) {
+                evalWord(w, isLearned = learnedSet.contains(w), isExternal = false)
+            }
+        }
+
+        return candidates.sortedBy { it.second }.take(maxResults).map { it.first }
     }
 }
 

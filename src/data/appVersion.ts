@@ -1,5 +1,5 @@
-export const APP_VERSION = '0.0.24';
-export const APP_VERSION_CODE = 227;
+export const APP_VERSION = '0.0.27';
+export const APP_VERSION_CODE = 230;
 export const DEFAULT_GITHUB_REPO = 'ypBa4ev/BerryType';
 
 export const ALLOWED_GITHUB_HOSTS = new Set([

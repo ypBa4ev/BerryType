@@ -124,8 +124,8 @@ test('android GitHub template exports full 6-file Kotlin Compose IME architectur
   assert.ok(gradle.includes('BERRY_KEY_PASSWORD'));
   assert.equal(gradle.includes('berrytype-update-key'), false, 'Hardcoded keystore password must be removed');
   assert.ok(gradle.includes('storeType = "PKCS12"'));
-  assert.ok(gradle.includes('versionCode = if (buildNum <= 1) 227 else 221 + buildNum'));
-  assert.ok(gradle.includes('versionName = "0.0.24"'));
+  assert.ok(gradle.includes('versionCode = if (buildNum <= 1) 230 else 224 + buildNum'));
+  assert.ok(gradle.includes('versionName = "0.0.27"'));
   assert.ok(gradle.includes('buildConfig = true'));
   assert.ok(gradle.includes('isMinifyEnabled = true'));
   assert.ok(gradle.includes('isShrinkResources = true'));
@@ -201,15 +201,27 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
   assert.ok(
     prefs.includes('val xt9Enabled: Boolean = true') &&
       prefs.includes('val keyboardLayoutMode: String = "qwerty"') &&
+      prefs.includes('val hapticFeedbackEnabled: Boolean = true') &&
+      prefs.includes('"haptic_feedback_enabled"') &&
+      prefs.includes('val flickChipFontSize: Int = 0') &&
+      prefs.includes('"flick_chip_font_size"') &&
+      prefs.includes('"flick_chip_width_dp"') &&
+      prefs.includes('"flick_chip_height_dp"') &&
+      prefs.includes('"flick_chip_outlined"') &&
       prefs.includes('fun loadLearnedBigrams') &&
       prefs.includes('fun recordBigram'),
-    'BerryPrefs must persist xt9Enabled, keyboardLayoutMode, and learned bigrams'
+    'BerryPrefs must persist xt9Enabled, keyboardLayoutMode, hapticFeedbackEnabled, flickChip settings, and learned bigrams'
   );
 
   const theme = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryTheme.kt')!;
   assert.ok(theme.includes('class BerryTactileFeedback'), 'BerryTheme must define BerryTactileFeedback');
   assert.ok(theme.includes('SoundPool') && theme.includes('berry_click.wav'));
   assert.ok(theme.includes('VibrationAttributes.USAGE_TOUCH'));
+  assert.ok(
+    theme.includes('if (settings.hapticFeedbackEnabled)') &&
+      theme.includes('if (!vibrated && settings.hapticFeedbackEnabled)'),
+    'BerryTactileFeedback must gate PRIMITIVE/EFFECT/performHapticFeedback behind settings.hapticFeedbackEnabled'
+  );
   assert.ok(theme.includes('fun bodyHeight(physicalEmulation: Boolean, hasSubBar: Boolean, numberRowEnabled: Boolean = false): Dp'));
   assert.ok(theme.includes('val numberRowHeight: Dp'), 'BerryMetrics must compute compact numberRowHeight');
 
@@ -317,9 +329,13 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
       ime.includes('TextAlign.Center') &&
       ime.includes('PlatformTextStyle(includeFontPadding = false)') &&
       ime.includes('LineHeightStyle.Trim.Both') &&
-      ime.includes('lineHeight = metrics.flickSp') &&
+      ime.includes('lineHeight = chipFontSp') &&
+      ime.includes('settings.flickChipOutlined') &&
+      ime.includes('border(1.5.dp, tokens.flickBg, chipShape)') &&
+      ime.includes('Modifier.width(chipWidthDp)') &&
+      ime.includes('Modifier.height(chipHeightDp)') &&
       !ime.includes('text = "↑$flickWord"'),
-    'Flick chips must center plain word with trimmed font padding and tight lineHeight'
+    'Flick chips must center plain word with trimmed font padding, dynamic chipFontSp, custom dimensions, and outlined transparent border mode'
   );
   assert.ok(
     !ime.includes('flashBanner("↑ Свайп: «$flickWord»")'),
@@ -458,12 +474,22 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
 
   const readme = byPath.get('README.md')!;
   assert.ok(
-    readme.includes('v0.0.24') &&
+    readme.includes('v0.0.27') &&
+      readme.includes('berrytype-backup') &&
+      readme.includes('Экспорт и импорт бэкапа в JSON') &&
+      readme.includes('Объединить') &&
+      readme.includes('Заменить') &&
+      readme.includes('Glide Typing') &&
+      readme.includes('только с рамкой') &&
+      readme.includes('Haptic-вибросигнал') &&
+      readme.includes('Темы и макет') &&
+      readme.includes('Текстовые сокращения') &&
+      readme.includes('AMOLED') &&
       readme.includes('XT9') &&
       readme.includes('T9 (3×4)') &&
       readme.includes('джойстик') &&
       readme.includes('15 000+'),
-    'README.md must document current v0.0.24 features including AI/About tabs, two-page ?123 symbols, XT9, T9 3x4, joystick editor, and dictionaries'
+    'README.md must document current v0.0.27 features including local JSON backup, Glide Typing, outlined prediction card customization, haptic toggle, Themes & Layout, text shortcuts, AMOLED, AI/About tabs, two-page ?123 symbols, XT9, T9 3x4, joystick editor, and dictionaries'
   );
 
   const workflow = byPath.get('.github/workflows/android-apk.yml')!;
@@ -475,7 +501,7 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
   assert.ok(workflow.includes('softprops/action-gh-release@v3'), 'Workflow must publish APK release with Node 24 action-gh-release@v3');
   assert.ok(workflow.includes('secrets.BERRY_KEYSTORE_BASE64'), 'Workflow must decode signing keystore from GitHub Secrets');
   assert.ok(workflow.includes('gradle assembleRelease --no-daemon'), 'Workflow must build Release APK');
-  assert.ok(workflow.includes('app-release.apk') && workflow.includes('berrytype-v0.0.24-release-apk'), 'Workflow must upload and publish signed Release APK');
+  assert.ok(workflow.includes('app-release.apk') && workflow.includes('berrytype-v0.0.27-release-apk'), 'Workflow must upload and publish signed Release APK');
   assert.ok(workflow.includes('Verify signed Release APK'), 'Workflow must verify signed Release APK output exists');
   assert.ok(workflow.includes('EXPECTED_CERT_SHA256') && workflow.includes('apksigner'), 'Workflow must verify APK SHA-256 matches keystore');
   assert.equal(workflow.includes('assembleDebug'), false, 'Workflow should no longer build debug APK');
@@ -510,6 +536,16 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
   );
   assert.ok(activity.includes('ИИ-предиктивный ввод (Gemini)'));
   assert.ok(activity.includes('enableEdgeToEdge()'));
+  assert.ok(
+    activity.includes('Icons.Rounded.CheckCircle') &&
+      activity.includes('refreshImeActivationState()') &&
+      activity.includes('enabledInputMethodList') &&
+      activity.includes('Settings.Secure.DEFAULT_INPUT_METHOD') &&
+      activity.includes('override fun onWindowFocusChanged') &&
+      activity.includes('1. Клавиатура включена в настройках') &&
+      activity.includes('2. BerryType выбрана активной клавиатурой'),
+    'MainActivity must detect IME enabled/selected status across resume and focus changes and display checkmark completion states'
+  );
   assert.ok(activity.includes('Обновление без переустановки'));
   assert.ok(activity.includes('FileProvider.getUriForFile'));
   assert.ok(activity.includes('ActivityResultContracts.OpenDocument') && activity.includes('Готовые наборы'), 'MainActivity must support importing external dictionaries and starter packs');
@@ -564,6 +600,32 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
       activity.includes('Текстовые сокращения (автозамена)') &&
       activity.includes('BerryPrefs.saveTextShortcuts'),
     'Android template must implement configurable TextShortcuts in BerryPrefs, BerryEngine, BerryImeService, and MainActivity Extensions tab'
+  );
+  assert.ok(
+    prefs.includes('val glideTypingEnabled: Boolean = true') &&
+      prefs.includes('"glide_typing_enabled"') &&
+      engine.includes('fun decodeGlide(') &&
+      activity.includes('Непрерывный ввод свайпом (Glide Typing)') &&
+      ime.includes('import androidx.compose.ui.layout.onGloballyPositioned') &&
+      ime.includes('import androidx.compose.ui.layout.positionInRoot') &&
+      ime.includes('StrokeJoin.Round') &&
+      ime.includes('BerryEngine.decodeGlide(') &&
+      ime.includes('fun commitGlideWord(') &&
+      ime.includes('(!activeSettings.glideTypingEnabled || activeKey.type == KeyType.BACKSPACE)'),
+    'Android template must implement Glide Typing across BerryPrefs, BerryEngine, MainActivity Extensions tab, and BerryImeService'
+  );
+  assert.ok(
+    prefs.includes('fun countBackupSummary') &&
+      prefs.includes('fun exportBackupJson') &&
+      prefs.includes('fun importBackupJson') &&
+      prefs.includes('"berrytype-backup"') &&
+      activity.includes('CreateDocument("application/json")') &&
+      activity.includes('Резервная копия (JSON)') &&
+      activity.includes('Экспорт JSON') &&
+      activity.includes('Импорт JSON') &&
+      activity.includes('Объединить') &&
+      activity.includes('Заменить'),
+    'Android template must implement local JSON backup export/import in BerryPrefs and MainActivity About tab'
   );
 });
 

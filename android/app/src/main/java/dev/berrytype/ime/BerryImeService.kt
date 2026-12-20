@@ -63,6 +63,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.AbstractComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -391,6 +393,25 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 var t9CycleIdx by remember { mutableIntStateOf(0) }
                 var lastT9PunctMs by remember { mutableLongStateOf(0L) }
                 var lastT9PunctIdx by remember { mutableIntStateOf(0) }
+
+                var glideGridOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+                val glideKeyCenters = remember { HashMap<Char, Pair<Float, Float>>() }
+                val glideTrail = remember { mutableStateListOf<Offset>() }
+                var glideActive by remember { mutableStateOf(false) }
+                var glideCandidates by remember { mutableStateOf<List<String>>(emptyList()) }
+                var glidePostCandidates by remember { mutableStateOf<List<String>>(emptyList()) }
+                var glideLastInserted by remember { mutableStateOf("") }
+                var glideLastLeadingSpace by remember { mutableStateOf("") }
+                var glideLastTrailingSpace by remember { mutableStateOf("") }
+                var glideLastPrevWord by remember { mutableStateOf("") }
+                LaunchedEffect(settings.isRussian, isSymbols, settings.glideTypingEnabled, settings.keyboardLayoutMode) {
+                    glideKeyCenters.clear()
+                    glideTrail.clear()
+                    glideActive = false
+                    glideCandidates = emptyList()
+                    glidePostCandidates = emptyList()
+                    glideLastInserted = ""
+                }
 
                 var aiWords by remember { mutableStateOf<List<String>>(emptyList()) }
                 var aiCorrection by remember { mutableStateOf<String?>(null) }
@@ -893,6 +914,67 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     refreshContext(prefix + word + suffix)
                 }
 
+                fun commitGlideWord(rawWord: String, replacePrevious: Boolean = false) {
+                    val clean = rawWord.trim()
+                    if (clean.isEmpty()) return
+                    lastSpaceTapMs = 0L
+                    pendingAutocorrectUndo = null
+                    suppressedAutocorrectWord = null
+                    if (t9Digits.isNotEmpty()) {
+                        clearT9Composing(commitCurrent = false)
+                    }
+                    val ic = currentInputConnection ?: return
+                    val rawBefore = ic.getTextBeforeCursor(80, 0)?.toString() ?: ""
+                    val effectiveBefore = if (rawBefore.isEmpty() && beforeCursorSnapshot.isNotEmpty()) beforeCursorSnapshot else rawBefore
+                    if (replacePrevious && glideLastInserted.isNotEmpty()) {
+                        val expectedSuffix = glideLastLeadingSpace + glideLastInserted + glideLastTrailingSpace
+                        if (effectiveBefore.endsWith(expectedSuffix)) {
+                            val hadCap = glideLastInserted.first().isUpperCase()
+                            val isAllCaps = glideLastInserted.length > 1 && glideLastInserted.all { !it.isLetter() || it.isUpperCase() }
+                            val altWord = when {
+                                isAllCaps -> clean.uppercase()
+                                hadCap -> clean.replaceFirstChar { it.titlecase() }
+                                else -> clean
+                            }
+                            val replacement = glideLastLeadingSpace + altWord + glideLastTrailingSpace
+                            ic.beginBatchEdit()
+                            ic.deleteSurroundingText(expectedSuffix.length, 0)
+                            ic.commitText(replacement, 1)
+                            ic.endBatchEdit()
+                            glideLastInserted = altWord
+                            if (settings.userDictionaries && inputPolicy.allowLearning) {
+                                learnedWords = BerryPrefs.learnWord(context, altWord)
+                                maybeRecordBigram(glideLastPrevWord, altWord)
+                            }
+                            refreshContext(effectiveBefore.dropLast(expectedSuffix.length) + replacement)
+                            return
+                        }
+                    }
+                    val after = ic.getTextAfterCursor(8, 0)?.toString() ?: ""
+                    val prevTok = BerryEngine.extractToken(effectiveBefore).first
+                    val finalWord = when (shiftMode) {
+                        "caps" -> clean.uppercase()
+                        "once" -> clean.replaceFirstChar { it.titlecase() }
+                        else -> clean
+                    }
+                    val leadingSpace = if (effectiveBefore.isNotEmpty() && !effectiveBefore.last().isWhitespace() && effectiveBefore.last() !in "([{«\"“—-/") " " else ""
+                    val trailingSpace = if (!after.startsWith(" ")) " " else ""
+                    val insertStr = leadingSpace + finalWord + trailingSpace
+                    ic.beginBatchEdit()
+                    ic.commitText(insertStr, 1)
+                    ic.endBatchEdit()
+                    glideLastInserted = finalWord
+                    glideLastLeadingSpace = leadingSpace
+                    glideLastTrailingSpace = trailingSpace
+                    glideLastPrevWord = prevTok
+                    if (shiftMode == "once") shiftMode = "off"
+                    if (settings.userDictionaries && inputPolicy.allowLearning) {
+                        learnedWords = BerryPrefs.learnWord(context, finalWord)
+                        maybeRecordBigram(prevTok, finalWord)
+                    }
+                    refreshContext(effectiveBefore + insertStr)
+                }
+
                 fun triggerAiRewrite() {
                     if (rewriting) return
                     if (!inputPolicy.allowAi) {
@@ -1334,6 +1416,22 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                         }
                     }
                     pendingAutocorrectUndo = null
+                    if (selected.isNullOrEmpty() && glideLastInserted.isNotEmpty()) {
+                        val expectedGlide = glideLastLeadingSpace + glideLastInserted + glideLastTrailingSpace
+                        val rawBeforeGlide = ic.getTextBeforeCursor(80, 0)?.toString() ?: ""
+                        val effBeforeGlide = if (rawBeforeGlide.isEmpty() && beforeCursorSnapshot.isNotEmpty()) beforeCursorSnapshot else rawBeforeGlide
+                        if (expectedGlide.isNotEmpty() && effBeforeGlide.endsWith(expectedGlide)) {
+                            val undoneWord = glideLastInserted
+                            ic.deleteSurroundingText(expectedGlide.length, 0)
+                            glideLastInserted = ""
+                            glidePostCandidates = emptyList()
+                            refreshContext(effBeforeGlide.dropLast(expectedGlide.length))
+                            flashBanner("Жест отменён: «$undoneWord»")
+                            return
+                        }
+                    }
+                    glideLastInserted = ""
+                    glidePostCandidates = emptyList()
                     if (!selected.isNullOrEmpty()) {
                         ic.commitText("", 1)
                     } else {
@@ -1445,6 +1543,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                         KeyType.CHAR -> {
                             lastSpaceTapMs = 0L
                             pendingAutocorrectUndo = null
+                            glideLastInserted = ""
+                            glidePostCandidates = emptyList()
                             if (t9Digits.isNotEmpty()) {
                                 clearT9Composing(commitCurrent = true)
                             }
@@ -1870,6 +1970,45 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                     fontSize = 12.sp,
                                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                                                     color = if (isSelected) tokens.onPrimaryContainer else tokens.keyText,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    } else if (glideActive && glideCandidates.isNotEmpty()) {
+                                        glideCandidates.forEachIndexed { idx, word ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                            ) {
+                                                Text(
+                                                    text = word,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (idx == 0) tokens.primary else tokens.keyText,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    } else if (glidePostCandidates.size > 1) {
+                                        glidePostCandidates.forEachIndexed { idx, word ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .clickable {
+                                                        emitFeedback(settings, isFlick = true, hostView = hostView)
+                                                        if (idx > 0) {
+                                                            commitGlideWord(word, replacePrevious = true)
+                                                        }
+                                                        glidePostCandidates = emptyList()
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                            ) {
+                                                Text(
+                                                    text = word,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (idx == 0) tokens.primary else tokens.keyText,
                                                     maxLines = 1
                                                 )
                                             }
@@ -2440,11 +2579,18 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                         .weight(1f)
                                                 )
                                                 else -> {
-                                                    // Iconic 4-Row BlackBerry Keycaps + Metallic Fret Bars + Flick Chips
-                                                    Column(
+                                                    // Iconic 4-Row BlackBerry Keycaps + Metallic Fret Bars + Flick Chips + Glide Trail
+                                                    Box(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
                                                             .weight(1f)
+                                                            .onGloballyPositioned { coords ->
+                                                                glideGridOriginInRoot = coords.positionInRoot()
+                                                            }
+                                                    ) {
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
                                                             .padding(top = metrics.rowsTopPad),
                                                         verticalArrangement = Arrangement.spacedBy(metrics.rowGap)
                                                     ) {
@@ -2540,10 +2686,35 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                     val onOpenNumpad by rememberUpdatedState {
                                                         extensionPanel = "numpad"
                                                     }
+                                                    val currentPrevWordForGlide by rememberUpdatedState(BerryEngine.extractToken(beforeCursorSnapshot).first)
+                                                    val currentLearnedForGlide by rememberUpdatedState(
+                                                        if (settings.userDictionaries && inputPolicy.allowUserDictionary) learnedWords else emptyList()
+                                                    )
+                                                    val currentExternalForGlide by rememberUpdatedState(
+                                                        if (settings.userDictionaries && inputPolicy.allowUserDictionary) externalWords else emptyList()
+                                                    )
+                                                    val currentBigramsForGlide by rememberUpdatedState(
+                                                        if (settings.userDictionaries && inputPolicy.allowUserDictionary) learnedBigrams else emptyMap()
+                                                    )
+                                                    val onCommitGlideWord by rememberUpdatedState { w: String ->
+                                                        commitGlideWord(w, replacePrevious = false)
+                                                    }
+                                                    var keyOriginInGrid by remember { mutableStateOf(Offset.Zero) }
+                                                    val currentKeyOriginInGrid by rememberUpdatedState(keyOriginInGrid)
                                                     Box(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
                                                             .height(rowKeyHeight)
+                                                            .onGloballyPositioned { coords ->
+                                                                val pos = coords.positionInRoot() - glideGridOriginInRoot
+                                                                keyOriginInGrid = pos
+                                                                if (!isSymbols && key.type == KeyType.CHAR && key.label.length == 1) {
+                                                                    glideKeyCenters[key.label.lowercase().first()] = Pair(
+                                                                        pos.x + coords.size.width / 2f,
+                                                                        pos.y + coords.size.height / 2f
+                                                                    )
+                                                                }
+                                                            }
                                                             .graphicsLayer {
                                                                 translationY = if (isPressed) pressedShiftPx else 0f
                                                             }
@@ -2562,7 +2733,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                         .background(bg)
                                                                 }
                                                             )
-                                                            .pointerInput(key.id, key.type, settings.swipeSensitivity) {
+                                                            .pointerInput(key.id, key.type, settings.swipeSensitivity, settings.glideTypingEnabled, isSymbols) {
                                                                 awaitEachGesture {
                                                                     val down = awaitFirstDown(requireUnconsumed = false)
                                                                     val activeKey = currentKey
@@ -2589,6 +2760,42 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                     var activeAltDefaultIdx = 0
                                                                     var activeAltSelectedIdx = 0
                                                                     var holdJob: Job? = null
+
+                                                                    val glideEnabledHere = activeSettings.glideTypingEnabled &&
+                                                                        !isSymbols &&
+                                                                        activeKey.type == KeyType.CHAR &&
+                                                                        activeKey.label.length == 1
+                                                                    val glideCentersSnapshot = if (glideEnabledHere) glideKeyCenters.toMap() else emptyMap()
+                                                                    val glidePoints = ArrayList<Pair<Float, Float>>()
+                                                                    val glideVisited = ArrayList<Char>()
+                                                                    var glideGestureActive = false
+                                                                    var glidePathLen = 0f
+                                                                    var glideLastDecodeMs = 0L
+                                                                    var glideLocalCandidates = emptyList<String>()
+                                                                    val glideUnitPx = if (glideCentersSnapshot.size >= 2) {
+                                                                        var sum = 0f
+                                                                        var cnt = 0
+                                                                        val vals = glideCentersSnapshot.values.toList()
+                                                                        for (i in vals.indices) {
+                                                                            var minD = Float.MAX_VALUE
+                                                                            for (j in vals.indices) {
+                                                                                if (i == j) continue
+                                                                                val d = hypot(vals[i].first - vals[j].first, vals[i].second - vals[j].second)
+                                                                                if (d > 4f && d < minD) minD = d
+                                                                            }
+                                                                            if (minD < Float.MAX_VALUE) {
+                                                                                sum += minD
+                                                                                cnt++
+                                                                            }
+                                                                        }
+                                                                        if (cnt > 0) sum / cnt else 80f
+                                                                    } else 80f
+                                                                    if (glideEnabledHere && glideCentersSnapshot.size >= 2) {
+                                                                        val sx = currentKeyOriginInGrid.x + down.position.x
+                                                                        val sy = currentKeyOriginInGrid.y + down.position.y
+                                                                        glidePoints.add(Pair(sx, sy))
+                                                                        glideVisited.add(activeKey.label.lowercase().first())
+                                                                    }
 
                                                                     if (activeKey.type == KeyType.SHIFT) {
                                                                         holdJob = scope.launch {
@@ -2625,7 +2832,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                         activeAltSelectedIdx = defIdx
                                                                         holdJob = scope.launch {
                                                                             delay(BerryEngine.KEY_HOLD_POPUP_DELAY_MS)
-                                                                            if (hypot(totalDx, totalDy) < holdCancelThresholdPx) {
+                                                                            if (hypot(totalDx, totalDy) < holdCancelThresholdPx && !glideGestureActive) {
                                                                                 altPopupActive = true
                                                                                 if (popupKey?.id == activeKey.id) {
                                                                                     popupKey = null
@@ -2675,8 +2882,79 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                                 activeAltSelectedIdx = nextIdx
                                                                                 altPopup = altPopup?.copy(selectedIndex = nextIdx)
                                                                             }
-                                                                        } else if (!backspaceRepeatActive && hypot(totalDx, totalDy) >= holdCancelThresholdPx) {
-                                                                            holdJob?.cancel()
+                                                                        } else {
+                                                                            if (!backspaceRepeatActive && hypot(totalDx, totalDy) >= holdCancelThresholdPx) {
+                                                                                holdJob?.cancel()
+                                                                            }
+                                                                            if (glideEnabledHere && glidePoints.isNotEmpty()) {
+                                                                                val gx = currentKeyOriginInGrid.x + change.position.x
+                                                                                val gy = currentKeyOriginInGrid.y + change.position.y
+                                                                                val lastPt = glidePoints.last()
+                                                                                val segLen = hypot(gx - lastPt.first, gy - lastPt.second)
+                                                                                if (segLen >= 4f) {
+                                                                                    glidePoints.add(Pair(gx, gy))
+                                                                                    glidePathLen += segLen
+                                                                                    var bestCh: Char? = null
+                                                                                    var bestD = Float.MAX_VALUE
+                                                                                    for ((ch, pos) in glideCentersSnapshot) {
+                                                                                        val d = hypot(gx - pos.first, gy - pos.second)
+                                                                                        if (d < bestD) {
+                                                                                            bestD = d
+                                                                                            bestCh = ch
+                                                                                        }
+                                                                                    }
+                                                                                    var addedLetter = false
+                                                                                    if (bestCh != null && bestD <= glideUnitPx * 0.68f) {
+                                                                                        if (glideVisited.isEmpty() || glideVisited.last() != bestCh) {
+                                                                                            glideVisited.add(bestCh)
+                                                                                            addedLetter = true
+                                                                                        }
+                                                                                    }
+                                                                                    if (!glideGestureActive) {
+                                                                                        val isVerticalFlickUp = totalDy < 0f &&
+                                                                                            abs(totalDy) > abs(totalDx) * 1.5f &&
+                                                                                            activeFlick != null &&
+                                                                                            glidePathLen < glideUnitPx * 1.38f
+                                                                                        val isVerticalSwipeDown = totalDy > 0f &&
+                                                                                            abs(totalDy) > abs(totalDx) * 1.5f &&
+                                                                                            activeKey.altChar != null &&
+                                                                                            glidePathLen < glideUnitPx * 1.38f
+                                                                                        if (glideVisited.size >= 3 ||
+                                                                                            (glideVisited.size >= 2 && !isVerticalFlickUp && !isVerticalSwipeDown) ||
+                                                                                            (glideVisited.size >= 2 && glidePathLen >= glideUnitPx * 1.38f)
+                                                                                        ) {
+                                                                                            glideGestureActive = true
+                                                                                            holdJob?.cancel()
+                                                                                            if (popupKey?.id == activeKey.id) popupKey = null
+                                                                                            glidePostCandidates = emptyList()
+                                                                                            glideActive = true
+                                                                                            glideTrail.clear()
+                                                                                            glidePoints.forEach { glideTrail.add(Offset(it.first, it.second)) }
+                                                                                            emitFeedback(activeSettings, isFlick = false, hostView = activeView)
+                                                                                        }
+                                                                                    } else {
+                                                                                        glideTrail.add(Offset(gx, gy))
+                                                                                    }
+                                                                                    if (glideGestureActive) {
+                                                                                        val nowMs = System.currentTimeMillis()
+                                                                                        if (addedLetter || nowMs - glideLastDecodeMs >= 40L) {
+                                                                                            glideLastDecodeMs = nowMs
+                                                                                            val decoded = BerryEngine.decodeGlide(
+                                                                                                points = glidePoints,
+                                                                                                keyCenters = glideCentersSnapshot,
+                                                                                                isRussian = activeSettings.isRussian,
+                                                                                                prevWord = currentPrevWordForGlide,
+                                                                                                learnedWords = currentLearnedForGlide,
+                                                                                                externalWords = currentExternalForGlide,
+                                                                                                learnedBigrams = currentBigramsForGlide,
+                                                                                                maxResults = 4
+                                                                                            )
+                                                                                            glideLocalCandidates = decoded
+                                                                                            glideCandidates = decoded
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
                                                                         }
                                                                         change.consume()
                                                                     }
@@ -2695,6 +2973,31 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                         } else {
                                                                             popupKey = null
                                                                         }
+                                                                    }
+
+                                                                    if (glideGestureActive) {
+                                                                        val decoded = BerryEngine.decodeGlide(
+                                                                            points = glidePoints,
+                                                                            keyCenters = glideCentersSnapshot,
+                                                                            isRussian = activeSettings.isRussian,
+                                                                            prevWord = currentPrevWordForGlide,
+                                                                            learnedWords = currentLearnedForGlide,
+                                                                            externalWords = currentExternalForGlide,
+                                                                            learnedBigrams = currentBigramsForGlide,
+                                                                            maxResults = 4
+                                                                        )
+                                                                        val finalCands = if (decoded.isNotEmpty()) decoded else glideLocalCandidates
+                                                                        glideTrail.clear()
+                                                                        glideActive = false
+                                                                        glideCandidates = emptyList()
+                                                                        if (finalCands.isNotEmpty()) {
+                                                                            val topWord = finalCands.first()
+                                                                            emitFeedback(activeSettings, isFlick = true, hostView = activeView)
+                                                                            onCommitGlideWord(topWord)
+                                                                            glidePostCandidates = if (finalCands.size > 1) finalCands else emptyList()
+                                                                            flashBanner("〰 $topWord")
+                                                                        }
+                                                                        return@awaitEachGesture
                                                                     }
 
                                                                     when {
@@ -2725,12 +3028,14 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                             onUpdateLang()
                                                                         }
                                                                         activeKey.type != KeyType.SPACE &&
+                                                                            (!activeSettings.glideTypingEnabled || activeKey.type == KeyType.BACKSPACE) &&
                                                                             totalDx <= -swipeDeletePx &&
                                                                             abs(totalDx) > abs(totalDy) * 1.2f -> {
                                                                             emitFeedback(activeSettings, hostView = activeView)
                                                                             onDeleteWordAction()
                                                                         }
                                                                         activeKey.type != KeyType.SPACE &&
+                                                                            (!activeSettings.glideTypingEnabled || activeKey.type == KeyType.BACKSPACE || isSymbols) &&
                                                                             activeSettings.swipeExtensionsEnabled &&
                                                                             totalDx >= swipeExtPx &&
                                                                             abs(totalDx) > abs(totalDy) * 1.2f -> {
@@ -2945,6 +3250,10 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
                                                     // 3) Iconic BlackBerry Floating Flick-Up Prediction Word (Swipe-only overlay, passes taps through to keys)
                                                     if (flickWord != null && !isPopup && !isAltPopupOpen) {
+                                                        val chipFontSp = if (settings.flickChipFontSize > 0) settings.flickChipFontSize.coerceIn(10, 26).sp else metrics.flickSp
+                                                        val chipWidthDp = if (settings.flickChipWidthPx > 0) settings.flickChipWidthPx.coerceIn(36, 180).dp else null
+                                                        val chipHeightDp = if (settings.flickChipHeightPx > 0) settings.flickChipHeightPx.coerceIn(16, 48).dp else null
+                                                        val chipShape = RoundedCornerShape(6.dp)
                                                         Box(
                                                             modifier = Modifier
                                                                 .align(Alignment.TopCenter)
@@ -2957,19 +3266,33 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                     }
                                                                 }
                                                                 .zIndex(25f)
-                                                                .shadow(2.5.dp, RoundedCornerShape(6.dp))
-                                                                .clip(RoundedCornerShape(6.dp))
-                                                                .background(tokens.flickBg)
-                                                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                                                                .then(if (chipWidthDp != null) Modifier.width(chipWidthDp) else Modifier)
+                                                                .then(if (chipHeightDp != null) Modifier.height(chipHeightDp) else Modifier)
+                                                                .then(
+                                                                    if (settings.flickChipOutlined) {
+                                                                        Modifier
+                                                                            .clip(chipShape)
+                                                                            .border(1.5.dp, tokens.flickBg, chipShape)
+                                                                    } else {
+                                                                        Modifier
+                                                                            .shadow(2.5.dp, chipShape)
+                                                                            .clip(chipShape)
+                                                                            .background(tokens.flickBg)
+                                                                    }
+                                                                )
+                                                                .padding(
+                                                                    horizontal = if (chipWidthDp != null) 4.dp else 8.dp,
+                                                                    vertical = if (chipHeightDp != null) 0.dp else 2.dp
+                                                                ),
                                                             contentAlignment = Alignment.Center
                                                         ) {
                                                             Text(
                                                                 text = flickWord,
                                                                 style = TextStyle(
-                                                                    fontSize = metrics.flickSp,
-                                                                    lineHeight = metrics.flickSp,
+                                                                    fontSize = chipFontSp,
+                                                                    lineHeight = chipFontSp,
                                                                     fontWeight = FontWeight.SemiBold,
-                                                                    color = tokens.flickText,
+                                                                    color = if (settings.flickChipOutlined) tokens.flickBg else tokens.flickText,
                                                                     textAlign = TextAlign.Center,
                                                                     platformStyle = PlatformTextStyle(includeFontPadding = false),
                                                                     lineHeightStyle = LineHeightStyle(
@@ -2978,13 +3301,18 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                     )
                                                                 ),
                                                                 maxLines = 1,
-                                                                softWrap = false
+                                                                softWrap = false,
+                                                                overflow = TextOverflow.Ellipsis
                                                             )
                                                         }
                                                     }
 
                                                     // 4) BlackBerry Floating Spacebar Swipe-Up Add-to-Dictionary Word (Swipe-only overlay)
                                                     if (key.type == KeyType.SPACE && spaceLearnWord != null) {
+                                                        val chipFontSp = if (settings.flickChipFontSize > 0) settings.flickChipFontSize.coerceIn(10, 26).sp else metrics.flickSp
+                                                        val chipWidthDp = if (settings.flickChipWidthPx > 0) settings.flickChipWidthPx.coerceIn(36, 180).dp else null
+                                                        val chipHeightDp = if (settings.flickChipHeightPx > 0) settings.flickChipHeightPx.coerceIn(16, 48).dp else null
+                                                        val chipShape = RoundedCornerShape(6.dp)
                                                         Box(
                                                             modifier = Modifier
                                                                 .align(Alignment.TopCenter)
@@ -2997,19 +3325,33 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                     }
                                                                 }
                                                                 .zIndex(25f)
-                                                                .shadow(2.5.dp, RoundedCornerShape(6.dp))
-                                                                .clip(RoundedCornerShape(6.dp))
-                                                                .background(tokens.flickBg)
-                                                                .padding(horizontal = 9.dp, vertical = 2.dp),
+                                                                .then(if (chipWidthDp != null) Modifier.width(chipWidthDp) else Modifier)
+                                                                .then(if (chipHeightDp != null) Modifier.height(chipHeightDp) else Modifier)
+                                                                .then(
+                                                                    if (settings.flickChipOutlined) {
+                                                                        Modifier
+                                                                            .clip(chipShape)
+                                                                            .border(1.5.dp, tokens.flickBg, chipShape)
+                                                                    } else {
+                                                                        Modifier
+                                                                            .shadow(2.5.dp, chipShape)
+                                                                            .clip(chipShape)
+                                                                            .background(tokens.flickBg)
+                                                                    }
+                                                                )
+                                                                .padding(
+                                                                    horizontal = if (chipWidthDp != null) 4.dp else 9.dp,
+                                                                    vertical = if (chipHeightDp != null) 0.dp else 2.dp
+                                                                ),
                                                             contentAlignment = Alignment.Center
                                                         ) {
                                                             Text(
                                                                 text = if (spaceAutocorrectWord != null) spaceLearnWord else "+ $spaceLearnWord",
                                                                 style = TextStyle(
-                                                                    fontSize = metrics.flickSp,
-                                                                    lineHeight = metrics.flickSp,
+                                                                    fontSize = chipFontSp,
+                                                                    lineHeight = chipFontSp,
                                                                     fontWeight = FontWeight.SemiBold,
-                                                                    color = tokens.flickText,
+                                                                    color = if (settings.flickChipOutlined) tokens.flickBg else tokens.flickText,
                                                                     textAlign = TextAlign.Center,
                                                                     platformStyle = PlatformTextStyle(includeFontPadding = false),
                                                                     lineHeightStyle = LineHeightStyle(
@@ -3018,7 +3360,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                     )
                                                                 ),
                                                                 maxLines = 1,
-                                                                softWrap = false
+                                                                softWrap = false,
+                                                                overflow = TextOverflow.Ellipsis
                                                             )
                                                         }
                                                     }
@@ -3038,7 +3381,42 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                             )
                                         }
                                     }
-                                                }
+                                                    }
+                                                    if (glideActive && glideTrail.size >= 2) {
+                                                        val trailColor = tokens.primary
+                                                        Canvas(
+                                                            modifier = Modifier
+                                                                .matchParentSize()
+                                                                .zIndex(30f)
+                                                        ) {
+                                                            val path = Path()
+                                                            path.moveTo(glideTrail[0].x, glideTrail[0].y)
+                                                            for (i in 1 until glideTrail.size) {
+                                                                path.lineTo(glideTrail[i].x, glideTrail[i].y)
+                                                            }
+                                                            drawPath(
+                                                                path = path,
+                                                                color = trailColor.copy(alpha = 0.22f),
+                                                                style = Stroke(width = 14.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                                            )
+                                                            drawPath(
+                                                                path = path,
+                                                                color = trailColor.copy(alpha = 0.55f),
+                                                                style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                                            )
+                                                            drawPath(
+                                                                path = path,
+                                                                color = trailColor.copy(alpha = 0.95f),
+                                                                style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                                            )
+                                                            drawCircle(
+                                                                color = trailColor.copy(alpha = 0.9f),
+                                                                radius = 5.5.dp.toPx(),
+                                                                center = glideTrail.last()
+                                                            )
+                                                        }
+                                                    }
+                                                    }
                                                 }
                                             }
                                         }

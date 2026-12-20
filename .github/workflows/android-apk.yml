@@ -77,7 +77,7 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: berrytype-v0.0.24-release-apk
+          name: berrytype-v0.0.27-release-apk
           path: android/app/build/outputs/apk/release/app-release.apk
 
       - name: Publish APK Release
@@ -85,6 +85,6 @@ jobs:
         continue-on-error: true
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v0.0.24-b${{ github.run_number }}
-          name: BerryType v0.0.24 (build ${{ github.run_number }})
+          tag_name: v0.0.27-b${{ github.run_number }}
+          name: BerryType v0.0.27 (build ${{ github.run_number }})
           files: android/app/build/outputs/apk/release/app-release.apk

@@ -97,6 +97,17 @@ import {
   type MonetSeedId,
   type ThemeVariant,
 } from './theme/materialYou';
+import {
+  applyBackupToState,
+  buildBackupFilename,
+  buildBackupPayload,
+  parseAndValidateBackup,
+  serializeBackup,
+  summarizeBackup,
+  type BackupCounts,
+  type BackupImportMode,
+} from './engine/backup';
+import { APP_VERSION } from './data/appVersion';
 
 type ActiveView = 'studio' | 'ime';
 type MobileTab = 'phone' | 'controls';
@@ -444,6 +455,18 @@ export default function App() {
     replaceStart: number;
     replaceEnd: number;
     expectedText: string;
+  } | null>(null);
+  const pendingGlideUndoRef = useRef<{
+    expectedText: string;
+    expectedCursor: number;
+    prevText: string;
+    prevCursor: number;
+    insertedStart: number;
+    insertedEnd: number;
+    leadingSpace: string;
+    trailingSpace: string;
+    word: string;
+    prevWordBefore: string;
   } | null>(null);
   const pendingProgrammaticCursorRef = useRef<number | null>(null);
   const draftRef = useRef<string>(draft);
@@ -1109,6 +1132,7 @@ export default function App() {
     (char: string) => {
       lastSpaceTapRef.current = 0;
       pendingAutocorrectUndoRef.current = null;
+      pendingGlideUndoRef.current = null;
       const activeT9 = t9SessionRef.current;
       const curDraft = draftRef.current;
       let curPos = cursorPosRef.current;
@@ -1277,6 +1301,7 @@ export default function App() {
     }
 
     pendingAutocorrectUndoRef.current = null;
+    pendingGlideUndoRef.current = null;
     setSuppressedAutocorrectWord(null);
     const nextText = before + ' ' + after;
     setDraft(nextText);
@@ -1396,6 +1421,25 @@ export default function App() {
       }, 2200);
       return;
     }
+    const gUndo = pendingGlideUndoRef.current;
+    pendingGlideUndoRef.current = null;
+    if (
+      gUndo &&
+      curDraft === gUndo.expectedText &&
+      curPos === gUndo.expectedCursor
+    ) {
+      draftRef.current = gUndo.prevText;
+      cursorPosRef.current = gUndo.prevCursor;
+      setDraft(gUndo.prevText);
+      setProgrammaticCursor(gUndo.prevCursor);
+      setLastCorrectionNotice(`Жест отменён: «${gUndo.word}»`);
+      window.setTimeout(() => {
+        setLastCorrectionNotice((cur) =>
+          cur === `Жест отменён: «${gUndo.word}»` ? null : cur
+        );
+      }, 1800);
+      return;
+    }
     if (curPos <= 0) return;
     const { nextText, nextCursor } = deletePreviousGrapheme(curDraft, curPos);
     draftRef.current = nextText;
@@ -1422,6 +1466,7 @@ export default function App() {
     t9SessionRef.current = null;
     setT9Session(null);
     pendingAutocorrectUndoRef.current = null;
+    pendingGlideUndoRef.current = null;
     setSuppressedAutocorrectWord(null);
     const { nextText, nextCursor, deletedSegment } = deleteLastWord(
       draft,
@@ -1438,6 +1483,7 @@ export default function App() {
       lastSpaceTapRef.current = 0;
       lastT9PunctRef.current = null;
       pendingAutocorrectUndoRef.current = null;
+      pendingGlideUndoRef.current = null;
       setSuppressedAutocorrectWord(null);
 
       const activeT9 = t9SessionRef.current;
@@ -1495,6 +1541,112 @@ export default function App() {
       }));
     },
     [cursorPos, draft, inputPolicy.allowLearning, learnWord, recordBigram, setProgrammaticCursor]
+  );
+
+  const handleGlideCommit = useCallback(
+    (word: string, replacePrevious = false) => {
+      const clean = word.trim();
+      if (!clean) return;
+      lastSpaceTapRef.current = 0;
+      lastT9PunctRef.current = null;
+      pendingAutocorrectUndoRef.current = null;
+      setSuppressedAutocorrectWord(null);
+      t9SessionRef.current = null;
+      setT9Session(null);
+
+      const curDraft = draftRef.current;
+      const curPos = cursorPosRef.current;
+
+      const formatCase = (raw: string, mode: ShiftMode): string => {
+        if (mode === 'caps') return raw.toUpperCase();
+        if (mode === 'once') return raw.charAt(0).toUpperCase() + raw.slice(1);
+        return raw;
+      };
+
+      const prevGlide = pendingGlideUndoRef.current;
+      if (
+        replacePrevious &&
+        prevGlide &&
+        curDraft === prevGlide.expectedText &&
+        curPos === prevGlide.expectedCursor
+      ) {
+        const hadCap =
+          prevGlide.word.length > 0 &&
+          prevGlide.word[0] === prevGlide.word[0].toUpperCase() &&
+          prevGlide.word[0] !== prevGlide.word[0].toLowerCase();
+        const isAllCaps =
+          prevGlide.word.length > 1 &&
+          prevGlide.word === prevGlide.word.toUpperCase() &&
+          prevGlide.word !== prevGlide.word.toLowerCase();
+        const altWord = isAllCaps
+          ? clean.toUpperCase()
+          : hadCap
+            ? clean.charAt(0).toUpperCase() + clean.slice(1)
+            : clean;
+        const insertStr = prevGlide.leadingSpace + altWord + prevGlide.trailingSpace;
+        const nextText =
+          curDraft.slice(0, prevGlide.insertedStart) +
+          insertStr +
+          curDraft.slice(prevGlide.insertedEnd);
+        const nextCursor = prevGlide.insertedStart + insertStr.length;
+        draftRef.current = nextText;
+        cursorPosRef.current = nextCursor;
+        setDraft(nextText);
+        setProgrammaticCursor(nextCursor);
+        pendingGlideUndoRef.current = {
+          ...prevGlide,
+          expectedText: nextText,
+          expectedCursor: nextCursor,
+          insertedEnd: nextCursor,
+          word: altWord,
+        };
+        if (inputPolicy.allowLearning) {
+          learnWord(altWord);
+          recordBigram(prevGlide.prevWordBefore, altWord);
+        }
+        return;
+      }
+
+      const before = curDraft.slice(0, curPos);
+      const after = curDraft.slice(curPos);
+      const { word: prevBeforeInsert } = extractCurrentToken(before);
+      const finalWord = formatCase(clean, shiftMode);
+      const leadingSpace =
+        before.length > 0 && !/[\s([{«"“—\-/]$/.test(before) ? ' ' : '';
+      const trailingSpace = !after.startsWith(' ') ? ' ' : '';
+      const insertStr = leadingSpace + finalWord + trailingSpace;
+      const nextText = before + insertStr + after;
+      const nextCursor = curPos + insertStr.length;
+
+      draftRef.current = nextText;
+      cursorPosRef.current = nextCursor;
+      setDraft(nextText);
+      setProgrammaticCursor(nextCursor);
+      pendingGlideUndoRef.current = {
+        expectedText: nextText,
+        expectedCursor: nextCursor,
+        prevText: curDraft,
+        prevCursor: curPos,
+        insertedStart: curPos,
+        insertedEnd: nextCursor,
+        leadingSpace,
+        trailingSpace,
+        word: finalWord,
+        prevWordBefore: prevBeforeInsert,
+      };
+      if (shiftMode === 'once') {
+        setShiftMode('off');
+      }
+      if (inputPolicy.allowLearning) {
+        learnWord(finalWord);
+        recordBigram(prevBeforeInsert, finalWord);
+      }
+      setStats((s) => ({
+        ...s,
+        flicksAccepted: s.flicksAccepted + 1,
+      }));
+    },
+    [inputPolicy.allowLearning, learnWord, recordBigram, setProgrammaticCursor, shiftMode]
   );
 
   const handleT9DigitPress = useCallback(
@@ -2000,18 +2152,146 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'berrytype-github-project-v0.0.24.zip';
+      link.download = 'berrytype-github-project-v0.0.27.zip';
       document.body.appendChild(link);
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      showNotice('Архив berrytype-github-project-v0.0.24.zip загружен');
+      showNotice('Архив berrytype-github-project-v0.0.27.zip загружен');
     } catch {
       showNotice('Не удалось сформировать ZIP-архив');
     } finally {
       setExportingProject(false);
     }
   }, [exportingProject, showNotice]);
+
+  const handleExportBackup = useCallback((): BackupCounts => {
+    const payload = buildBackupPayload({
+      appVersion: APP_VERSION,
+      settings,
+      physicalEmulation,
+      keyboardHeight,
+      langSwitchMode,
+      soundEnabled,
+      themeMode,
+      monetSeed,
+      lang,
+      aiEnabled,
+      aiTone,
+      learnedWords,
+      learnedBigrams,
+      externalDictionaries,
+      textShortcuts,
+      quickPhrases: quickPhrasesByLang,
+      clipboardItems,
+    });
+    const json = serializeBackup(payload);
+    const filename = buildBackupFilename(APP_VERSION);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    showNotice(`Бэкап ${filename} сохранён`);
+    return summarizeBackup(payload);
+  }, [
+    aiEnabled,
+    aiTone,
+    clipboardItems,
+    externalDictionaries,
+    keyboardHeight,
+    lang,
+    langSwitchMode,
+    learnedBigrams,
+    learnedWords,
+    monetSeed,
+    physicalEmulation,
+    quickPhrasesByLang,
+    settings,
+    showNotice,
+    soundEnabled,
+    textShortcuts,
+    themeMode,
+  ]);
+
+  const handleImportBackup = useCallback(
+    (
+      rawJson: string,
+      mode: BackupImportMode
+    ): { ok: true; counts: BackupCounts } | { ok: false; error: string } => {
+      const parsed = parseAndValidateBackup(rawJson);
+      if (!parsed.ok) return parsed;
+      const next = applyBackupToState(
+        {
+          settings,
+          physicalEmulation,
+          keyboardHeight,
+          langSwitchMode,
+          soundEnabled,
+          themeMode,
+          monetSeed,
+          lang,
+          aiEnabled,
+          aiTone,
+          learnedWords,
+          learnedBigrams,
+          externalDictionaries,
+          textShortcuts,
+          quickPhrases: quickPhrasesByLang,
+          clipboardItems,
+        },
+        parsed.backup,
+        mode
+      );
+      setSettings(next.settings);
+      setPhysicalEmulation(next.physicalEmulation);
+      setKeyboardHeight(next.keyboardHeight);
+      setLangSwitchMode(next.langSwitchMode);
+      setSoundEnabled(next.soundEnabled);
+      if (next.themeMode !== 'system') {
+        setThemeMode(next.themeMode);
+      }
+      setMonetSeed(next.monetSeed);
+      setLang(next.lang);
+      setAiEnabled(next.aiEnabled);
+      setAiTone(next.aiTone);
+      setLearnedWords(next.learnedWords);
+      setLearnedBigrams(next.learnedBigrams);
+      setExternalDictionaries(next.externalDictionaries);
+      setTextShortcuts(next.textShortcuts);
+      setQuickPhrasesByLang(next.quickPhrases);
+      setClipboardItems(next.clipboardItems);
+      showNotice(
+        mode === 'replace'
+          ? 'Резервная копия восстановлена (замена)'
+          : 'Резервная копия объединена с текущими данными'
+      );
+      return { ok: true, counts: parsed.counts };
+    },
+    [
+      aiEnabled,
+      aiTone,
+      clipboardItems,
+      externalDictionaries,
+      keyboardHeight,
+      lang,
+      langSwitchMode,
+      learnedBigrams,
+      learnedWords,
+      monetSeed,
+      physicalEmulation,
+      quickPhrasesByLang,
+      settings,
+      showNotice,
+      soundEnabled,
+      textShortcuts,
+      themeMode,
+    ]
+  );
 
   const handleSendMessage = useCallback(() => {
     const trimmed = draft.trim();
@@ -3182,6 +3462,19 @@ export default function App() {
                       }}
                       enterAction={activeEnterAction}
                       onAcceptPrediction={handleAcceptPrediction}
+                      prevWord={prevWord}
+                      learnedWords={
+                        settings.userDictionaries && inputPolicy.allowUserDictionary
+                          ? learnedWords
+                          : []
+                      }
+                      externalWords={
+                        settings.userDictionaries && inputPolicy.allowUserDictionary
+                          ? activeExternalWords
+                          : []
+                      }
+                      learnedBigrams={activeLearnedBigrams}
+                      onGlideCommit={handleGlideCommit}
                       onCursorMove={handleCursorMove}
                       onCursorLineMove={handleCursorLineMove}
                       onCursorEdge={handleCursorEdge}
@@ -3302,6 +3595,21 @@ export default function App() {
                   onUpsertTextShortcut={handleUpsertTextShortcut}
                   onRemoveTextShortcut={handleRemoveTextShortcut}
                   onResetTextShortcuts={handleResetTextShortcuts}
+                  backupSummary={{
+                    learnedWordsCount: learnedWords.length,
+                    bigramsCount: Object.values(learnedBigrams).reduce(
+                      (acc, m) => acc + Object.keys(m).length,
+                      0
+                    ),
+                    externalDictionariesCount: externalDictionaries.length,
+                    textShortcutsCount: textShortcuts.length,
+                    pinnedClipboardCount: clipboardItems.filter((c) => c.pinned).length,
+                    quickPhrasesCount:
+                      (quickPhrasesByLang.ru?.length ?? 0) +
+                      (quickPhrasesByLang.en?.length ?? 0),
+                  }}
+                  onExportBackup={handleExportBackup}
+                  onImportBackup={handleImportBackup}
                 />
               </div>
             </div>

@@ -48,6 +48,7 @@ data class BerrySettings(
 
     // 2. Обратная связь по нажатию клавиш
     val hapticEnabled: Boolean = true,
+    val hapticFeedbackEnabled: Boolean = true,
     val hapticDurationMs: Int = 0, // 0 = системное по умолчанию
     val soundEnabled: Boolean = true,
     val soundVolume: Int = 8, // 1..10
@@ -71,7 +72,14 @@ data class BerrySettings(
     val geminiApiKey: String = "",
     val voiceMode: String = "smart", // "smart" | "gemini_audio"
     val xt9Enabled: Boolean = true,
-    val textShortcutsEnabled: Boolean = true
+    val textShortcutsEnabled: Boolean = true,
+    val glideTypingEnabled: Boolean = true,
+
+    // 6. Карточка предиктивного ввода
+    val flickChipFontSize: Int = 0, // 0 = авто, иначе 10..26 sp
+    val flickChipWidthPx: Int = 0, // 0 = авто, иначе 36..180 dp
+    val flickChipHeightPx: Int = 0, // 0 = авто, иначе 16..48 dp
+    val flickChipOutlined: Boolean = false
 )
 
 data class ExternalDictionary(
@@ -134,6 +142,7 @@ object BerryPrefs {
             userDictionaries = p.getBoolean("user_dictionaries", true),
             suggestContactNames = p.getBoolean("suggest_contact_names", true),
             hapticEnabled = p.getBoolean("haptic_enabled", true),
+            hapticFeedbackEnabled = p.getBoolean("haptic_feedback_enabled", true),
             hapticDurationMs = p.getInt("haptic_duration_ms", 0),
             soundEnabled = p.getBoolean("sound_enabled", true),
             soundVolume = p.getInt("sound_volume", 8).coerceIn(1, 10),
@@ -151,7 +160,12 @@ object BerryPrefs {
             geminiApiKey = p.getString("gemini_api_key", "") ?: "",
             voiceMode = p.getString("voice_mode", "smart")?.takeIf { it == "gemini_audio" } ?: "smart",
             xt9Enabled = p.getBoolean("xt9_enabled", true),
-            textShortcutsEnabled = p.getBoolean("text_shortcuts_enabled", true)
+            textShortcutsEnabled = p.getBoolean("text_shortcuts_enabled", true),
+            glideTypingEnabled = p.getBoolean("glide_typing_enabled", true),
+            flickChipFontSize = p.getInt("flick_chip_font_size", 0).let { if (it > 0) it.coerceIn(10, 26) else 0 },
+            flickChipWidthPx = p.getInt("flick_chip_width_dp", 0).let { if (it > 0) it.coerceIn(36, 180) else 0 },
+            flickChipHeightPx = p.getInt("flick_chip_height_dp", 0).let { if (it > 0) it.coerceIn(16, 48) else 0 },
+            flickChipOutlined = p.getBoolean("flick_chip_outlined", false)
         )
     }
 
@@ -170,6 +184,7 @@ object BerryPrefs {
             .putBoolean("user_dictionaries", s.userDictionaries)
             .putBoolean("suggest_contact_names", s.suggestContactNames)
             .putBoolean("haptic_enabled", s.hapticEnabled)
+            .putBoolean("haptic_feedback_enabled", s.hapticFeedbackEnabled)
             .putInt("haptic_duration_ms", s.hapticDurationMs)
             .putBoolean("sound_enabled", s.soundEnabled)
             .putInt("sound_volume", s.soundVolume.coerceIn(1, 10))
@@ -188,6 +203,11 @@ object BerryPrefs {
             .putString("voice_mode", if (s.voiceMode == "gemini_audio") "gemini_audio" else "smart")
             .putBoolean("xt9_enabled", s.xt9Enabled)
             .putBoolean("text_shortcuts_enabled", s.textShortcutsEnabled)
+            .putBoolean("glide_typing_enabled", s.glideTypingEnabled)
+            .putInt("flick_chip_font_size", if (s.flickChipFontSize > 0) s.flickChipFontSize.coerceIn(10, 26) else 0)
+            .putInt("flick_chip_width_dp", if (s.flickChipWidthPx > 0) s.flickChipWidthPx.coerceIn(36, 180) else 0)
+            .putInt("flick_chip_height_dp", if (s.flickChipHeightPx > 0) s.flickChipHeightPx.coerceIn(16, 48) else 0)
+            .putBoolean("flick_chip_outlined", s.flickChipOutlined)
             .apply()
     }
 
@@ -771,4 +791,413 @@ object BerryPrefs {
             .apply()
         return parsed
     }
+
+    fun countBackupSummary(context: Context): Triple<Int, Int, Int> {
+        val words = loadLearnedWords(context).size
+        val bigrams = loadLearnedBigrams(context).values.sumOf { it.size }
+        val pinned = loadClipboardEntries(context).count { it.pinned }
+        return Triple(words, bigrams, pinned)
+    }
+
+    fun exportBackupJson(context: Context, appVersion: String): Pair<String, String> {
+        val s = loadSettings(context)
+        val settingsObj = JSONObject().apply {
+            put("autoCorrect", s.autoCorrect)
+            put("autoCapitalize", s.autoCapitalize)
+            put("doubleSpacePeriod", s.doubleSpacePeriod)
+            put("emojiPrediction", s.emojiPrediction)
+            put("userDictionaries", s.userDictionaries)
+            put("suggestContactNames", s.suggestContactNames)
+            put("xt9Enabled", s.xt9Enabled)
+            put("hapticEnabled", s.hapticEnabled)
+            put("hapticFeedbackEnabled", s.hapticFeedbackEnabled)
+            put("hapticDurationMs", s.hapticDurationMs)
+            put("soundEnabled", s.soundEnabled)
+            put("soundVolume", s.soundVolume.coerceIn(1, 10))
+            put("keyMagnification", s.keyMagnification)
+            put("popupDismissDelayMs", s.popupDismissDelayMs)
+            put("showQuickModesBar", s.showQuickModesBar)
+            put("swipeExtensionsEnabled", s.swipeExtensionsEnabled)
+            put("numberRowEnabled", s.numberRowEnabled)
+            put("oneHandedMode", s.oneHandedMode)
+            put("swipeSensitivity", s.swipeSensitivity)
+            put("keyboardLayoutMode", s.keyboardLayoutMode)
+            put("textShortcutsEnabled", s.textShortcutsEnabled)
+            put("glideTypingEnabled", s.glideTypingEnabled)
+            put("flickChipFontSize", s.flickChipFontSize)
+            put("flickChipWidthPx", s.flickChipWidthPx)
+            put("flickChipHeightPx", s.flickChipHeightPx)
+            put("flickChipOutlined", s.flickChipOutlined)
+            put("physicalEmulation", s.physicalEmulation)
+            put("keyboardHeightPercent", s.keyboardHeightPercent.coerceIn(80, 130))
+            put("langSwitchMode", s.langSwitchMode.id)
+            put("themeMode", s.themeMode.id)
+            put("monetSeed", s.monetSeed.id)
+            put("isRussian", s.isRussian)
+            put("aiEnabled", s.aiEnabled)
+            put("aiTone", s.aiTone)
+            put("voiceMode", s.voiceMode)
+            put("githubRepo", s.githubRepo)
+        }
+        val words = loadLearnedWords(context)
+        val bigrams = loadLearnedBigrams(context)
+        val bigramsObj = JSONObject()
+        var bigramTotal = 0
+        for ((prev, nextMap) in bigrams) {
+            val child = JSONObject()
+            for ((nw, cnt) in nextMap) {
+                child.put(nw, cnt)
+                bigramTotal++
+            }
+            bigramsObj.put(prev, child)
+        }
+        val dicts = loadExternalDictionaries(context)
+        val dictsArr = JSONArray()
+        for (dict in dicts) {
+            dictsArr.put(JSONObject().apply {
+                put("id", dict.id)
+                put("name", dict.name)
+                put("lang", dict.lang)
+                put("enabled", dict.enabled)
+                put("sourceType", dict.sourceType)
+                put("words", JSONArray(dict.words))
+            })
+        }
+        val shortcuts = loadTextShortcuts(context)
+        val shortcutsArr = JSONArray()
+        for (sc in shortcuts) {
+            shortcutsArr.put(JSONObject().apply {
+                put("id", sc.id)
+                put("trigger", sc.trigger)
+                put("replacement", sc.replacement)
+            })
+        }
+        val ruPhrases = loadQuickPhrases(context, true)
+        val enPhrases = loadQuickPhrases(context, false)
+        val phrasesObj = JSONObject().apply {
+            put("ru", JSONArray(ruPhrases))
+            put("en", JSONArray(enPhrases))
+        }
+        val pinned = loadClipboardEntries(context).filter { it.pinned }.map { it.text }
+        val root = JSONObject().apply {
+            put("format", "berrytype-backup")
+            put("schemaVersion", 1)
+            put("appVersion", appVersion)
+            put("exportedAt", java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US).apply {
+                timeZone = java.util.TimeZone.getTimeZone("UTC")
+            }.format(java.util.Date()))
+            put("settings", settingsObj)
+            put("learnedWords", JSONArray(words))
+            put("learnedBigrams", bigramsObj)
+            put("externalDictionaries", dictsArr)
+            put("textShortcuts", shortcutsArr)
+            put("quickPhrases", phrasesObj)
+            put("pinnedClipboard", JSONArray(pinned))
+        }
+        val summary = "Сохранено: слов ${words.size}, биграмм $bigramTotal, словарей ${dicts.size}, сокращений ${shortcuts.size}, шаблонов ${pinned.size}."
+        return root.toString(2) to summary
+    }
+
+    fun importBackupJson(context: Context, rawJson: String, merge: Boolean): Pair<Boolean, String> {
+        if (rawJson.isBlank()) return false to "Файл резервной копии пуст."
+        val root = runCatching { JSONObject(rawJson) }.getOrNull()
+            ?: return false to "Некорректный JSON-файл резервной копии."
+        if (root.optString("format", "") != "berrytype-backup") {
+            return false to "Этот файл не является резервной копией BerryType."
+        }
+        val schemaVersion = root.optInt("schemaVersion", -1)
+        if (schemaVersion != 1) {
+            return false to "Неподдерживаемая версия схемы резервной копии ($schemaVersion)."
+        }
+
+        // Preserve existing Gemini API key — never imported from backup files
+        val curS = loadSettings(context)
+        val sObj = root.optJSONObject("settings")
+        val nextSettings = if (sObj != null) {
+            fun optBool(k: String, def: Boolean) = if (sObj.has(k) && !sObj.isNull(k)) sObj.optBoolean(k, def) else def
+            fun optIntSafe(k: String, def: Int) = if (sObj.has(k) && !sObj.isNull(k)) sObj.optInt(k, def) else def
+            fun optDim(k: String, min: Int, max: Int, def: Int): Int {
+                if (!sObj.has(k) || sObj.isNull(k)) return def
+                val n = sObj.optInt(k, def)
+                return if (n <= 0) 0 else n.coerceIn(min, max)
+            }
+            val seedStr = sObj.optString("monetSeed", curS.monetSeed.id)
+            val themeStr = sObj.optString("themeMode", curS.themeMode.id)
+            val switchStr = sObj.optString("langSwitchMode", curS.langSwitchMode.id)
+            val oneHandStr = sObj.optString("oneHandedMode", curS.oneHandedMode)
+            val sensStr = sObj.optString("swipeSensitivity", curS.swipeSensitivity)
+            val layoutStr = sObj.optString("keyboardLayoutMode", curS.keyboardLayoutMode)
+            val toneStr = sObj.optString("aiTone", curS.aiTone)
+            val voiceStr = sObj.optString("voiceMode", curS.voiceMode)
+            val repoStr = sObj.optString("githubRepo", "").trim().take(120)
+            curS.copy(
+                monetSeed = MonetSeed.entries.find { it.id == seedStr } ?: curS.monetSeed,
+                themeMode = ThemeMode.entries.find { it.id == themeStr } ?: curS.themeMode,
+                physicalEmulation = optBool("physicalEmulation", curS.physicalEmulation),
+                keyboardHeightPercent = optIntSafe("keyboardHeightPercent", curS.keyboardHeightPercent).coerceIn(80, 130),
+                langSwitchMode = LangSwitchMode.entries.find { it.id == switchStr } ?: curS.langSwitchMode,
+                isRussian = optBool("isRussian", curS.isRussian),
+                autoCorrect = optBool("autoCorrect", curS.autoCorrect),
+                autoCapitalize = optBool("autoCapitalize", curS.autoCapitalize),
+                doubleSpacePeriod = optBool("doubleSpacePeriod", curS.doubleSpacePeriod),
+                emojiPrediction = optBool("emojiPrediction", curS.emojiPrediction),
+                userDictionaries = optBool("userDictionaries", curS.userDictionaries),
+                suggestContactNames = optBool("suggestContactNames", curS.suggestContactNames),
+                hapticEnabled = optBool("hapticEnabled", curS.hapticEnabled),
+                hapticFeedbackEnabled = optBool("hapticFeedbackEnabled", curS.hapticFeedbackEnabled),
+                hapticDurationMs = optIntSafe("hapticDurationMs", curS.hapticDurationMs).coerceIn(0, 150),
+                soundEnabled = optBool("soundEnabled", curS.soundEnabled),
+                soundVolume = optIntSafe("soundVolume", curS.soundVolume).coerceIn(1, 10),
+                keyMagnification = optBool("keyMagnification", curS.keyMagnification),
+                popupDismissDelayMs = optIntSafe("popupDismissDelayMs", curS.popupDismissDelayMs).coerceIn(0, 500),
+                showQuickModesBar = optBool("showQuickModesBar", curS.showQuickModesBar),
+                swipeExtensionsEnabled = optBool("swipeExtensionsEnabled", curS.swipeExtensionsEnabled),
+                numberRowEnabled = optBool("numberRowEnabled", curS.numberRowEnabled),
+                oneHandedMode = if (oneHandStr == "left" || oneHandStr == "right" || oneHandStr == "off") oneHandStr else curS.oneHandedMode,
+                swipeSensitivity = if (sensStr == "low" || sensStr == "medium" || sensStr == "high") sensStr else curS.swipeSensitivity,
+                keyboardLayoutMode = if (layoutStr == "t9" || layoutStr == "qwerty") layoutStr else curS.keyboardLayoutMode,
+                githubRepo = if (repoStr.isNotBlank()) repoStr else curS.githubRepo,
+                aiEnabled = optBool("aiEnabled", curS.aiEnabled),
+                aiTone = if (toneStr == "casual" || toneStr == "work" || toneStr == "concise") toneStr else curS.aiTone,
+                voiceMode = if (voiceStr == "smart" || voiceStr == "gemini_audio") voiceStr else curS.voiceMode,
+                xt9Enabled = optBool("xt9Enabled", curS.xt9Enabled),
+                textShortcutsEnabled = optBool("textShortcutsEnabled", curS.textShortcutsEnabled),
+                glideTypingEnabled = optBool("glideTypingEnabled", curS.glideTypingEnabled),
+                flickChipFontSize = optDim("flickChipFontSize", 10, 26, curS.flickChipFontSize),
+                flickChipWidthPx = optDim("flickChipWidthPx", 36, 180, curS.flickChipWidthPx),
+                flickChipHeightPx = optDim("flickChipHeightPx", 16, 48, curS.flickChipHeightPx),
+                flickChipOutlined = optBool("flickChipOutlined", curS.flickChipOutlined)
+            )
+        } else curS
+
+        // Parse learned words
+        val incomingWords = mutableListOf<String>()
+        val wArr = root.optJSONArray("learnedWords")
+        if (wArr != null) {
+            val seen = HashSet<String>()
+            for (i in 0 until wArr.length()) {
+                val w = wArr.optString(i, "").trim().lowercase()
+                if (w.length in 2..64 && !w.contains(' ') && seen.add(w)) {
+                    incomingWords.add(w)
+                    if (incomingWords.size >= 500) break
+                }
+            }
+        }
+        val finalWords = if (merge) {
+            val seen = LinkedHashSet<String>()
+            for (w in incomingWords) seen.add(w)
+            for (w in loadLearnedWords(context)) seen.add(w.lowercase())
+            seen.take(500)
+        } else incomingWords
+
+        // Parse learned bigrams
+        val incomingBigrams = LinkedHashMap<String, MutableMap<String, Int>>()
+        val bObj = root.optJSONObject("learnedBigrams")
+        if (bObj != null) {
+            val keys = bObj.keys()
+            while (keys.hasNext() && incomingBigrams.size < 200) {
+                val prev = keys.next().trim().lowercase()
+                if (prev.length < 2 || prev.contains(' ')) continue
+                val child = bObj.optJSONObject(prev) ?: continue
+                val pairs = mutableListOf<Pair<String, Int>>()
+                val cKeys = child.keys()
+                while (cKeys.hasNext()) {
+                    val nw = cKeys.next().trim().lowercase()
+                    val cnt = child.optInt(nw, 0).coerceAtMost(9999)
+                    if (nw.length >= 2 && !nw.contains(' ') && cnt > 0) {
+                        pairs.add(nw to cnt)
+                    }
+                }
+                if (pairs.isNotEmpty()) {
+                    val top = pairs.sortedByDescending { it.second }.take(12)
+                    val bucket = LinkedHashMap<String, Int>()
+                    for ((nw, cnt) in top) bucket[nw] = cnt
+                    incomingBigrams[prev] = bucket
+                }
+            }
+        }
+        val finalBigrams = LinkedHashMap<String, Map<String, Int>>()
+        if (merge) {
+            val existing = loadLearnedBigrams(context)
+            val allKeys = LinkedHashSet<String>().apply {
+                addAll(existing.keys)
+                addAll(incomingBigrams.keys)
+            }
+            for (prev in allKeys) {
+                if (finalBigrams.size >= 200) break
+                val merged = LinkedHashMap<String, Int>()
+                existing[prev]?.let { merged.putAll(it) }
+                incomingBigrams[prev]?.forEach { (nw, cnt) ->
+                    merged[nw] = maxOf(merged[nw] ?: 0, cnt)
+                }
+                val top = merged.entries.sortedByDescending { it.value }.take(12)
+                if (top.isNotEmpty()) {
+                    val map = LinkedHashMap<String, Int>()
+                    for (e in top) map[e.key] = e.value
+                    finalBigrams[prev] = map
+                }
+            }
+        } else {
+            finalBigrams.putAll(incomingBigrams)
+        }
+        val bigramJson = JSONObject()
+        var bigramTotal = 0
+        for ((prev, nextMap) in finalBigrams) {
+            val child = JSONObject()
+            for ((nw, cnt) in nextMap) {
+                child.put(nw, cnt)
+                bigramTotal++
+            }
+            bigramJson.put(prev, child)
+        }
+
+        // Parse external dictionaries
+        val incomingDicts = mutableListOf<ExternalDictionary>()
+        val dArr = root.optJSONArray("externalDictionaries")
+        if (dArr != null) {
+            val seenIds = HashSet<String>()
+            for (i in 0 until dArr.length()) {
+                if (incomingDicts.size >= 20) break
+                val obj = dArr.optJSONObject(i) ?: continue
+                val name = obj.optString("name", "").trim().take(80)
+                if (name.isEmpty()) continue
+                val rawId = obj.optString("id", "").trim()
+                val id = if (rawId.isNotEmpty() && !seenIds.contains(rawId)) rawId else "ext-backup-${i + 1}"
+                if (!seenIds.add(id)) continue
+                val langRaw = obj.optString("lang", "all")
+                val lang = if (langRaw == "ru" || langRaw == "en" || langRaw == "all") langRaw else "all"
+                val srcRaw = obj.optString("sourceType", "custom")
+                val src = if (srcRaw == "file" || srcRaw == "url" || srcRaw == "custom" || srcRaw == "pack") srcRaw else "custom"
+                val dwArr = obj.optJSONArray("words") ?: continue
+                val dwList = mutableListOf<String>()
+                val wSeen = HashSet<String>()
+                for (j in 0 until dwArr.length()) {
+                    val w = dwArr.optString(j, "").trim().lowercase()
+                    if (w.length in 2..64 && !w.contains(' ') && wSeen.add(w)) {
+                        dwList.add(w)
+                        if (dwList.size >= 5000) break
+                    }
+                }
+                if (dwList.isEmpty()) continue
+                incomingDicts.add(
+                    ExternalDictionary(
+                        id = id,
+                        name = name,
+                        lang = lang,
+                        enabled = obj.optBoolean("enabled", true),
+                        words = dwList,
+                        sourceType = src
+                    )
+                )
+            }
+        }
+        val finalDicts = if (merge) {
+            val byId = LinkedHashMap<String, ExternalDictionary>()
+            for (d in loadExternalDictionaries(context)) byId[d.id] = d
+            for (d in incomingDicts) {
+                val matchByName = byId.values.firstOrNull { it.name.equals(d.name, ignoreCase = true) }
+                if (byId.containsKey(d.id)) {
+                    byId[d.id] = d
+                } else if (matchByName != null) {
+                    byId[matchByName.id] = d.copy(id = matchByName.id)
+                } else {
+                    byId[d.id] = d
+                }
+            }
+            byId.values.take(20)
+        } else incomingDicts
+
+        // Parse text shortcuts
+        val incomingShortcuts = mutableListOf<TextShortcut>()
+        val scArr = root.optJSONArray("textShortcuts")
+        if (scArr != null) {
+            val seenTr = HashSet<String>()
+            for (i in 0 until scArr.length()) {
+                val obj = scArr.optJSONObject(i) ?: continue
+                val trigger = normalizeShortcutTrigger(obj.optString("trigger", ""))
+                val replacement = obj.optString("replacement", "").trim().take(500)
+                if (trigger.isEmpty() || replacement.isEmpty() || !seenTr.add(trigger)) continue
+                val id = obj.optString("id", "").trim().ifBlank { "sc-$trigger" }
+                incomingShortcuts.add(TextShortcut(id = id, trigger = trigger, replacement = replacement))
+                if (incomingShortcuts.size >= 200) break
+            }
+        }
+        val finalShortcuts = if (merge) {
+            val byTr = LinkedHashMap<String, TextShortcut>()
+            for (sc in loadTextShortcuts(context)) byTr[sc.trigger.lowercase()] = sc
+            for (sc in incomingShortcuts) byTr[sc.trigger.lowercase()] = sc
+            byTr.values.take(200)
+        } else incomingShortcuts
+
+        // Parse quick phrases
+        val qObj = root.optJSONObject("quickPhrases")
+        fun parsePhrases(key: String): List<String> {
+            val arr = qObj?.optJSONArray(key) ?: return emptyList()
+            val out = mutableListOf<String>()
+            val seen = HashSet<String>()
+            for (i in 0 until arr.length()) {
+                val p = arr.optString(i, "").trim().take(500)
+                if (p.isNotEmpty() && seen.add(p)) {
+                    out.add(p)
+                    if (out.size >= 50) break
+                }
+            }
+            return out
+        }
+        val inRu = parsePhrases("ru")
+        val inEn = parsePhrases("en")
+        val finalRu = if (merge) {
+            val seen = LinkedHashSet<String>()
+            seen.addAll(loadQuickPhrases(context, true))
+            seen.addAll(inRu)
+            seen.take(50)
+        } else if (inRu.isNotEmpty()) inRu else loadQuickPhrases(context, true)
+        val finalEn = if (merge) {
+            val seen = LinkedHashSet<String>()
+            seen.addAll(loadQuickPhrases(context, false))
+            seen.addAll(inEn)
+            seen.take(50)
+        } else if (inEn.isNotEmpty()) inEn else loadQuickPhrases(context, false)
+
+        // Parse pinned clipboard templates (preserve unpinned local clipboard entries)
+        val incomingPinned = mutableListOf<String>()
+        val pinArr = root.optJSONArray("pinnedClipboard")
+        if (pinArr != null) {
+            val seen = HashSet<String>()
+            for (i in 0 until pinArr.length()) {
+                val txt = pinArr.optString(i, "").trim().take(2000)
+                if (txt.isNotEmpty() && seen.add(txt)) {
+                    incomingPinned.add(txt)
+                    if (incomingPinned.size >= 100) break
+                }
+            }
+        }
+        val curClip = loadClipboardEntries(context)
+        val unpinnedLocal = curClip.filter { !it.pinned }
+        val finalPinned = if (merge) {
+            val seen = LinkedHashSet<String>()
+            for (e in curClip) if (e.pinned) seen.add(e.text.trim())
+            for (t in incomingPinned) seen.add(t)
+            seen.take(100)
+        } else incomingPinned
+        val pinnedSet = finalPinned.toHashSet()
+        val finalClip = finalPinned.map { ClipboardEntry(it, pinned = true) } +
+            unpinnedLocal.filter { !pinnedSet.contains(it.text) }
+
+        // Save everything cleanly
+        saveSettings(context, nextSettings)
+        saveExternalDictionaries(context, finalDicts)
+        saveTextShortcuts(context, finalShortcuts)
+        saveQuickPhrases(context, true, finalRu)
+        saveQuickPhrases(context, false, finalEn)
+        saveClipboardEntries(context, finalClip)
+        prefs(context).edit()
+            .putString("learned_words", finalWords.joinToString(SEP))
+            .putString("learned_bigrams_json", bigramJson.toString())
+            .apply()
+
+        val modeLabel = if (merge) "объединение" else "замена"
+        return true to "Импорт ($modeLabel): слов ${finalWords.size}, биграмм $bigramTotal, словарей ${finalDicts.size}, сокращений ${finalShortcuts.size}, шаблонов ${finalPinned.size}."
+    }
 }
+

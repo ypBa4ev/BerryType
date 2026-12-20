@@ -12,6 +12,8 @@ import {
   FolderGit2,
   CheckCircle2,
   Download,
+  Upload,
+  ShieldCheck,
   Palette,
   Sun,
   Moon,
@@ -19,7 +21,16 @@ import {
   VolumeX,
   SlidersHorizontal,
 } from 'lucide-react';
-import type { KeyboardSettings } from '../engine/keyboardSettings';
+import {
+  FLICK_CHIP_FONT_MAX,
+  FLICK_CHIP_FONT_MIN,
+  FLICK_CHIP_HEIGHT_MAX,
+  FLICK_CHIP_HEIGHT_MIN,
+  FLICK_CHIP_WIDTH_MAX,
+  FLICK_CHIP_WIDTH_MIN,
+  resolveFlickChipMetrics,
+  type KeyboardSettings,
+} from '../engine/keyboardSettings';
 import type { ExternalDictionary } from '../engine/userDictionary';
 import {
   computeKeyboardMetrics,
@@ -43,6 +54,7 @@ import {
   normalizeGithubRepo,
 } from '../data/appVersion';
 import type { TextShortcut } from '../engine/textShortcuts';
+import type { BackupCounts, BackupImportMode } from '../engine/backup';
 import { DictionaryManagerPanel } from './DictionaryManagerPanel';
 import { TextShortcutsPanel } from './TextShortcutsPanel';
 
@@ -100,6 +112,12 @@ interface BlackBerrySettingsCardProps {
   onUpsertTextShortcut: (trigger: string, replacement: string) => string | null;
   onRemoveTextShortcut: (id: string) => void;
   onResetTextShortcuts: () => void;
+  backupSummary: Omit<BackupCounts, 'settingsCount'>;
+  onExportBackup: () => BackupCounts;
+  onImportBackup: (
+    rawJson: string,
+    mode: BackupImportMode
+  ) => { ok: true; counts: BackupCounts } | { ok: false; error: string };
 }
 
 interface ToggleRowProps {
@@ -201,8 +219,17 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
   onUpsertTextShortcut,
   onRemoveTextShortcut,
   onResetTextShortcuts,
+  backupSummary,
+  onExportBackup,
+  onImportBackup,
 }) => {
   const [tab, setTab] = useState<SettingsTab>('prediction');
+  const [backupMode, setBackupMode] = useState<BackupImportMode>('merge');
+  const [backupStatus, setBackupStatus] = useState<{
+    kind: 'idle' | 'ok' | 'error';
+    message: string;
+  }>({ kind: 'idle', message: '' });
+  const backupFileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [githubRepo, setGithubRepo] = useState<string>(() => {
     try {
       return localStorage.getItem('berrytype_github_repo') || DEFAULT_GITHUB_REPO;
@@ -470,40 +497,58 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
           />
 
           <div
-            className={`py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+            className={`pl-3 border-l-2 border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800 ${
               !settings.hapticEnabled ? 'opacity-45 pointer-events-none' : ''
             }`}
           >
-            <div>
-              <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                Продолжительность вибрации
+            <SettingsToggleRow
+              label="Haptic-вибросигнал"
+              description="Короткий системный тактильный отклик"
+              checked={settings.hapticFeedbackEnabled}
+              disabled={!settings.hapticEnabled}
+              onToggle={() =>
+                onUpdateSetting(
+                  'hapticFeedbackEnabled',
+                  !settings.hapticFeedbackEnabled
+                )
+              }
+              accentColor={activeTokens.primary}
+              darkMode={darkMode}
+            />
+
+            <div className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                  Продолжительность вибрации
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  {settings.hapticDurationMs === 0
+                    ? 'Системное по умолчанию'
+                    : `${settings.hapticDurationMs} мс`}
+                </div>
               </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                {settings.hapticDurationMs === 0
-                  ? 'Системное по умолчанию'
-                  : `${settings.hapticDurationMs} мс`}
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 self-start sm:self-auto">
+                {[
+                  { val: 0, label: 'По умолч.' },
+                  { val: 10, label: '10 мс' },
+                  { val: 20, label: '20 мс' },
+                  { val: 35, label: '35 мс' },
+                ].map((opt) => (
+                  <button
+                    key={opt.val}
+                    type="button"
+                    disabled={!settings.hapticEnabled}
+                    onClick={() => onUpdateSetting('hapticDurationMs', opt.val)}
+                    className={`px-2 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                      settings.hapticDurationMs === opt.val
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-50 shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
               </div>
-            </div>
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 self-start sm:self-auto">
-              {[
-                { val: 0, label: 'По умолч.' },
-                { val: 10, label: '10 мс' },
-                { val: 20, label: '20 мс' },
-                { val: 35, label: '35 мс' },
-              ].map((opt) => (
-                <button
-                  key={opt.val}
-                  type="button"
-                  onClick={() => onUpdateSetting('hapticDurationMs', opt.val)}
-                  className={`px-2 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                    settings.hapticDurationMs === opt.val
-                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-50 shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
             </div>
           </div>
 
@@ -636,6 +681,16 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
               ))}
             </div>
           </div>
+          <SettingsToggleRow
+            label="Непрерывный ввод свайпом (Glide Typing)"
+            description="Ввод слов скольжением пальца по буквам поверх XT9 (удаление слова свайпом влево — с Backspace)"
+            checked={settings.glideTypingEnabled}
+            onToggle={() =>
+              onUpdateSetting('glideTypingEnabled', !settings.glideTypingEnabled)
+            }
+            accentColor={activeTokens.primary}
+            darkMode={darkMode}
+          />
           <SettingsToggleRow
             label="Постоянный верхний ряд цифр (1–0)"
             description="Закрепить компактный ряд цифр над буквами без свайпа вниз"
@@ -1023,6 +1078,206 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
               </div>
             </div>
 
+            {/* Floating Prediction Card Appearance & Size Controls */}
+            {(() => {
+              const previewChip = resolveFlickChipMetrics(
+                settings,
+                heightMetrics.flickFontPx
+              );
+              const hasCustomChip =
+                settings.flickChipFontSize > 0 ||
+                settings.flickChipWidthPx > 0 ||
+                settings.flickChipHeightPx > 0 ||
+                settings.flickChipOutlined;
+              const chipAccent = activeTokens.flickBg;
+              return (
+                <div
+                  data-testid="flick-chip-settings"
+                  className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                        Карточка предиктивного ввода
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">
+                        Размер шрифта, габариты и контурный режим плашки над клавишей
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div
+                        data-testid="flick-chip-preview"
+                        className="flex items-center justify-center min-h-[34px] px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700"
+                        style={{ backgroundColor: activeTokens.keyboardBg }}
+                      >
+                        <div
+                          className={`inline-flex items-center justify-center rounded-[6px] font-semibold leading-none whitespace-nowrap text-center ${
+                            previewChip.widthPx ? 'px-[4px] overflow-hidden' : 'px-[8px]'
+                          } ${previewChip.heightPx ? 'py-0' : 'py-[2px]'} ${
+                            previewChip.outlined ? 'shadow-none border-[1.5px]' : 'shadow'
+                          }`}
+                          style={{
+                            fontSize: `${previewChip.fontSizePx}px`,
+                            width: previewChip.widthPx ? `${previewChip.widthPx}px` : undefined,
+                            height: previewChip.heightPx ? `${previewChip.heightPx}px` : undefined,
+                            backgroundColor: previewChip.outlined ? 'transparent' : chipAccent,
+                            borderColor: previewChip.outlined ? chipAccent : undefined,
+                            color: previewChip.outlined ? chipAccent : activeTokens.flickText,
+                          }}
+                        >
+                          <span className={previewChip.widthPx ? 'truncate max-w-full' : undefined}>
+                            Привет
+                          </span>
+                        </div>
+                      </div>
+
+                      {hasCustomChip && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onUpdateSetting('flickChipFontSize', 0);
+                            onUpdateSetting('flickChipWidthPx', 0);
+                            onUpdateSetting('flickChipHeightPx', 0);
+                            onUpdateSetting('flickChipOutlined', false);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                        >
+                          Сбросить
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <SettingsToggleRow
+                    label="Прозрачная карточка (только рамка)"
+                    description="Убирает заливку и тень, оставляя контур и читаемый текст"
+                    checked={settings.flickChipOutlined}
+                    onToggle={() =>
+                      onUpdateSetting(
+                        'flickChipOutlined',
+                        !settings.flickChipOutlined
+                      )
+                    }
+                    accentColor={activeTokens.primary}
+                    darkMode={darkMode}
+                  />
+
+                  <div className="space-y-2.5">
+                    {/* Font size */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-slate-800 dark:text-slate-200">
+                          Размер шрифта
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                            {settings.flickChipFontSize > 0
+                              ? `${previewChip.fontSizePx} px`
+                              : `Авто (${heightMetrics.flickFontPx} px)`}
+                          </span>
+                          {settings.flickChipFontSize > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => onUpdateSetting('flickChipFontSize', 0)}
+                              className="px-1.5 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                            >
+                              Авто
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        min={FLICK_CHIP_FONT_MIN}
+                        max={FLICK_CHIP_FONT_MAX}
+                        step={1}
+                        value={previewChip.fontSizePx}
+                        onChange={(e) =>
+                          onUpdateSetting('flickChipFontSize', Number(e.target.value))
+                        }
+                        aria-label="Размер шрифта карточки предиктивного ввода"
+                        className="w-full h-2 rounded-lg appearance-none cursor-pointer bg-slate-200 dark:bg-slate-700"
+                        style={{ accentColor: activeTokens.primary }}
+                      />
+                    </div>
+
+                    {/* Width / Length */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-slate-800 dark:text-slate-200">
+                          Длина карточки
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                            {previewChip.widthPx ? `${previewChip.widthPx} px` : 'Авто'}
+                          </span>
+                          {previewChip.widthPx && (
+                            <button
+                              type="button"
+                              onClick={() => onUpdateSetting('flickChipWidthPx', 0)}
+                              className="px-1.5 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                            >
+                              Авто
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        min={FLICK_CHIP_WIDTH_MIN}
+                        max={FLICK_CHIP_WIDTH_MAX}
+                        step={4}
+                        value={previewChip.widthPx ?? 84}
+                        onChange={(e) =>
+                          onUpdateSetting('flickChipWidthPx', Number(e.target.value))
+                        }
+                        aria-label="Длина карточки предиктивного ввода"
+                        className="w-full h-2 rounded-lg appearance-none cursor-pointer bg-slate-200 dark:bg-slate-700"
+                        style={{ accentColor: activeTokens.primary }}
+                      />
+                    </div>
+
+                    {/* Height */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-slate-800 dark:text-slate-200">
+                          Высота карточки
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                            {previewChip.heightPx ? `${previewChip.heightPx} px` : 'Авто'}
+                          </span>
+                          {previewChip.heightPx && (
+                            <button
+                              type="button"
+                              onClick={() => onUpdateSetting('flickChipHeightPx', 0)}
+                              className="px-1.5 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                            >
+                              Авто
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        min={FLICK_CHIP_HEIGHT_MIN}
+                        max={FLICK_CHIP_HEIGHT_MAX}
+                        step={2}
+                        value={previewChip.heightPx ?? 22}
+                        onChange={(e) =>
+                          onUpdateSetting('flickChipHeightPx', Number(e.target.value))
+                        }
+                        aria-label="Высота карточки предиктивного ввода"
+                        className="w-full h-2 rounded-lg appearance-none cursor-pointer bg-slate-200 dark:bg-slate-700"
+                        style={{ accentColor: activeTokens.primary }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Language Switch Mode Selector */}
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
@@ -1298,6 +1553,159 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
               )}
             </div>
           )}
+
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  <ShieldCheck
+                    className="w-4 h-4 shrink-0"
+                    style={{ color: activeTokens.primary }}
+                    aria-hidden="true"
+                  />
+                  <span>Резервная копия (JSON)</span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                  Локальный перенос настроек, словаря, биграмм, сокращений, фраз и закреплённых шаблонов без облака.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 text-center text-[11px]">
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-2 py-1.5">
+                <div className="font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  {backupSummary.learnedWordsCount}
+                </div>
+                <div className="text-slate-500 dark:text-slate-400">личных слов</div>
+              </div>
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-2 py-1.5">
+                <div className="font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  {backupSummary.bigramsCount}
+                </div>
+                <div className="text-slate-500 dark:text-slate-400">биграмм</div>
+              </div>
+              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-2 py-1.5">
+                <div className="font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  {backupSummary.pinnedClipboardCount}
+                </div>
+                <div className="text-slate-500 dark:text-slate-400">шаблонов</div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="text-slate-600 dark:text-slate-300">
+                Режим импорта:
+              </span>
+              <div className="inline-flex rounded-xl p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                {(
+                  [
+                    { id: 'merge', label: 'Объединить' },
+                    { id: 'replace', label: 'Заменить' },
+                  ] as const
+                ).map((opt) => {
+                  const active = backupMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`backup-mode-${opt.id}`}
+                      onClick={() => setBackupMode(opt.id)}
+                      aria-pressed={active}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                        active
+                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <input
+              ref={backupFileInputRef}
+              type="file"
+              accept=".json,application/json"
+              data-testid="backup-file-input"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = () => {
+                  const text = typeof reader.result === 'string' ? reader.result : '';
+                  const res = onImportBackup(text, backupMode);
+                  if (res.ok) {
+                    const c = res.counts;
+                    setBackupStatus({
+                      kind: 'ok',
+                      message: `Импорт (${backupMode === 'replace' ? 'замена' : 'объединение'}): слов ${c.learnedWordsCount}, биграмм ${c.bigramsCount}, словарей ${c.externalDictionariesCount}, сокращений ${c.textShortcutsCount}, шаблонов ${c.pinnedClipboardCount}.`,
+                    });
+                  } else {
+                    setBackupStatus({ kind: 'error', message: res.error });
+                  }
+                };
+                reader.onerror = () => {
+                  setBackupStatus({
+                    kind: 'error',
+                    message: 'Не удалось прочитать выбранный файл.',
+                  });
+                };
+                reader.readAsText(file);
+              }}
+            />
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="backup-export-btn"
+                onClick={() => {
+                  const c = onExportBackup();
+                  setBackupStatus({
+                    kind: 'ok',
+                    message: `Сохранено: слов ${c.learnedWordsCount}, биграмм ${c.bigramsCount}, словарей ${c.externalDictionariesCount}, сокращений ${c.textShortcutsCount}, шаблонов ${c.pinnedClipboardCount}.`,
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl text-xs font-semibold transition-opacity whitespace-nowrap shrink-0"
+                style={{
+                  backgroundColor: activeTokens.primaryContainer,
+                  color: activeTokens.onPrimaryContainer,
+                }}
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Экспорт JSON</span>
+              </button>
+              <button
+                type="button"
+                data-testid="backup-import-btn"
+                onClick={() => backupFileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+              >
+                <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Импорт JSON</span>
+              </button>
+            </div>
+
+            {backupStatus.message && (
+              <div
+                data-testid="backup-status"
+                className={`p-2.5 rounded-xl border text-[11px] leading-snug ${
+                  backupStatus.kind === 'error'
+                    ? 'border-red-300 dark:border-red-800 bg-red-50/70 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+                    : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                {backupStatus.message}
+              </div>
+            )}
+
+            <p className="text-[10.5px] text-slate-500 dark:text-slate-400 leading-snug">
+              Для безопасности API-ключ Gemini и незакреплённая история буфера обмена в файл не включаются.
+            </p>
+          </div>
 
           <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
             Все Android APK подписываются постоянным ключом — новые сборки с GitHub устанавливаются поверх установленной версии с сохранением настроек, словаря, биграмм и закреплённых шаблонов.
