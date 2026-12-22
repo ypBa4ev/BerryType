@@ -181,3 +181,92 @@ export function resolveInputPolicy(
     noticeLabel: null,
   };
 }
+
+export const CONTEXTUAL_DOT_DOMAINS: Record<
+  'email' | 'url',
+  Record<'ru' | 'en', string[]>
+> = {
+  email: {
+    ru: [
+      '.ru',
+      '@gmail.com',
+      '@yandex.ru',
+      '@mail.ru',
+      '@vk.com',
+      '@ya.ru',
+      '@bk.ru',
+      '@inbox.ru',
+      '@list.ru',
+      '@rambler.ru',
+      '@icloud.com',
+      '@outlook.com',
+    ],
+    en: [
+      '.com',
+      '@gmail.com',
+      '@outlook.com',
+      '@yahoo.com',
+      '@icloud.com',
+      '@hotmail.com',
+      '@proton.me',
+      '@live.com',
+      '@me.com',
+      '@yandex.ru',
+      '@mail.ru',
+      '.org',
+    ],
+  },
+  url: {
+    ru: [
+      '.ru',
+      '.com',
+      '.рф',
+      '.org',
+      '.net',
+      '.io',
+      '.su',
+      '.dev',
+      '.info',
+      '.me',
+      '.app',
+      'www.',
+    ],
+    en: [
+      '.com',
+      '.org',
+      '.net',
+      '.io',
+      '.dev',
+      '.ai',
+      '.app',
+      '.co',
+      '.ru',
+      '.edu',
+      '.uk',
+      'www.',
+    ],
+  },
+};
+
+export function getContextualDotPopupChars(
+  fieldKind: InputFieldKind | undefined,
+  lang: 'ru' | 'en'
+): string[] | null {
+  if (fieldKind !== 'email' && fieldKind !== 'url') return null;
+  return [...CONTEXTUAL_DOT_DOMAINS[fieldKind][lang]];
+}
+
+export function applyContextualDomainInsert(
+  textBeforeCursor: string,
+  picked: string
+): string {
+  if (!picked) return picked;
+  if (picked.startsWith('@') && textBeforeCursor.endsWith('@')) {
+    return picked.slice(1);
+  }
+  if (picked.startsWith('.') && textBeforeCursor.endsWith('.')) {
+    return picked.slice(1);
+  }
+  return picked;
+}
+

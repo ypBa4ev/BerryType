@@ -129,3 +129,59 @@ export function clearUnpinnedClipboardEntries(
 ): ClipboardEntry[] {
   return entries.filter((e) => e.pinned);
 }
+
+export const CLIPBOARD_TEMPLATE_VARIABLES = [
+  '{date}',
+  '{time}',
+  '{datetime}',
+  '{year}',
+  '{weekday}',
+] as const;
+
+const TEMPLATE_VAR_RE = /\{(date|time|datetime|year|weekday)\}/i;
+const TEMPLATE_VAR_GLOBAL_RE = /\{(date|time|datetime|year|weekday)\}/gi;
+const RU_WEEKDAYS = ['вс', 'пн', 'вт', 'ср', 'чт', 'пт', 'сб'];
+const EN_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+function pad2(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+export function hasTemplateVariables(text: string): boolean {
+  return TEMPLATE_VAR_RE.test(text);
+}
+
+export function expandClipboardTemplate(
+  text: string,
+  now: Date = new Date(),
+  lang: 'ru' | 'en' = 'ru'
+): string {
+  if (!hasTemplateVariables(text)) return text;
+  const dd = pad2(now.getDate());
+  const mm = pad2(now.getMonth() + 1);
+  const yyyy = String(now.getFullYear());
+  const hh = pad2(now.getHours());
+  const min = pad2(now.getMinutes());
+  const dateStr = `${dd}.${mm}.${yyyy}`;
+  const timeStr = `${hh}:${min}`;
+  const weekday =
+    lang === 'en' ? EN_WEEKDAYS[now.getDay()] : RU_WEEKDAYS[now.getDay()];
+
+  return text.replace(TEMPLATE_VAR_GLOBAL_RE, (match, token: string) => {
+    switch (token.toLowerCase()) {
+      case 'date':
+        return dateStr;
+      case 'time':
+        return timeStr;
+      case 'datetime':
+        return `${dateStr} ${timeStr}`;
+      case 'year':
+        return yyyy;
+      case 'weekday':
+        return weekday;
+      default:
+        return match;
+    }
+  });
+}
+

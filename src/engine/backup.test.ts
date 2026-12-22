@@ -61,6 +61,10 @@ test('buildBackupPayload excludes unpinned clipboard items and secrets', () => {
       glideTypingEnabled: false,
       flickChipOutlined: true,
       flickChipFontSize: 16,
+      keyFontSizePercent: 115,
+      keySubLabelFontPercent: 90,
+      keySubLabelMode: 'primary',
+      keyFontBold: true,
     },
     now: new Date('2026-12-20T09:58:00.000Z'),
   });
@@ -72,6 +76,10 @@ test('buildBackupPayload excludes unpinned clipboard items and secrets', () => {
   assert.equal(payload.settings.glideTypingEnabled, false);
   assert.equal(payload.settings.flickChipOutlined, true);
   assert.equal(payload.settings.flickChipFontSize, 16);
+  assert.equal(payload.settings.keyFontSizePercent, 115);
+  assert.equal(payload.settings.keySubLabelFontPercent, 90);
+  assert.equal(payload.settings.keySubLabelMode, 'primary');
+  assert.equal(payload.settings.keyFontBold, true);
 
   const json = serializeBackup(payload);
   assert.equal(json.includes('Временный код 123456'), false);
@@ -116,6 +124,9 @@ test('parseAndValidateBackup clamps invalid values and strips secret keys', () =
       keyboardHeightPercent: 999,
       soundVolume: -5,
       flickChipFontSize: 200,
+      keyFontSizePercent: 250,
+      keySubLabelFontPercent: 30,
+      keySubLabelMode: 'invalid',
       oneHandedMode: 'invalid',
       themeMode: 'amoled',
       monetSeed: 'obsidian',
@@ -134,6 +145,9 @@ test('parseAndValidateBackup clamps invalid values and strips secret keys', () =
   assert.equal(parsed.backup.settings.keyboardHeightPercent, 130);
   assert.equal(parsed.backup.settings.soundVolume, 1);
   assert.equal(parsed.backup.settings.flickChipFontSize, 26);
+  assert.equal(parsed.backup.settings.keyFontSizePercent, 135);
+  assert.equal(parsed.backup.settings.keySubLabelFontPercent, 70);
+  assert.equal(parsed.backup.settings.keySubLabelMode, undefined);
   assert.equal(parsed.backup.settings.oneHandedMode, undefined);
   assert.equal(parsed.backup.settings.themeMode, 'amoled');
   assert.equal(parsed.backup.settings.monetSeed, 'obsidian');

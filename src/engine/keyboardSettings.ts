@@ -3,6 +3,9 @@ import type { LanguageCode } from './keyboardLayouts';
 export type OneHandedMode = 'off' | 'left' | 'right';
 export type SwipeSensitivity = 'low' | 'medium' | 'high';
 export type KeyboardLayoutMode = 'qwerty' | 't9';
+export type LandscapeCompactMode = 'auto' | 'on' | 'off';
+export type SplitLayoutMode = 'off' | 'auto' | 'on';
+export type KeySubLabelMode = 'both' | 'primary' | 'digits';
 
 export interface KeyboardSettings {
   // 1. Прогнозирование и исправление (выделенные пункты)
@@ -21,6 +24,7 @@ export interface KeyboardSettings {
   soundVolume: number; // 1..10 (по умолчанию 8)
   keyMagnification: boolean;
   popupDismissDelayMs: number; // 0 = по умолчанию, 60, 120, 200
+  longPressDelayMs: number; // 200..700 мс (по умолчанию 380 мс)
 
   // 3. Расширения, ряд цифр, одной рукой и свайпы
   showQuickModesBar: boolean;
@@ -31,12 +35,24 @@ export interface KeyboardSettings {
   keyboardLayoutMode: KeyboardLayoutMode;
   textShortcutsEnabled: boolean;
   glideTypingEnabled: boolean; // Непрерывный ввод свайпом по буквам (Glide Typing)
+  translatorEnabled: boolean; // Кнопка быстрого переводчика RU ↔ EN в панели инструментов
 
   // 4. Карточка предиктивного ввода (вкладка «Темы и макет»)
   flickChipFontSize: number; // 0 = авто по высоте клавиатуры, иначе 10..26 px
   flickChipWidthPx: number; // 0 = авто по длине слова, иначе 36..180 px
   flickChipHeightPx: number; // 0 = авто по шрифту, иначе 16..48 px
   flickChipOutlined: boolean; // прозрачный фон, только рамка
+
+  // 5. Альбомная ориентация и Split-раскладка
+  landscapeCompactMode: LandscapeCompactMode;
+  splitLayoutMode: SplitLayoutMode;
+  splitGapPx: number; // 24..140 px/dp
+
+  // 6. Шрифт и подписи клавиш (отдельно от карточки предикта)
+  keyFontSizePercent: number; // 75..135 % (100 = авто)
+  keySubLabelFontPercent: number; // 70..140 % (100 = авто)
+  keySubLabelMode: KeySubLabelMode; // "both" | "primary" | "digits"
+  keyFontBold: boolean; // жирный шрифт гравировки клавиш
 }
 
 export const DEFAULT_KEYBOARD_SETTINGS: KeyboardSettings = {
@@ -53,6 +69,7 @@ export const DEFAULT_KEYBOARD_SETTINGS: KeyboardSettings = {
   soundVolume: 8,
   keyMagnification: true,
   popupDismissDelayMs: 0,
+  longPressDelayMs: 380,
   showQuickModesBar: true,
   swipeExtensionsEnabled: true,
   numberRowEnabled: false,
@@ -61,11 +78,37 @@ export const DEFAULT_KEYBOARD_SETTINGS: KeyboardSettings = {
   keyboardLayoutMode: 'qwerty',
   textShortcutsEnabled: true,
   glideTypingEnabled: true,
+  translatorEnabled: true,
   flickChipFontSize: 0,
   flickChipWidthPx: 0,
   flickChipHeightPx: 0,
   flickChipOutlined: false,
+  landscapeCompactMode: 'auto',
+  splitLayoutMode: 'off',
+  splitGapPx: 56,
+  keyFontSizePercent: 100,
+  keySubLabelFontPercent: 100,
+  keySubLabelMode: 'both',
+  keyFontBold: false,
 };
+
+export const SPLIT_GAP_MIN = 24;
+export const SPLIT_GAP_MAX = 140;
+export const SPLIT_GAP_DEFAULT = 56;
+
+export const LONG_PRESS_DELAY_MIN = 200;
+export const LONG_PRESS_DELAY_MAX = 700;
+export const LONG_PRESS_DELAY_DEFAULT = 380;
+
+export function resolveLongPressDelayMs(raw?: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return LONG_PRESS_DELAY_DEFAULT;
+  }
+  return Math.max(
+    LONG_PRESS_DELAY_MIN,
+    Math.min(LONG_PRESS_DELAY_MAX, Math.round(raw))
+  );
+}
 
 export const FLICK_CHIP_FONT_MIN = 10;
 export const FLICK_CHIP_FONT_MAX = 26;
@@ -73,6 +116,134 @@ export const FLICK_CHIP_WIDTH_MIN = 36;
 export const FLICK_CHIP_WIDTH_MAX = 180;
 export const FLICK_CHIP_HEIGHT_MIN = 16;
 export const FLICK_CHIP_HEIGHT_MAX = 48;
+
+export const KEY_FONT_SCALE_MIN = 75;
+export const KEY_FONT_SCALE_MAX = 135;
+export const KEY_SUB_FONT_SCALE_MIN = 70;
+export const KEY_SUB_FONT_SCALE_MAX = 140;
+
+export interface ResolvedKeyTypography {
+  fontScalePercent: number;
+  subLabelFontPercent: number;
+  fontScale: number;
+  subLabelScale: number;
+  subLabelMode: KeySubLabelMode;
+  showQwertyAltLabels: boolean;
+  showT9PrimaryLetters: boolean;
+  showT9SecondaryLegend: boolean;
+  bold: boolean;
+}
+
+export function resolveKeyTypography(
+  settings: Partial<
+    Pick<
+      KeyboardSettings,
+      | 'keyFontSizePercent'
+      | 'keySubLabelFontPercent'
+      | 'keySubLabelMode'
+      | 'keyFontBold'
+    >
+  >
+): ResolvedKeyTypography {
+  const rawMain = settings.keyFontSizePercent;
+  const fontScalePercent =
+    typeof rawMain === 'number' && Number.isFinite(rawMain)
+      ? Math.max(KEY_FONT_SCALE_MIN, Math.min(KEY_FONT_SCALE_MAX, Math.round(rawMain)))
+      : 100;
+
+  const rawSub = settings.keySubLabelFontPercent;
+  const subLabelFontPercent =
+    typeof rawSub === 'number' && Number.isFinite(rawSub)
+      ? Math.max(
+          KEY_SUB_FONT_SCALE_MIN,
+          Math.min(KEY_SUB_FONT_SCALE_MAX, Math.round(rawSub))
+        )
+      : 100;
+
+  const mode: KeySubLabelMode =
+    settings.keySubLabelMode === 'primary' || settings.keySubLabelMode === 'digits'
+      ? settings.keySubLabelMode
+      : 'both';
+
+  return {
+    fontScalePercent,
+    subLabelFontPercent,
+    fontScale: fontScalePercent / 100,
+    subLabelScale: subLabelFontPercent / 100,
+    subLabelMode: mode,
+    showQwertyAltLabels: mode !== 'digits',
+    showT9PrimaryLetters: mode !== 'digits',
+    showT9SecondaryLegend: mode === 'both',
+    bold: Boolean(settings.keyFontBold),
+  };
+}
+
+export function scaleKeyFont(
+  baseSize: number,
+  scale: number,
+  minSize: number,
+  maxSize: number
+): number {
+  const raw = baseSize * scale;
+  const rounded = Math.round(raw * 2) / 2;
+  return Math.max(minSize, Math.min(maxSize, rounded));
+}
+
+export interface FormFactorLayoutResult {
+  compactLandscape: boolean;
+  splitActive: boolean;
+  effectiveOneHandedMode: OneHandedMode;
+  splitGapPx: number;
+}
+
+export function resolveFormFactorLayout(
+  settings: Pick<
+    KeyboardSettings,
+    | 'landscapeCompactMode'
+    | 'splitLayoutMode'
+    | 'splitGapPx'
+    | 'oneHandedMode'
+    | 'keyboardLayoutMode'
+  >,
+  viewport: { isLandscape: boolean; isWideScreen: boolean }
+): FormFactorLayoutResult {
+  const compactLandscape =
+    settings.landscapeCompactMode === 'on' ||
+    (settings.landscapeCompactMode === 'auto' && viewport.isLandscape);
+
+  const clampedGap = Math.max(
+    SPLIT_GAP_MIN,
+    Math.min(
+      SPLIT_GAP_MAX,
+      Math.round(Number.isFinite(settings.splitGapPx) ? settings.splitGapPx : SPLIT_GAP_DEFAULT)
+    )
+  );
+
+  // T9 3x4 keypad stays unified (splitting a 3-column numpad breaks ergonomics)
+  const canSplit = settings.keyboardLayoutMode !== 't9';
+  const wantsSplit =
+    canSplit &&
+    (settings.splitLayoutMode === 'on' ||
+      (settings.splitLayoutMode === 'auto' &&
+        (viewport.isLandscape || viewport.isWideScreen)));
+
+  // Explicit one-handed choice wins over 'auto' split, while explicit 'on' split wins over one-handed
+  const splitActive =
+    settings.splitLayoutMode === 'on'
+      ? canSplit
+      : wantsSplit && settings.oneHandedMode === 'off';
+
+  const effectiveOneHandedMode: OneHandedMode = splitActive
+    ? 'off'
+    : settings.oneHandedMode;
+
+  return {
+    compactLandscape,
+    splitActive,
+    effectiveOneHandedMode,
+    splitGapPx: clampedGap,
+  };
+}
 
 export interface ResolvedFlickChipMetrics {
   fontSizePx: number;

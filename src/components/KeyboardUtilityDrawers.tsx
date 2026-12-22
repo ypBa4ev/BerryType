@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -7,6 +8,8 @@ import {
   ChevronUp,
   Clipboard,
   Copy,
+  Languages,
+  Loader2,
   Mic,
   MicOff,
   MoreVertical,
@@ -15,13 +18,31 @@ import {
   Plus,
   Scissors,
   Trash2,
+  X,
 } from 'lucide-react';
-import type { ClipboardEntry } from '../engine/clipboardHistory';
+import {
+  CLIPBOARD_TEMPLATE_VARIABLES,
+  expandClipboardTemplate,
+  hasTemplateVariables,
+  type ClipboardEntry,
+} from '../engine/clipboardHistory';
 import type { LangSwitchMode, LanguageCode } from '../engine/keyboardLayouts';
 import type { KeyboardLayoutMode } from '../engine/keyboardSettings';
+import {
+  resolveTranslatePair,
+  type TranslateSourceLang,
+  type TranslateTargetLang,
+} from '../engine/releaseNotes';
 import type { MonetTokens } from '../theme/materialYou';
 
-export type KeyboardDrawer = 'none' | 'voice' | 'emoji' | 'settings' | 'editor' | 'clipboard';
+export type KeyboardDrawer =
+  | 'none'
+  | 'voice'
+  | 'emoji'
+  | 'settings'
+  | 'editor'
+  | 'clipboard'
+  | 'translate';
 
 export type VoiceMode = 'smart' | 'gemini_audio';
 
@@ -747,7 +768,12 @@ export const ClipboardDrawer: React.FC<ClipboardDrawerProps> = ({
     setAddingTemplate(false);
   };
 
-  const renderEntryCard = (entry: ClipboardEntry, idx: number) => (
+  const renderEntryCard = (entry: ClipboardEntry, idx: number) => {
+    const isDynamic = entry.pinned && hasTemplateVariables(entry.text);
+    const expandedTitle = isDynamic
+      ? `${entry.text} → ${expandClipboardTemplate(entry.text)}`
+      : entry.text;
+    return (
     <div
       key={`${entry.pinned ? 'pin' : 'hist'}-${entry.text}-${idx}`}
       data-testid={entry.pinned ? 'clipboard-item-pinned' : 'clipboard-item-history'}
@@ -760,11 +786,23 @@ export const ClipboardDrawer: React.FC<ClipboardDrawerProps> = ({
       <button
         type="button"
         onClick={() => onPasteItem(entry.text)}
-        className="flex-1 text-left text-xs truncate font-medium"
+        className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-xs font-medium"
         style={{ color: entry.pinned ? tokens.onPrimaryContainer : tokens.keyText }}
-        title={entry.text}
+        title={expandedTitle}
       >
-        {entry.text}
+        <span className="truncate">{entry.text}</span>
+        {isDynamic && (
+          <span
+            data-testid="clipboard-template-var-badge"
+            className="shrink-0 px-1 py-0.5 rounded text-[9px] font-mono font-semibold leading-none"
+            style={{
+              backgroundColor: tokens.keyBg,
+              color: tokens.primary,
+            }}
+          >
+            {'{…}'}
+          </span>
+        )}
       </button>
       <button
         type="button"
@@ -793,7 +831,8 @@ export const ClipboardDrawer: React.FC<ClipboardDrawerProps> = ({
         <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
       </button>
     </div>
-  );
+    );
+  };
 
   return (
     <div data-testid="drawer-clipboard" className="h-full flex flex-col pt-1 pb-0.5 px-1 gap-1.5">
@@ -871,39 +910,63 @@ export const ClipboardDrawer: React.FC<ClipboardDrawerProps> = ({
 
       {addingTemplate && (
         <div
-          className="shrink-0 flex items-center gap-1.5 rounded-xl border px-2 py-1"
+          className="shrink-0 flex flex-col gap-1 rounded-xl border px-2 py-1.5"
           style={{
             backgroundColor: tokens.keyBg,
             borderColor: tokens.primary,
           }}
         >
-          <input
-            type="text"
-            value={templateDraft}
-            data-testid="clipboard-template-input"
-            placeholder="Постоянный шаблон (e-mail, адрес, приветствие)…"
-            onChange={(e) => setTemplateDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                submitTemplate();
-              }
-            }}
-            className="flex-1 min-w-0 bg-transparent text-xs outline-none"
-            style={{ color: tokens.keyText }}
-          />
-          <button
-            type="button"
-            data-testid="clipboard-template-save"
-            onClick={submitTemplate}
-            className="px-2 h-6 rounded-lg text-[11px] font-semibold shrink-0"
-            style={{
-              backgroundColor: tokens.primaryContainer,
-              color: tokens.onPrimaryContainer,
-            }}
-          >
-            Закрепить
-          </button>
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={templateDraft}
+              data-testid="clipboard-template-input"
+              placeholder="Шаблон (например: Отчёт от {date} {time})…"
+              onChange={(e) => setTemplateDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  submitTemplate();
+                }
+              }}
+              className="flex-1 min-w-0 bg-transparent text-xs outline-none"
+              style={{ color: tokens.keyText }}
+            />
+            <button
+              type="button"
+              data-testid="clipboard-template-save"
+              onClick={submitTemplate}
+              className="px-2 h-6 rounded-lg text-[11px] font-semibold shrink-0"
+              style={{
+                backgroundColor: tokens.primaryContainer,
+                color: tokens.onPrimaryContainer,
+              }}
+            >
+              Закрепить
+            </button>
+          </div>
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+            {CLIPBOARD_TEMPLATE_VARIABLES.map((token) => (
+              <button
+                key={token}
+                type="button"
+                data-testid={`clipboard-var-chip-${token.slice(1, -1)}`}
+                onClick={() =>
+                  setTemplateDraft((prev) =>
+                    prev && !prev.endsWith(' ') ? `${prev} ${token}` : `${prev}${token}`
+                  )
+                }
+                className="px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold shrink-0 transition-transform active:scale-95 border"
+                style={{
+                  borderColor: tokens.keyBorder,
+                  backgroundColor: tokens.stripBg,
+                  color: tokens.primary,
+                }}
+              >
+                + {token}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -960,6 +1023,8 @@ interface QuickSettingsDrawerProps {
   keyboardLayoutMode: KeyboardLayoutMode;
   numberRowEnabled: boolean;
   oneHandedMode: 'off' | 'left' | 'right';
+  landscapeCompactMode: 'auto' | 'on' | 'off';
+  splitLayoutMode: 'off' | 'auto' | 'on';
   swipeSensitivity: 'low' | 'medium' | 'high';
   langSwitchMode: LangSwitchMode;
   keyboardHeight: number;
@@ -971,6 +1036,8 @@ interface QuickSettingsDrawerProps {
   onSelectLayoutMode: (mode: KeyboardLayoutMode) => void;
   onToggleNumberRow: () => void;
   onSelectOneHandedMode: (mode: 'off' | 'left' | 'right') => void;
+  onSelectLandscapeCompactMode: (mode: 'auto' | 'on' | 'off') => void;
+  onSelectSplitLayoutMode: (mode: 'off' | 'auto' | 'on') => void;
   onSelectSwipeSensitivity: (sens: 'low' | 'medium' | 'high') => void;
   onSelectLangSwitchMode: (mode: LangSwitchMode) => void;
   onClose: () => void;
@@ -985,6 +1052,8 @@ export const QuickSettingsDrawer: React.FC<QuickSettingsDrawerProps> = ({
   keyboardLayoutMode,
   numberRowEnabled,
   oneHandedMode,
+  landscapeCompactMode,
+  splitLayoutMode,
   swipeSensitivity,
   langSwitchMode,
   keyboardHeight,
@@ -996,6 +1065,8 @@ export const QuickSettingsDrawer: React.FC<QuickSettingsDrawerProps> = ({
   onSelectLayoutMode,
   onToggleNumberRow,
   onSelectOneHandedMode,
+  onSelectLandscapeCompactMode,
+  onSelectSplitLayoutMode,
   onSelectSwipeSensitivity,
   onSelectLangSwitchMode,
   onClose,
@@ -1304,6 +1375,82 @@ export const QuickSettingsDrawer: React.FC<QuickSettingsDrawerProps> = ({
         }}
       >
         <span className="text-[11px] font-medium pl-1 whitespace-nowrap" style={{ color: tokens.keyText }}>
+          Компакт (альб.):
+        </span>
+        <div className="flex items-center gap-1">
+          {(
+            [
+              { id: 'auto', label: 'Авто' },
+              { id: 'on', label: 'Вкл' },
+              { id: 'off', label: 'Выкл' },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              data-testid={`quick-landscape-compact-${opt.id}`}
+              aria-pressed={landscapeCompactMode === opt.id}
+              onClick={() => onSelectLandscapeCompactMode(opt.id)}
+              className="px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors"
+              style={{
+                backgroundColor:
+                  landscapeCompactMode === opt.id ? tokens.primary : 'transparent',
+                color:
+                  landscapeCompactMode === opt.id ? tokens.onPrimary : tokens.keySubText,
+              }}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div
+        className="rounded-xl p-2 border flex items-center justify-between gap-2"
+        style={{
+          backgroundColor: tokens.keyBg,
+          borderColor: tokens.keyBorder,
+        }}
+      >
+        <span className="text-[11px] font-medium pl-1 whitespace-nowrap" style={{ color: tokens.keyText }}>
+          Split-раскладка:
+        </span>
+        <div className="flex items-center gap-1">
+          {(
+            [
+              { id: 'off', label: 'Выкл' },
+              { id: 'auto', label: 'Авто' },
+              { id: 'on', label: 'Вкл' },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              data-testid={`quick-split-${opt.id}`}
+              aria-pressed={splitLayoutMode === opt.id}
+              onClick={() => onSelectSplitLayoutMode(opt.id)}
+              className="px-2 py-1 rounded-lg text-[11px] font-semibold transition-colors"
+              style={{
+                backgroundColor:
+                  splitLayoutMode === opt.id ? tokens.primary : 'transparent',
+                color:
+                  splitLayoutMode === opt.id ? tokens.onPrimary : tokens.keySubText,
+              }}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div
+        className="rounded-xl p-2 border flex items-center justify-between gap-2"
+        style={{
+          backgroundColor: tokens.keyBg,
+          borderColor: tokens.keyBorder,
+        }}
+      >
+        <span className="text-[11px] font-medium pl-1 whitespace-nowrap" style={{ color: tokens.keyText }}>
           Свайпы:
         </span>
         <div className="flex items-center gap-1">
@@ -1334,6 +1481,309 @@ export const QuickSettingsDrawer: React.FC<QuickSettingsDrawerProps> = ({
         </div>
       </div>
       </div>
+    </div>
+  );
+};
+
+interface TranslateDrawerProps {
+  tokens: MonetTokens['light'];
+  initialText: string;
+  onInsertText: (text: string) => void;
+  onReplaceText?: (text: string) => void;
+  onClose: () => void;
+}
+
+export const TranslateDrawer: React.FC<TranslateDrawerProps> = ({
+  tokens,
+  initialText,
+  onInsertText,
+  onReplaceText,
+  onClose,
+}) => {
+  const [sourceText, setSourceText] = useState<string>(() =>
+    initialText.trim().slice(-600)
+  );
+  const [direction, setDirection] = useState<TranslateSourceLang>('auto');
+  const [resultText, setResultText] = useState<string>('');
+  const [detectedPair, setDetectedPair] = useState<{
+    source: TranslateTargetLang;
+    target: TranslateTargetLang;
+  } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  const handleSwap = () => {
+    const nextDir: TranslateSourceLang =
+      direction === 'ru'
+        ? 'en'
+        : direction === 'en'
+          ? 'ru'
+          : detectedPair
+            ? detectedPair.target
+            : 'en';
+    setDirection(nextDir);
+    if (resultText.trim()) {
+      setSourceText(resultText.trim());
+      setResultText('');
+      setDetectedPair(null);
+    }
+    setErrorMsg(null);
+  };
+
+  const handleTranslate = async () => {
+    const clean = sourceText.trim().slice(0, 800);
+    if (!clean) {
+      setErrorMsg('Введите текст для перевода.');
+      return;
+    }
+    setLoading(true);
+    setErrorMsg(null);
+    const pair = resolveTranslatePair(clean, direction);
+    try {
+      const res = await fetch('/api/translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: clean,
+          sourceLang: direction,
+          targetLang: pair.target,
+        }),
+      });
+      const data = (await res.json()) as {
+        translatedText?: string;
+        detectedSourceLang?: TranslateTargetLang;
+        targetLang?: TranslateTargetLang;
+        error?: string;
+      };
+      if (!res.ok || !data.translatedText) {
+        setErrorMsg(data.error || 'Не удалось перевести текст.');
+        return;
+      }
+      setResultText(data.translatedText);
+      setDetectedPair({
+        source: data.detectedSourceLang ?? pair.source,
+        target: data.targetLang ?? pair.target,
+      });
+    } catch {
+      setErrorMsg('Нет связи с сервером перевода.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCopy = () => {
+    if (!resultText) return;
+    navigator.clipboard?.writeText(resultText).catch(() => {});
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1600);
+  };
+
+  return (
+    <div
+      data-testid="translate-drawer"
+      className="h-full flex flex-col gap-1.5 p-1.5 overflow-y-auto"
+    >
+      <div className="flex items-center justify-between gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 min-w-0">
+          <Languages
+            className="w-3.5 h-3.5 shrink-0"
+            style={{ color: tokens.primary }}
+            aria-hidden="true"
+          />
+          <span
+            className="text-[11px] font-semibold truncate"
+            style={{ color: tokens.keyText }}
+          >
+            Переводчик RU ↔ EN
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          {(
+            [
+              { id: 'auto', label: 'Авто' },
+              { id: 'ru', label: 'RU→EN' },
+              { id: 'en', label: 'EN→RU' },
+            ] as const
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              data-testid={`translate-dir-${opt.id}`}
+              aria-pressed={direction === opt.id}
+              onClick={() => {
+                setDirection(opt.id);
+                setErrorMsg(null);
+              }}
+              className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold transition-colors whitespace-nowrap"
+              style={{
+                backgroundColor:
+                  direction === opt.id ? tokens.primary : tokens.stripBg,
+                color:
+                  direction === opt.id ? tokens.onPrimary : tokens.keySubText,
+              }}
+            >
+              {opt.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            data-testid="translate-swap"
+            aria-label="Поменять направление перевода"
+            title="Поменять местами"
+            onClick={handleSwap}
+            className="w-6 h-6 rounded-md flex items-center justify-center transition-colors active:scale-95"
+            style={{
+              backgroundColor: tokens.stripBg,
+              color: tokens.keyText,
+            }}
+          >
+            <ArrowLeftRight className="w-3 h-3" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-label="Закрыть переводчик"
+            onClick={onClose}
+            className="w-6 h-6 rounded-md flex items-center justify-center transition-colors active:scale-95"
+            style={{
+              backgroundColor: tokens.stripBg,
+              color: tokens.keySubText,
+            }}
+          >
+            <X className="w-3 h-3" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      <div className="flex gap-1.5 shrink-0">
+        <textarea
+          data-testid="translate-input"
+          value={sourceText}
+          onChange={(e) => {
+            setSourceText(e.target.value);
+            if (errorMsg) setErrorMsg(null);
+          }}
+          rows={2}
+          maxLength={800}
+          placeholder="Введите текст на русском или английском…"
+          className="flex-1 min-w-0 resize-none rounded-xl border px-2.5 py-1.5 text-xs leading-snug focus:outline-none"
+          style={{
+            backgroundColor: tokens.keyBg,
+            borderColor: tokens.keyBorder,
+            color: tokens.keyText,
+          }}
+        />
+        <button
+          type="button"
+          data-testid="translate-submit"
+          disabled={loading || !sourceText.trim()}
+          onClick={handleTranslate}
+          className="min-w-[82px] px-3 rounded-xl text-[11px] font-semibold flex flex-col items-center justify-center gap-1 shrink-0 transition-opacity disabled:opacity-45 whitespace-nowrap"
+          style={{
+            backgroundColor: tokens.primary,
+            color: tokens.onPrimary,
+          }}
+        >
+          {loading ? (
+            <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <Languages className="w-4 h-4" aria-hidden="true" />
+          )}
+          <span>{loading ? 'Перевод' : 'Перевести'}</span>
+        </button>
+      </div>
+
+      {errorMsg && (
+        <div
+          data-testid="translate-error"
+          className="rounded-lg px-2 py-1 text-[10px] leading-snug shrink-0 text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800"
+        >
+          {errorMsg}
+        </div>
+      )}
+
+      {resultText && (
+        <div
+          data-testid="translate-result"
+          className="rounded-xl border px-2.5 py-1.5 flex flex-col gap-1.5 shrink-0"
+          style={{
+            backgroundColor: tokens.primaryContainer,
+            borderColor: tokens.keyBorder,
+            color: tokens.onPrimaryContainer,
+          }}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <p className="text-xs leading-snug break-words flex-1 min-w-0">
+              {resultText}
+            </p>
+            {detectedPair && (
+              <span className="text-[9px] font-bold uppercase opacity-75 shrink-0">
+                {detectedPair.source}→{detectedPair.target}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            {onReplaceText && (
+              <button
+                type="button"
+                data-testid="translate-replace-btn"
+                onClick={() => {
+                  onReplaceText(resultText);
+                  onClose();
+                }}
+                className="px-2 py-1 rounded-lg text-[10px] font-semibold"
+                style={{
+                  backgroundColor: tokens.primary,
+                  color: tokens.onPrimary,
+                }}
+              >
+                Заменить поле
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="translate-insert-btn"
+              onClick={() => {
+                onInsertText(resultText);
+                onClose();
+              }}
+              className="px-2 py-1 rounded-lg text-[10px] font-semibold"
+              style={{
+                backgroundColor: tokens.keyBg,
+                color: tokens.keyText,
+              }}
+            >
+              Вставить
+            </button>
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[10px] font-semibold"
+              style={{
+                backgroundColor: tokens.keyBg,
+                color: tokens.keyText,
+              }}
+            >
+              {copied ? (
+                <Check className="w-3 h-3" aria-hidden="true" />
+              ) : (
+                <Copy className="w-3 h-3" aria-hidden="true" />
+              )}
+              <span>{copied ? 'Скопировано' : 'Копировать'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!resultText && !errorMsg && !loading && (
+        <div
+          className="text-[10px] px-1 opacity-75 leading-snug"
+          style={{ color: tokens.keySubText }}
+        >
+          Gemini переводит текст на лету с сохранением тона, цифр и эмодзи.
+        </div>
+      )}
     </div>
   );
 };

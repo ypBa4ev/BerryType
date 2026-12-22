@@ -124,8 +124,8 @@ test('android GitHub template exports full 6-file Kotlin Compose IME architectur
   assert.ok(gradle.includes('BERRY_KEY_PASSWORD'));
   assert.equal(gradle.includes('berrytype-update-key'), false, 'Hardcoded keystore password must be removed');
   assert.ok(gradle.includes('storeType = "PKCS12"'));
-  assert.ok(gradle.includes('versionCode = if (buildNum <= 1) 230 else 224 + buildNum'));
-  assert.ok(gradle.includes('versionName = "0.0.27"'));
+  assert.ok(gradle.includes('versionCode = if (buildNum <= 1) 250 else 244 + buildNum'));
+  assert.ok(gradle.includes('versionName = "0.0.29"'));
   assert.ok(gradle.includes('buildConfig = true'));
   assert.ok(gradle.includes('isMinifyEnabled = true'));
   assert.ok(gradle.includes('isShrinkResources = true'));
@@ -158,7 +158,9 @@ test('android GitHub template exports full 6-file Kotlin Compose IME architectur
   assert.ok(iconFgXml.includes('#FF86D6AD'));
 
   const kotlinFiles = files.filter((f) => f.path.endsWith('.kt'));
-  assert.equal(kotlinFiles.length, 6);
+  assert.equal(kotlinFiles.length, 7);
+  assert.equal(kotlinFiles.filter((f) => f.path.includes('/src/main/')).length, 6);
+  assert.equal(kotlinFiles.filter((f) => f.path.includes('/src/test/')).length, 1);
 
   for (const kf of kotlinFiles) {
     const src = String(kf.content);
@@ -354,14 +356,22 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
     'Floating spacebar swipe-up learn chip must not intercept taps with .clickable'
   );
   assert.ok(
-    ime.includes('val rowKeyHeight = if (row.firstOrNull()?.isNumberRow == true)') &&
+    ime.includes('val rowKeyHeight = (if (row.firstOrNull()?.isNumberRow == true)') &&
+      ime.includes('BoxWithConstraints(') &&
+      ime.includes('rowFitScale') &&
+      ime.includes('composeView.layoutParams = ViewGroup.LayoutParams(') &&
+      ime.includes('navBarBottomPx') &&
       ime.includes('.wrapContentSize(align = Alignment.TopCenter, unbounded = true)') &&
       ime.includes('.wrapContentSize(align = boxAlign, unbounded = true)') &&
       ime.includes('translationY = if (isPressed) pressedShiftPx else 0f'),
-    'IME must lock Row and key Box heights to rowKeyHeight, use graphicsLayer for press depression, and isolate popups with unbounded wrapContentSize'
+    'IME must scale QWERTY rows proportionally via BoxWithConstraints if height is clamped, sync on navigationBars inset changes, use graphicsLayer for press depression, and isolate popups with unbounded wrapContentSize'
   );
   assert.ok(ime.includes('✨ ИИ') && ime.includes('BerryAiClient.fetchPredictions'));
-  assert.ok(ime.includes('metrics.bodyHeight(settings.physicalEmulation, hasSubBarSlot, settings.numberRowEnabled)'), 'IME must lock body container height across all drawers and optional number row');
+  assert.ok(
+    ime.includes('metrics.bodyHeight(settings.physicalEmulation, hasSubBarSlot, settings.numberRowEnabled)') &&
+      theme.includes('val subBar = if (hasSubBar) (subBarHeight + 2.dp) else 0.dp'),
+    'IME must lock body container height across all drawers, optional number row, and the 2.dp sub-bar gap'
+  );
   assert.ok(ime.includes('BerryEngine.computeSmartPunctuationEdit'), 'IME must wire smart punctuation in handleKeyCommit');
   assert.ok(ime.includes('BerryEngine.computeDoubleSpacePeriodDeleteCount'), 'IME must wire fixed double-space period in handleSpace');
   assert.ok(ime.includes('BerryEngine.canUndoAutocorrect') && ime.includes('suppressedAutocorrectWord'), 'IME must revert autocorrect on immediate Backspace');
@@ -372,10 +382,12 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
   assert.ok(ime.includes('rememberUpdatedState'), 'IME pointerInput must use rememberUpdatedState so AI recomposition never drops taps');
   assert.ok(
     ime.includes('BerryEngine.resolveInputPolicy(editorInfo)') &&
+      engine.includes('val allowT9Decoding: Boolean = true') &&
+      ime.includes('inputPolicy.allowT9Decoding') &&
       ime.includes('inputPolicy.allowLearning') &&
       ime.includes('inputPolicy.allowSuggestions') &&
       ime.includes('inputPolicy.allowClipboardRecord'),
-    'BerryImeService must enforce InputPolicy across suggestions, learning, AI, and clipboard'
+    'BerryImeService must enforce InputPolicy across suggestions, learning, AI, clipboard, and keep T9 decoding active on NO_SUGGESTIONS text fields'
   );
   assert.ok(
     ime.includes('AltPopupOverlay') &&
@@ -474,7 +486,21 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
 
   const readme = byPath.get('README.md')!;
   assert.ok(
-    readme.includes('v0.0.27') &&
+    readme.includes('v0.0.29') &&
+      readme.includes('v0.0.28') &&
+      readme.includes('Шрифт и подписи клавиш') &&
+      readme.includes('123 / NumPad') &&
+      readme.includes('Multitap') &&
+      readme.includes('Контекстная точка') &&
+      readme.includes('{date}') &&
+      readme.includes('{time}') &&
+      readme.includes('Операции над выделенным текстом') &&
+      readme.includes('BerryEngineTest.kt') &&
+      readme.includes('testDebugUnitTest') &&
+      readme.includes('Nokia N70') &&
+      readme.includes('Split-раскладка') &&
+      readme.includes('переводчик RU ↔ EN') &&
+      readme.includes('Задержка долгого нажатия') &&
       readme.includes('berrytype-backup') &&
       readme.includes('Экспорт и импорт бэкапа в JSON') &&
       readme.includes('Объединить') &&
@@ -489,7 +515,7 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
       readme.includes('T9 (3×4)') &&
       readme.includes('джойстик') &&
       readme.includes('15 000+'),
-    'README.md must document current v0.0.27 features including local JSON backup, Glide Typing, outlined prediction card customization, haptic toggle, Themes & Layout, text shortcuts, AMOLED, AI/About tabs, two-page ?123 symbols, XT9, T9 3x4, joystick editor, and dictionaries'
+    'README.md must document current v0.0.29 features including key typography, T9 123/NumPad & Multitap, contextual dot domains, clipboard template variables, selection ops, native JUnit CI tests, and previous v0.0.28 capabilities'
   );
 
   const workflow = byPath.get('.github/workflows/android-apk.yml')!;
@@ -501,7 +527,7 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
   assert.ok(workflow.includes('softprops/action-gh-release@v3'), 'Workflow must publish APK release with Node 24 action-gh-release@v3');
   assert.ok(workflow.includes('secrets.BERRY_KEYSTORE_BASE64'), 'Workflow must decode signing keystore from GitHub Secrets');
   assert.ok(workflow.includes('gradle assembleRelease --no-daemon'), 'Workflow must build Release APK');
-  assert.ok(workflow.includes('app-release.apk') && workflow.includes('berrytype-v0.0.27-release-apk'), 'Workflow must upload and publish signed Release APK');
+  assert.ok(workflow.includes('app-release.apk') && workflow.includes('berrytype-v0.0.29-release-apk'), 'Workflow must upload and publish signed Release APK');
   assert.ok(workflow.includes('Verify signed Release APK'), 'Workflow must verify signed Release APK output exists');
   assert.ok(workflow.includes('EXPECTED_CERT_SHA256') && workflow.includes('apksigner'), 'Workflow must verify APK SHA-256 matches keystore');
   assert.equal(workflow.includes('assembleDebug'), false, 'Workflow should no longer build debug APK');
@@ -518,21 +544,25 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
       activity.includes('selectedTab == 5') &&
       activity.includes('selectedTab == 6') &&
       activity.includes('3 -> {') &&
-      activity.includes('4 -> {') &&
+      activity.includes('4 -> SettingsThemesTab(') &&
       activity.includes('5 -> {') &&
       activity.includes('6 -> {') &&
-      activity.indexOf('3 -> {') < activity.indexOf('4 -> {') &&
-      activity.indexOf('4 -> {') < activity.indexOf('5 -> {') &&
+      activity.indexOf('3 -> {') < activity.indexOf('4 -> SettingsThemesTab(') &&
+      activity.indexOf('4 -> SettingsThemesTab(') < activity.indexOf('5 -> {') &&
       activity.indexOf('5 -> {') < activity.indexOf('6 -> {') &&
-      activity.indexOf('Высота клавиатуры:') > activity.indexOf('4 -> {') &&
-      activity.indexOf('Высота клавиатуры:') < activity.indexOf('5 -> {') &&
+      activity.includes('private fun SettingsFeedbackTab(') &&
+      activity.includes('private fun SettingsExtensionsTab(') &&
+      activity.includes('private fun SettingsThemesTab(') &&
+      activity.indexOf('Высота клавиатуры:') > activity.indexOf('private fun SettingsThemesTab(') &&
+      String(byPath.get('android/app/build.gradle.kts')).includes('getDefaultProguardFile("proguard-android.txt")') &&
+      !String(byPath.get('android/app/build.gradle.kts')).includes('proguard-android-optimize.txt') &&
       activity.includes('val outcome: Pair<ExternalDictionary?, String> = withContext(Dispatchers.IO)') &&
       activity.includes('var res: Pair<ExternalDictionary?, String> = null to') &&
       activity.includes('while (hops <= 4)') &&
       activity.includes('val fileOrErr: Pair<File?, String?> = withContext(Dispatchers.IO)') &&
       activity.includes('var res: Pair<File?, String?> = null to') &&
       activity.includes('while (hops <= 5)'),
-    'MainActivity must organize Themes & Layout (tab 4), AI (tab 5), and App Version/Updates (tab 6) after tab 3 with typed withContext Pair returns'
+    'MainActivity must organize Themes & Layout (tab 4), AI (tab 5), and App Version/Updates (tab 6) after tab 3 with extracted tab composables, proguard-android.txt, and typed withContext Pair returns'
   );
   assert.ok(activity.includes('ИИ-предиктивный ввод (Gemini)'));
   assert.ok(activity.includes('enableEdgeToEdge()'));
@@ -627,6 +657,85 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
       activity.includes('Заменить'),
     'Android template must implement local JSON backup export/import in BerryPrefs and MainActivity About tab'
   );
+  assert.ok(
+    prefs.includes('val landscapeCompactMode: String = "auto"') &&
+      prefs.includes('val splitLayoutMode: String = "off"') &&
+      prefs.includes('val splitGapPx: Int = 56') &&
+      prefs.includes('"landscape_compact_mode"') &&
+      prefs.includes('"split_layout_mode"') &&
+      prefs.includes('"split_gap_dp"') &&
+      theme.includes('fun computeBerryMetrics(heightPercent: Int, compactLandscape: Boolean = false)') &&
+      theme.includes('val toolbarHeight: Dp') &&
+      theme.includes('val stripHeight: Dp') &&
+      theme.includes('val subBarHeight: Dp') &&
+      engine.includes('data class SplitRow(') &&
+      engine.includes('data class FormFactorLayout(') &&
+      engine.includes('fun resolveFormFactorLayout(') &&
+      engine.includes('fun splitRow(') &&
+      ime.includes('import androidx.compose.ui.platform.LocalConfiguration') &&
+      ime.includes('Configuration.ORIENTATION_LANDSCAPE') &&
+      ime.includes('BerryEngine.splitRow(row)') &&
+      ime.includes('Icons.Rounded.CloseFullscreen') &&
+      ime.includes('.widthIn(max = 540.dp)') &&
+      ime.includes('"Настр"') &&
+      ime.includes('"Меню"') &&
+      ime.includes('"Правка"') &&
+      ime.includes('"Буфер"') &&
+      ime.includes('"C / Del"') &&
+      ime.includes('"Ввод"') &&
+      ime.includes('Icons.Rounded.School') &&
+      drawers.includes('Компакт (альб.)') &&
+      drawers.includes('Split-раскладка') &&
+      activity.includes('Альбомная ориентация и Split-раскладка') &&
+      activity.includes('Компактный режим (альбомная)') &&
+      activity.includes('Split-раскладка (планшет / альбом)') &&
+      activity.includes('Зазор Split:'),
+    'Android template must implement compact landscape mode and split layout across BerryPrefs, BerryTheme, BerryEngine, BerryImeService, BerryDrawers, and MainActivity'
+  );
+  assert.ok(
+    prefs.includes('val longPressDelayMs: Int = 380') &&
+      prefs.includes('"long_press_delay_ms"') &&
+      engine.includes('fun detectTranslateLanguage(') &&
+      engine.includes('fun resolveTranslatePair(') &&
+      engine.includes('fun parseReleaseNotes(') &&
+      engine.includes('data class AiTranslateResult(') &&
+      engine.includes('suspend fun translateText(') &&
+      drawers.includes('fun BerryTranslateDrawer(') &&
+      ime.includes('activeDrawer == "translate"') &&
+      ime.includes('Icons.Rounded.Translate') &&
+      ime.includes('settings.longPressDelayMs.coerceIn(200, 700).toLong()') &&
+      activity.includes('Задержка долгого нажатия') &&
+      activity.includes('BerryEngine.parseReleaseNotes(') &&
+      activity.includes('Что нового в ') &&
+      prefs.includes('val translatorEnabled: Boolean = true') &&
+      prefs.includes('"translator_enabled"') &&
+      prefs.includes('fun loadT9InputMode(') &&
+      prefs.includes('fun saveT9InputMode(') &&
+      prefs.includes('"t9_input_mode"') &&
+      engine.includes('MULTITAP_COMMIT_DELAY_MS') &&
+      engine.includes('fun getMultitapChars(') &&
+      engine.includes('data class T9NumpadKeySpec(') &&
+      engine.includes('val T9_NUMPAD_KEYS = listOf(') &&
+      engine.includes('val T9_NUMPAD_QUICK_SYMBOLS = listOf(') &&
+      engine.includes('fun nextT9InputMode(') &&
+      ime.includes('fun commitMultitapPending(') &&
+      ime.includes('fun selectT9InputMode(') &&
+      ime.includes('fun toggleT9InputMode(') &&
+      ime.includes('fun handleMultitapDigitTap(') &&
+      ime.includes('t9InputMode == "numpad"') &&
+      ime.includes('if (settings.translatorEnabled)') &&
+      activity.includes('Переводчик RU ↔ EN в панели инструментов'),
+    'Android template must implement configurable long-press delay, Gemini RU↔EN translator drawer with enable toggle, classic Multitap (T9 ↔ АБВ/ABC), T9 123 / NumPad screen, and release notes parsing/display'
+  );
+  for (const [label, src] of [['BerryEngine.kt', engine], ['BerryImeService.kt', ime]] as const) {
+    const calls = src.match(/T9KeySpec\([^)]*\)/g) ?? [];
+    for (const call of calls) {
+      if (/^T9KeySpec\(\s*val\s/.test(call)) continue;
+      const inner = call.slice('T9KeySpec('.length, -1);
+      const args = inner.match(/"(?:\\.|[^"\\])*"|[^,\s][^,]*/g) ?? [];
+      assert.equal(args.length, 2, `${label} has invalid T9KeySpec arity (${args.length}): ${call}`);
+    }
+  }
 });
 
 test('workspace root android/ and .github/ files are materialized and match template exactly', () => {
@@ -645,3 +754,114 @@ test('workspace root android/ and .github/ files are materialized and match temp
     );
   }
 });
+
+test('Android template includes contextual dot domains and pinned clipboard template variables', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const engine = files.find((f) => f.path.endsWith('/BerryEngine.kt'))?.content as string;
+  const drawers = files.find((f) => f.path.endsWith('/BerryDrawers.kt'))?.content as string;
+  const ime = files.find((f) => f.path.endsWith('/BerryImeService.kt'))?.content as string;
+  assert.ok(engine && drawers && ime);
+
+  assert.ok(engine.includes('val fieldKind: String = "standard"'));
+  assert.ok(engine.includes('isEmail -> "email"'));
+  assert.ok(engine.includes('isUrl -> "url"'));
+  assert.ok(engine.includes('fun getContextualDotPopupChars(fieldKind: String, isRussian: Boolean)'));
+  assert.ok(engine.includes('"@yandex.ru"'));
+  assert.ok(engine.includes('"@gmail.com"'));
+  assert.ok(engine.includes('".рф"'));
+  assert.ok(engine.includes('fun applyContextualDomainInsert(beforeCursor: String, picked: String)'));
+  assert.ok(engine.includes('fun hasTemplateVariables(text: String): Boolean'));
+  assert.ok(engine.includes('fun expandClipboardTemplate('));
+  assert.ok(engine.includes('CLIPBOARD_TEMPLATE_VAR_REGEX'));
+
+  assert.ok(ime.includes('private fun BerryContextualDomainPopup('));
+  assert.ok(ime.includes('isContextualDomain: Boolean = false'));
+  assert.ok(ime.includes('BerryEngine.getContextualDotPopupChars(currentInputPolicy.fieldKind, activeSettings.isRussian)'));
+  assert.ok(ime.includes('BerryEngine.applyContextualDomainInsert(before, chosen)'));
+  assert.ok(ime.includes('BerryEngine.expandClipboardTemplate(clip, System.currentTimeMillis(), settings.isRussian)'));
+  assert.ok(drawers.includes('BerryEngine.hasTemplateVariables(entry.text)'));
+});
+
+test('Android template includes selection case cycling and quote/bracket wrapping', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const engine = files.find((f) => f.path.endsWith('/BerryEngine.kt'))?.content as string;
+  const ime = files.find((f) => f.path.endsWith('/BerryImeService.kt'))?.content as string;
+  assert.ok(engine && ime);
+
+  assert.ok(engine.includes('fun wrapSelectionWithPair(selected: String, ch: String): String?'));
+  assert.ok(engine.includes('fun cycleSelectionCase(selected: String): String'));
+  assert.ok(engine.includes('"«" to Pair("«", "»")'));
+  assert.ok(engine.includes('"[" to Pair("[", "]")'));
+  assert.ok(engine.includes('"(" to Pair("(", ")")'));
+
+  assert.ok(ime.includes('BerryEngine.wrapSelectionWithPair(selectedText, ch)'));
+  assert.ok(ime.includes('BerryEngine.cycleSelectionCase(selectedText)'));
+  assert.ok(ime.includes('ic.setSelection(absStart, absStart + wrappedSel.length)'));
+  assert.ok(ime.includes('ic.setSelection(absStart, absStart + nextCase.length)'));
+});
+
+test('Android template includes native JUnit tests for BerryEngine and runs them in GitHub Actions', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+
+  const testFile = byPath.get('android/app/src/test/java/dev/berrytype/ime/BerryEngineTest.kt');
+  assert.ok(testFile, 'Missing BerryEngineTest.kt');
+  assert.ok(testFile.includes('class BerryEngineTest'));
+  assert.ok(testFile.includes('fun t9WordToDigitsAndPredictRuEn()'));
+  assert.ok(testFile.includes('fun t9MultitapAndNumpadModes()'));
+  assert.ok(testFile.includes('fun autocorrectAndWrongLayoutConversion()'));
+  assert.ok(testFile.includes('fun textShortcutsAndSmartPunctuation()'));
+  assert.ok(testFile.includes('fun inputPolicyRespectsPasswordOtpNoSuggestionsEmailAndUrl()'));
+  assert.ok(testFile.includes('fun contextualDotDomainsAvoidDuplicates()'));
+  assert.ok(testFile.includes('fun clipboardTemplateVariablesExpandDeterministically()'));
+  assert.ok(testFile.includes('fun selectionCaseCyclingAndPairWrapping()'));
+  assert.ok(testFile.includes('fun predictDisablesSuggestionsWhenPolicyForbids()'));
+  assert.ok(testFile.includes('result.stripSuggestions.isEmpty()'));
+  assert.ok(testFile.includes('result.autocorrectPreview'));
+  assert.equal(testFile.includes('\\${'), false, 'No stray escaped Kotlin interpolation allowed');
+
+  const gradle = byPath.get('android/app/build.gradle.kts')!;
+  assert.ok(gradle.includes('isReturnDefaultValues = true'));
+  assert.ok(gradle.includes('testImplementation("junit:junit:4.13.2")'));
+
+  const workflow = byPath.get('.github/workflows/android-apk.yml')!;
+  const decodeIdx = workflow.indexOf('Decode signing keystore from Secrets');
+  const testIdx = workflow.indexOf('gradle testDebugUnitTest --no-daemon');
+  const buildIdx = workflow.indexOf('gradle assembleRelease --no-daemon');
+  assert.ok(decodeIdx > 0 && testIdx > decodeIdx && buildIdx > testIdx, 'CI must run JUnit tests after keystore decode and before assembleRelease');
+});
+
+test('Android template includes separate key font and engraving sub-label settings', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+
+  const prefs = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryPrefs.kt')!;
+  const engine = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryEngine.kt')!;
+  const ime = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryImeService.kt')!;
+  const activity = byPath.get('android/app/src/main/java/dev/berrytype/ime/MainActivity.kt')!;
+  const tests = byPath.get('android/app/src/test/java/dev/berrytype/ime/BerryEngineTest.kt')!;
+
+  assert.ok(prefs.includes('val keyFontSizePercent: Int = 100'));
+  assert.ok(prefs.includes('val keySubLabelFontPercent: Int = 100'));
+  assert.ok(prefs.includes('val keySubLabelMode: String = "both"'));
+  assert.ok(prefs.includes('val keyFontBold: Boolean = false'));
+  assert.ok(prefs.includes('"key_font_size_percent"'));
+  assert.ok(prefs.includes('"key_sub_label_mode"'));
+  assert.ok(prefs.includes('put("keyFontSizePercent"'));
+
+  assert.ok(engine.includes('data class KeyTypography('));
+  assert.ok(engine.includes('fun resolveKeyTypography(settings: BerrySettings): KeyTypography'));
+  assert.ok(engine.includes('fun scaleKeyFont(baseSize: Float, scale: Float, minSize: Float, maxSize: Float): Float'));
+
+  assert.ok(ime.includes('val keyTypo = BerryEngine.resolveKeyTypography(settings)'));
+  assert.ok(ime.includes('keyTypo.showQwertyAltLabels'));
+  assert.ok(ime.includes('keyTypo.showT9PrimaryLetters'));
+  assert.ok(ime.includes('keyTypo.showT9SecondaryLegend'));
+
+  assert.ok(activity.includes('Шрифт и подписи клавиш'));
+  assert.ok(activity.includes('Только язык'));
+  assert.ok(activity.includes('Жирный шрифт клавиш'));
+
+  assert.ok(tests.includes('fun keyTypographyResolvesModesAndClampsScale()'));
+});
+

@@ -19,23 +19,30 @@ import {
   TextCursorInput,
   ClipboardList,
   Maximize2,
+  Minimize2,
   ArrowLeftRight,
+  Languages,
 } from 'lucide-react';
 import {
   ClipboardDrawer,
   EditorDrawer,
   QuickSettingsDrawer,
+  TranslateDrawer,
   VoiceDrawer,
   type KeyboardDrawer,
   type VoiceMode,
 } from './KeyboardUtilityDrawers';
 import { EmojiDrawer } from './EmojiDrawer';
-import type { ClipboardEntry } from '../engine/clipboardHistory';
+import {
+  expandClipboardTemplate,
+  type ClipboardEntry,
+} from '../engine/clipboardHistory';
 import {
   computeKeyboardBodyHeightPx,
   computeKeyboardMetrics,
   getKeyboardRows,
   resolveEnterActionMeta,
+  splitKeyboardRow,
   type EnterActionType,
   type KeyDef,
   type KeyboardLayer,
@@ -65,7 +72,11 @@ import {
   estimateKeyUnitDistance,
   type GlidePoint,
 } from '../engine/glideTyping';
-import type { LearnedBigramsMap } from '../engine/xt9';
+import {
+  T9_NUMPAD_QUICK_SYMBOLS,
+  type LearnedBigramsMap,
+  type T9InputMode,
+} from '../engine/xt9';
 import {
   resolveMonetTokens,
   type MonetTokens,
@@ -78,9 +89,17 @@ import {
 } from '../utils/tactileAudio';
 import {
   resolveFlickChipMetrics,
+  resolveFormFactorLayout,
+  resolveKeyTypography,
+  resolveLongPressDelayMs,
+  scaleKeyFont,
   type KeyboardSettings,
 } from '../engine/keyboardSettings';
-import type { InputPolicy } from '../engine/inputPolicy';
+import {
+  applyContextualDomainInsert,
+  getContextualDotPopupChars,
+  type InputPolicy,
+} from '../engine/inputPolicy';
 import { NumpadPanel, QuickPhrasesPanel } from './KeyboardExtensionsPanels';
 import { T9KeypadGrid } from './T9KeypadGrid';
 
@@ -208,6 +227,7 @@ interface AndroidKeyboardProps {
   ) => void;
   shiftMode: ShiftMode;
   onChangeShiftMode: React.Dispatch<React.SetStateAction<ShiftMode>>;
+  onShiftSelection?: () => string | null;
   quickPhrases: string[];
   onAddQuickPhrase: (phrase: string) => void;
   onRemoveQuickPhrase: (index: number) => void;
@@ -220,11 +240,22 @@ interface AndroidKeyboardProps {
   inputPolicy?: InputPolicy;
   t9Digits?: string;
   t9CycleIndex?: number;
+  t9InputMode?: T9InputMode;
+  multitapCycleChars?: string[];
+  multitapActiveIdx?: number;
   onT9DigitPress?: (digit: string) => void;
   onT9CycleCandidate?: () => void;
   onT9LongDigit?: (ch: string) => void;
   onT9Punctuation?: () => void;
   onT9Commit?: () => void;
+  onToggleT9InputMode?: () => void;
+  onSelectT9InputMode?: (mode: T9InputMode) => void;
+  onPickMultitapChar?: (charIdx: number) => void;
+  onMultitapCommit?: () => boolean;
+  isLandscape?: boolean;
+  isWideScreen?: boolean;
+  draftText?: string;
+  onReplaceDraft?: (nextText: string) => void;
 }
 
 interface PointerSession {
@@ -244,6 +275,8 @@ interface AltPopupState {
   align: AltPopupAlign;
   defaultIndex: number;
   selectedIndex: number;
+  isMultiChar?: boolean;
+  isContextualDomain?: boolean;
 }
 
 interface GlideSession {
@@ -300,6 +333,8 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
   onCopy,
   onCut,
   onInsertText,
+  draftText,
+  onReplaceDraft,
   clipboardItems,
   onTogglePinClipboardItem,
   onAddClipboardTemplate,
@@ -316,6 +351,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
   onUpdateSetting,
   shiftMode,
   onChangeShiftMode,
+  onShiftSelection,
   quickPhrases,
   onAddQuickPhrase,
   onRemoveQuickPhrase,
@@ -328,11 +364,20 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
   inputPolicy,
   t9Digits = '',
   t9CycleIndex = 0,
+  t9InputMode = 't9',
+  multitapCycleChars = [],
+  multitapActiveIdx = 0,
   onT9DigitPress,
   onT9CycleCandidate,
   onT9LongDigit,
   onT9Punctuation,
   onT9Commit,
+  onToggleT9InputMode,
+  onSelectT9InputMode,
+  onPickMultitapChar,
+  onMultitapCommit,
+  isLandscape = false,
+  isWideScreen = false,
 }) => {
   const [layer, setLayer] = useState<KeyboardLayer>('alpha');
   const [symbolsPage, setSymbolsPage] = useState<0 | 1>(0);
@@ -396,9 +441,28 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
   const policyNotice = inputPolicy?.noticeLabel ?? null;
   const preferNumpad = Boolean(inputPolicy?.preferNumpad);
 
+  const formFactor = useMemo(
+    () => resolveFormFactorLayout(settings, { isLandscape, isWideScreen }),
+    [settings, isLandscape, isWideScreen]
+  );
+  const effectiveOneHandedMode = formFactor.effectiveOneHandedMode;
+  const effectiveSplitGapPx =
+    isLandscape || isWideScreen
+      ? formFactor.splitGapPx
+      : Math.min(formFactor.splitGapPx, 48);
+
   const metrics = useMemo(
-    () => computeKeyboardMetrics(keyboardHeight),
-    [keyboardHeight]
+    () => computeKeyboardMetrics(keyboardHeight, formFactor.compactLandscape),
+    [keyboardHeight, formFactor.compactLandscape]
+  );
+  const keyTypography = useMemo(
+    () => resolveKeyTypography(settings),
+    [
+      settings.keyFontSizePercent,
+      settings.keySubLabelFontPercent,
+      settings.keySubLabelMode,
+      settings.keyFontBold,
+    ]
   );
   const gestureThresholds = useMemo(
     () => resolveGestureConfig(settings.swipeSensitivity),
@@ -533,6 +597,12 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
     setGlideLiveCandidates([]);
     setGlidePostCandidates([]);
   }, [lang, layer, settings.glideTypingEnabled, settings.keyboardLayoutMode]);
+
+  useEffect(() => {
+    if (!settings.translatorEnabled && activeDrawer === 'translate') {
+      setActiveDrawer('none');
+    }
+  }, [settings.translatorEnabled, activeDrawer]);
 
   useEffect(() => {
     return () => {
@@ -787,6 +857,12 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
       }
       if (key.type === 'shift') {
         emitFeedback('tap');
+        const transformed = onShiftSelection?.();
+        if (transformed) {
+          flashBanner(`Регистр: ${transformed.slice(0, 18)}`);
+          lastShiftTapRef.current = 0;
+          return;
+        }
         const now = Date.now();
         if (now - lastShiftTapRef.current < 450) {
           onChangeShiftMode((prev) => {
@@ -836,6 +912,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
       flashBanner,
       onBackspace,
       onChangeShiftMode,
+      onShiftSelection,
       onCharInput,
       onEnter,
       onSpace,
@@ -891,15 +968,23 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
           );
         };
         tick(0);
-      }, BACKSPACE_HOLD_INITIAL_DELAY_MS);
+      }, resolveLongPressDelayMs(settings.longPressDelayMs));
     }
 
-    if (key.type === 'char' && key.popupChars && key.popupChars.length > 0) {
+    const contextualDotChars =
+      key.type === 'char' && key.label === '.'
+        ? getContextualDotPopupChars(inputPolicy?.fieldKind, lang)
+        : null;
+    const effectivePopupChars =
+      contextualDotChars ?? (key.type === 'char' ? key.popupChars ?? null : null);
+    if (key.type === 'char' && effectivePopupChars && effectivePopupChars.length > 0) {
+      const isMultiChar =
+        Boolean(contextualDotChars) ||
+        effectivePopupChars.some((ch) => ch.length > 2);
       const align = resolveAltPopupAlign(key.col, rowLength, key.id);
-      const { displayChars, defaultIndex } = buildAltPopupDisplayChars(
-        key.popupChars,
-        align
-      );
+      const { displayChars, defaultIndex } = isMultiChar
+        ? { displayChars: effectivePopupChars, defaultIndex: 0 }
+        : buildAltPopupDisplayChars(effectivePopupChars, align);
       altHoldTimerRef.current = window.setTimeout(() => {
         if (popupTimerRef.current) window.clearTimeout(popupTimerRef.current);
         setPopupKeyId(null);
@@ -910,10 +995,12 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
           align,
           defaultIndex,
           selectedIndex: defaultIndex,
+          isMultiChar,
+          isContextualDomain: Boolean(contextualDotChars),
         };
         altPopupRef.current = nextPopup;
         setAltPopup(nextPopup);
-      }, KEY_HOLD_POPUP_DELAY_MS);
+      }, resolveLongPressDelayMs(settings.longPressDelayMs));
     }
 
     if (key.type === 'shift') {
@@ -927,7 +1014,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
           flashBanner(next === 'caps' ? 'CAPS LOCK' : 'Строчные буквы');
           return next;
         });
-      }, 420);
+      }, resolveLongPressDelayMs(settings.longPressDelayMs));
     }
 
     // Seed Glide Typing session when starting on an alpha letter key
@@ -993,18 +1080,38 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
 
     const activeAlt = altPopupRef.current;
     if (activeAlt && activeAlt.keyId === sess.key.id) {
-      const rect = altPopupElRef.current?.getBoundingClientRect();
-      const nextIdx = rect
-        ? resolveAltPopupIndexFromRange(
-            e.clientX,
-            rect.left,
-            rect.width,
-            activeAlt.chars.length,
-            dxTotal,
-            activeAlt.defaultIndex,
-            gestureThresholds.altDragActivationPx
-          )
-        : activeAlt.defaultIndex;
+      let nextIdx = activeAlt.defaultIndex;
+      if (activeAlt.isMultiChar && altPopupElRef.current) {
+        if (moveDist >= gestureThresholds.altDragActivationPx) {
+          const items = altPopupElRef.current.querySelectorAll<HTMLElement>(
+            '[data-testid="alt-char-option"]'
+          );
+          let bestDist = Infinity;
+          items.forEach((el, idx) => {
+            const r = el.getBoundingClientRect();
+            const cx = r.left + r.width / 2;
+            const cy = r.top + r.height / 2;
+            const d = Math.hypot(e.clientX - cx, e.clientY - cy);
+            if (d < bestDist) {
+              bestDist = d;
+              nextIdx = idx;
+            }
+          });
+        }
+      } else {
+        const rect = altPopupElRef.current?.getBoundingClientRect();
+        nextIdx = rect
+          ? resolveAltPopupIndexFromRange(
+              e.clientX,
+              rect.left,
+              rect.width,
+              activeAlt.chars.length,
+              dxTotal,
+              activeAlt.defaultIndex,
+              gestureThresholds.altDragActivationPx
+            )
+          : activeAlt.defaultIndex;
+      }
       if (nextIdx !== activeAlt.selectedIndex) {
         const updated = { ...activeAlt, selectedIndex: nextIdx };
         altPopupRef.current = updated;
@@ -1247,10 +1354,17 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
     if (activeAlt && activeAlt.keyId === sess.key.id) {
       const chosen = activeAlt.chars[activeAlt.selectedIndex] ?? activeAlt.chars[0];
       if (chosen) {
+        const textToInsert = activeAlt.isContextualDomain
+          ? applyContextualDomainInsert(draftText ?? '', chosen)
+          : chosen;
         emitFeedback('tap');
-        onCharInput(chosen);
+        onCharInput(textToInsert);
         if (shiftMode === 'once') onChangeShiftMode('off');
-        flashBanner(`Выбран символ «${chosen}»`);
+        flashBanner(
+          activeAlt.isContextualDomain
+            ? `Вставлено «${chosen}»`
+            : `Выбран символ «${chosen}»`
+        );
       }
       return;
     }
@@ -1382,7 +1496,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
       emitFeedback('flick');
       setActiveDrawer('settings');
       flashBanner('Настройки клавиатуры');
-    }, 450);
+    }, resolveLongPressDelayMs(settings.longPressDelayMs));
   };
 
   const cancelKeyboardKeyHold = () => {
@@ -1404,6 +1518,9 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
   return (
     <div
       data-testid="android-keyboard"
+      data-compact-landscape={formFactor.compactLandscape ? 'true' : 'false'}
+      data-split-layout={formFactor.splitActive ? 'true' : 'false'}
+      data-split-gap={formFactor.splitActive ? String(effectiveSplitGapPx) : undefined}
       className="select-none touch-none rounded-b-[26px] pt-1 pb-1.5 px-1.5 transition-colors duration-200"
       style={{
         backgroundColor: tokens.keyboardBg,
@@ -1416,7 +1533,10 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
         role="toolbar"
         aria-label="Панель инструментов клавиатуры"
         className="mx-0.5 mb-0.5 px-1 py-0.5 rounded-xl flex items-center justify-between gap-1"
-        style={{ backgroundColor: tokens.stripBg }}
+        style={{
+          backgroundColor: tokens.stripBg,
+          height: `${metrics.toolbarHeightPx}px`,
+        }}
       >
         <button
           type="button"
@@ -1424,7 +1544,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
           aria-pressed={activeDrawer === 'voice'}
           aria-label="Голосовой ввод"
           title="Голосовой ввод"
-          className="flex-1 h-8 rounded-lg flex items-center justify-center transition-colors active:scale-95"
+          className="flex-1 h-full max-h-8 rounded-lg flex items-center justify-center transition-colors active:scale-95"
           style={{
             backgroundColor:
               activeDrawer === 'voice' ? tokens.primaryContainer : 'transparent',
@@ -1529,16 +1649,38 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
         >
           <ClipboardList className="w-4 h-4" aria-hidden="true" />
         </button>
+
+        {settings.translatorEnabled && (
+          <button
+            type="button"
+            data-testid="toolbar-translate-btn"
+            onClick={() => toggleDrawer('translate')}
+            aria-pressed={activeDrawer === 'translate'}
+            aria-label="Переводчик RU ↔ EN"
+            title="Переводчик RU ↔ EN (Gemini)"
+            className="flex-1 h-8 rounded-lg flex items-center justify-center transition-colors active:scale-95"
+            style={{
+              backgroundColor:
+                activeDrawer === 'translate' ? tokens.primaryContainer : 'transparent',
+              color:
+                activeDrawer === 'translate'
+                  ? tokens.onPrimaryContainer
+                  : tokens.keySubText,
+            }}
+          >
+            <Languages className="w-4 h-4" aria-hidden="true" />
+          </button>
+        )}
       </div>
       )}
 
       {/* One-Handed Wrapper around Suggestion Strip + Locked Keyboard Body */}
       <div
         data-testid="keyboard-one-handed-frame"
-        data-one-handed={settings.oneHandedMode}
-        className={settings.oneHandedMode === 'off' ? '' : 'flex items-stretch gap-1 mx-0.5'}
+        data-one-handed={effectiveOneHandedMode}
+        className={effectiveOneHandedMode === 'off' ? '' : 'flex items-stretch gap-1 mx-0.5'}
       >
-        {settings.oneHandedMode === 'right' && (
+        {effectiveOneHandedMode === 'right' && (
           <div
             data-testid="one-handed-gutter"
             className="w-[42px] shrink-0 rounded-xl border flex flex-col items-center justify-center gap-2 py-2"
@@ -1584,14 +1726,140 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
           </div>
         )}
 
-      <div className={settings.oneHandedMode === 'off' ? '' : 'flex-1 min-w-0'}>
-      {/* Top Material You Suggestion Strip + AI Quick Action */}
+      <div className={effectiveOneHandedMode === 'off' ? '' : 'flex-1 min-w-0'}>
+      {/* Top Material You Suggestion Strip + AI Quick Action (flanked by ◄ ► arrows in T9 mode) */}
       <div
-        className="mx-0.5 mb-0.5 rounded-xl px-2 py-0.5 flex items-center justify-between gap-2 min-h-[32px]"
-        style={{ backgroundColor: tokens.stripBg }}
+        className="mx-0.5 mb-0.5 rounded-xl px-1.5 py-0.5 flex items-center justify-between gap-1.5"
+        style={{
+          backgroundColor: tokens.stripBg,
+          minHeight: `${metrics.stripHeightPx}px`,
+        }}
       >
+        {settings.keyboardLayoutMode === 't9' && (
+          <button
+            type="button"
+            data-testid="t9-cursor-left"
+            onClick={() => {
+              emitFeedback('tap');
+              onCursorMove(-1);
+            }}
+            aria-label="Курсор влево"
+            className="w-6 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors hover:bg-black/5 dark:hover:bg-white/10 active:scale-90"
+            style={{
+              backgroundColor: tokens.actionKeyBg,
+              color: tokens.actionKeyText,
+            }}
+          >
+            <span className="text-[10px] leading-none">◄</span>
+          </button>
+        )}
+        {settings.keyboardLayoutMode === 't9' && (
+          <button
+            type="button"
+            data-testid="t9-strip-badge"
+            data-mode={t9InputMode}
+            onClick={() => {
+              emitFeedback('flick');
+              onToggleT9InputMode?.();
+            }}
+            aria-label={
+              t9InputMode === 'numpad'
+                ? 'Режим 123 (NumPad) — нажмите для перехода в T9'
+                : t9InputMode === 'multitap'
+                  ? 'Режим Multitap — нажмите для перехода в 123 (NumPad)'
+                  : `Режим T9 — нажмите для перехода в Multitap (${lang === 'ru' ? 'АБВ' : 'ABC'})`
+            }
+            title={
+              t9InputMode === 'numpad'
+                ? 'Вернуться в предиктивный T9'
+                : t9InputMode === 'multitap'
+                  ? 'Переключить на экран 123 / NumPad'
+                  : `Переключить на посимвольный перебор (${lang === 'ru' ? 'АБВ' : 'ABC'})`
+            }
+            className="px-1.5 py-0.5 rounded-md text-[10px] font-bold tracking-tight shrink-0 transition-colors active:scale-95"
+            style={{
+              backgroundColor:
+                t9InputMode !== 't9' ? tokens.primary : tokens.primaryContainer,
+              color:
+                t9InputMode !== 't9' ? tokens.onPrimary : tokens.onPrimaryContainer,
+            }}
+          >
+            {t9InputMode === 'numpad'
+              ? '123'
+              : t9InputMode === 'multitap'
+                ? lang === 'ru'
+                  ? 'АБВ'
+                  : 'ABC'
+                : 'T9'}
+          </button>
+        )}
         <div className="flex items-center flex-1 min-w-0 divide-x divide-black/10 dark:divide-white/10 overflow-x-auto no-scrollbar">
-          {!allowSuggestions ? (
+          {settings.keyboardLayoutMode === 't9' &&
+          layer !== 'symbols' &&
+          t9InputMode === 'numpad' ? (
+            <div
+              data-testid="t9-numpad-quick-strip"
+              className="flex items-center gap-1 px-1"
+            >
+              {T9_NUMPAD_QUICK_SYMBOLS.map((sym) => (
+                <button
+                  key={`num-sep-${sym === ' ' ? 'space' : sym}`}
+                  type="button"
+                  data-testid={`t9-num-sep-${sym === ' ' ? 'space' : sym}`}
+                  onClick={() => {
+                    emitFeedback('tap');
+                    if (sym === ' ') {
+                      onSpace();
+                    } else {
+                      onCharInput(sym);
+                    }
+                  }}
+                  aria-label={sym === ' ' ? 'Пробел' : `Вставить ${sym}`}
+                  className="px-2 py-1 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md text-[12px] font-mono font-semibold shrink-0 transition-colors hover:bg-black/5 dark:hover:bg-white/10 active:scale-90"
+                  style={{
+                    backgroundColor: tokens.actionKeyBg,
+                    color: tokens.actionKeyText,
+                  }}
+                >
+                  {sym === ' ' ? '␣' : sym}
+                </button>
+              ))}
+            </div>
+          ) : settings.keyboardLayoutMode === 't9' &&
+          layer !== 'symbols' &&
+          (inputPolicy?.fieldKind === 'email' || inputPolicy?.fieldKind === 'url') &&
+          t9Digits.length === 0 &&
+          multitapCycleChars.length === 0 ? (
+            <div
+              data-testid="t9-domain-quick-strip"
+              className="flex items-center gap-1 px-1"
+            >
+              {(getContextualDotPopupChars(inputPolicy?.fieldKind, lang) ?? []).map(
+                (domain) => (
+                  <button
+                    key={`t9-dom-${domain}`}
+                    type="button"
+                    data-testid={`t9-domain-${domain}`}
+                    onClick={() => {
+                      emitFeedback('tap');
+                      const textToInsert = applyContextualDomainInsert(
+                        draftText ?? '',
+                        domain
+                      );
+                      onCharInput(textToInsert);
+                    }}
+                    className="px-2 py-1 min-h-[26px] flex items-center justify-center rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors hover:bg-black/5 dark:hover:bg-white/10 active:scale-95"
+                    style={{
+                      backgroundColor: tokens.actionKeyBg,
+                      color: tokens.actionKeyText,
+                    }}
+                  >
+                    {domain}
+                  </button>
+                )
+              )}
+            </div>
+          ) : !allowSuggestions ? (
             <span
               data-testid="policy-strip-notice"
               className="px-2 inline-flex items-center gap-1.5 text-xs truncate font-medium"
@@ -1647,6 +1915,46 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                 </button>
               ))}
             </div>
+          ) : settings.keyboardLayoutMode === 't9' &&
+            t9InputMode === 'multitap' &&
+            multitapCycleChars.length > 0 ? (
+            <div
+              data-testid="multitap-cycle-strip"
+              className="flex items-center gap-1 px-1"
+            >
+              {multitapCycleChars.map((ch, idx) => {
+                const isActive = idx === multitapActiveIdx;
+                return (
+                  <button
+                    key={`mt-${ch}-${idx}`}
+                    type="button"
+                    data-testid={`multitap-pill-${idx}`}
+                    onClick={() => {
+                      emitFeedback('flick');
+                      onPickMultitapChar?.(idx);
+                    }}
+                    className="min-w-[24px] h-7 px-1.5 rounded-md text-[13px] flex items-center justify-center shrink-0 transition-transform active:scale-95"
+                    style={{
+                      backgroundColor: isActive ? tokens.primaryContainer : 'transparent',
+                      color: isActive ? tokens.onPrimaryContainer : tokens.keyText,
+                      fontWeight: isActive ? 700 : 500,
+                    }}
+                  >
+                    {ch}
+                  </button>
+                );
+              })}
+            </div>
+          ) : settings.keyboardLayoutMode === 't9' && t9InputMode === 'multitap' ? (
+            <span
+              data-testid="multitap-idle-hint"
+              className="px-2 text-xs truncate"
+              style={{ color: tokens.keySubText }}
+            >
+              {lang === 'ru'
+                ? 'АБВ: повтор перебирает · ► фиксация'
+                : 'ABC: tap cycles · ► lock'}
+            </span>
           ) : stripSuggestions.length === 0 ? (
             <span
               className="px-2 text-xs truncate"
@@ -1742,6 +2050,27 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
           <Wand2 className="w-3 h-3" aria-hidden="true" />
           <span>{rewriting ? 'ИИ...' : 'ИИ-правка'}</span>
         </button>
+        {settings.keyboardLayoutMode === 't9' && (
+          <button
+            type="button"
+            data-testid="t9-cursor-right"
+            onClick={() => {
+              emitFeedback('tap');
+              if (onMultitapCommit?.()) {
+                return;
+              }
+              onCursorMove(1);
+            }}
+            aria-label="Курсор вправо"
+            className="w-6 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors hover:bg-black/5 dark:hover:bg-white/10 active:scale-90"
+            style={{
+              backgroundColor: tokens.actionKeyBg,
+              color: tokens.actionKeyText,
+            }}
+          >
+            <span className="text-[10px] leading-none">►</span>
+          </button>
+        )}
       </div>
 
       {/* Locked-height body container so toolbar drawers & extension panels never shift keyboard height */}
@@ -1830,7 +2159,13 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
           }}
           onPasteLatest={() => {
             playTactileClick('flick', soundEnabled);
-            if (clipboardItems[0]) onInsertText(clipboardItems[0].text);
+            const latest = clipboardItems[0];
+            if (latest) {
+              const textToInsert = latest.pinned
+                ? expandClipboardTemplate(latest.text, new Date(), lang)
+                : latest.text;
+              onInsertText(textToInsert);
+            }
           }}
           onDeleteWord={() => {
             playTactileClick('delete', soundEnabled);
@@ -1844,7 +2179,11 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
           items={clipboardItems}
           onPasteItem={(clip) => {
             playTactileClick('flick', soundEnabled);
-            onInsertText(clip);
+            const entry = clipboardItems.find((item) => item.text === clip);
+            const textToInsert = entry?.pinned
+              ? expandClipboardTemplate(clip, new Date(), lang)
+              : clip;
+            onInsertText(textToInsert);
             setActiveDrawer('none');
           }}
           onTogglePinItem={onTogglePinClipboardItem}
@@ -1852,6 +2191,24 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
           onRemoveItem={onRemoveClipboardItem}
           onClearAll={onClearClipboard}
           onReadSystemClipboard={onReadSystemClipboard}
+          onClose={() => setActiveDrawer('none')}
+        />
+      ) : activeDrawer === 'translate' && settings.translatorEnabled ? (
+        <TranslateDrawer
+          tokens={tokens}
+          initialText={draftText ?? ''}
+          onInsertText={(translated) => {
+            emitFeedback('flick');
+            onInsertText(translated);
+          }}
+          onReplaceText={
+            onReplaceDraft
+              ? (translated) => {
+                  emitFeedback('flick');
+                  onReplaceDraft(translated);
+                }
+              : undefined
+          }
           onClose={() => setActiveDrawer('none')}
         />
       ) : activeDrawer === 'settings' ? (
@@ -1864,6 +2221,8 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
           keyboardLayoutMode={settings.keyboardLayoutMode}
           numberRowEnabled={settings.numberRowEnabled}
           oneHandedMode={settings.oneHandedMode}
+          landscapeCompactMode={settings.landscapeCompactMode}
+          splitLayoutMode={settings.splitLayoutMode}
           swipeSensitivity={settings.swipeSensitivity}
           langSwitchMode={langSwitchMode}
           keyboardHeight={keyboardHeight}
@@ -1876,7 +2235,21 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
           onToggleNumberRow={() =>
             onUpdateSetting('numberRowEnabled', !settings.numberRowEnabled)
           }
-          onSelectOneHandedMode={(mode) => onUpdateSetting('oneHandedMode', mode)}
+          onSelectOneHandedMode={(mode) => {
+            onUpdateSetting('oneHandedMode', mode);
+            if (mode !== 'off' && settings.splitLayoutMode === 'on') {
+              onUpdateSetting('splitLayoutMode', 'off');
+            }
+          }}
+          onSelectLandscapeCompactMode={(mode) =>
+            onUpdateSetting('landscapeCompactMode', mode)
+          }
+          onSelectSplitLayoutMode={(mode) => {
+            onUpdateSetting('splitLayoutMode', mode);
+            if (mode === 'on' && settings.oneHandedMode !== 'off') {
+              onUpdateSetting('oneHandedMode', 'off');
+            }
+          }}
           onSelectSwipeSensitivity={(sens) =>
             onUpdateSetting('swipeSensitivity', sens)
           }
@@ -1886,7 +2259,10 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
       ) : (
         <div className="h-full flex flex-col">
           {hasSubBarSlot && (
-            <div className="mx-1 h-[22px] shrink-0 flex items-center justify-between gap-1.5">
+            <div
+              className="mx-1 shrink-0 flex items-center justify-between gap-1.5"
+              style={{ height: `${metrics.subBarHeightPx}px` }}
+            >
               <div className="flex-1 min-w-0 flex items-center">
                 {gestureBadge ? (
                   <div
@@ -1897,6 +2273,20 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                     }}
                   >
                     {gestureBadge}
+                  </div>
+                ) : settings.keyboardLayoutMode === 't9' && t9InputMode === 'multitap' ? (
+                  <div
+                    data-testid="t9-digits-indicator"
+                    className="text-[11px] font-semibold px-2 py-0.5 rounded-md truncate"
+                    style={{
+                      backgroundColor: tokens.primaryContainer,
+                      color: tokens.onPrimaryContainer,
+                    }}
+                  >
+                    {lang === 'ru' ? 'АБВ (Multitap)' : 'ABC (Multitap)'}
+                    {multitapCycleChars.length > 0
+                      ? ` · ${multitapCycleChars[multitapActiveIdx] ?? ''}`
+                      : ''}
                   </div>
                 ) : settings.keyboardLayoutMode === 't9' && t9Digits.length > 0 ? (
                   <div
@@ -1939,6 +2329,13 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                       </button>
                     ))}
                   </div>
+                ) : settings.keyboardLayoutMode === 't9' && t9InputMode === 'numpad' ? (
+                  <span
+                    className="text-[10px] truncate"
+                    style={{ color: tokens.keySubText }}
+                  >
+                    123 (NumPad) · удержание = знак
+                  </span>
                 ) : effectiveAiEnabled && aiLoading ? (
                   <span
                     className="text-[10px] font-medium"
@@ -1962,7 +2359,13 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                   >
                     {layer === 'symbols'
                       ? 'XT9 Символы · 1/2 ↔ 2/2 · удержание = ещё'
-                      : 'XT9 3×4 · * выбор · 0 пробел'}
+                      : t9InputMode === 'numpad'
+                        ? '123 (NumPad) · удержание = знак'
+                        : t9InputMode === 'multitap'
+                          ? lang === 'ru'
+                            ? 'АБВ (Multitap) · удержание = цифра'
+                            : 'ABC (Multitap) · hold = digit'
+                          : 'XT9 3×4 · * выбор · 0 пробел'}
                   </span>
                 ) : layer === 'symbols' ? (
                   <span
@@ -2010,29 +2413,48 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                 >
                   {settings.keyboardLayoutMode === 't9' ? 'T9 3×4' : 'T9'}
                 </button>
+                {(settings.keyboardLayoutMode === 't9' || settings.swipeExtensionsEnabled) && (
+                  <button
+                    type="button"
+                    data-testid="subbar-123-toggle"
+                    onClick={() => {
+                      emitFeedback('tap');
+                      if (settings.keyboardLayoutMode === 't9') {
+                        setLayer('alpha');
+                        setExtensionPanel('keys');
+                        onSelectT9InputMode?.(t9InputMode === 'numpad' ? 't9' : 'numpad');
+                      } else {
+                        setExtensionPanel((p) => (p === 'numpad' ? 'keys' : 'numpad'));
+                      }
+                    }}
+                    aria-pressed={
+                      settings.keyboardLayoutMode === 't9'
+                        ? t9InputMode === 'numpad' && extensionPanel === 'keys'
+                        : extensionPanel === 'numpad'
+                    }
+                    className="px-1.5 py-0.5 rounded text-[10px] font-semibold transition-colors"
+                    style={{
+                      backgroundColor: (
+                        settings.keyboardLayoutMode === 't9'
+                          ? t9InputMode === 'numpad' && extensionPanel === 'keys'
+                          : extensionPanel === 'numpad'
+                      )
+                        ? tokens.primaryContainer
+                        : 'transparent',
+                      color: (
+                        settings.keyboardLayoutMode === 't9'
+                          ? t9InputMode === 'numpad' && extensionPanel === 'keys'
+                          : extensionPanel === 'numpad'
+                      )
+                        ? tokens.onPrimaryContainer
+                        : tokens.keySubText,
+                    }}
+                  >
+                    123
+                  </button>
+                )}
                 {settings.swipeExtensionsEnabled && (
                   <>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        emitFeedback('tap');
-                        setExtensionPanel((p) => (p === 'numpad' ? 'keys' : 'numpad'));
-                      }}
-                      aria-pressed={extensionPanel === 'numpad'}
-                      className="px-1.5 py-0.5 rounded text-[10px] font-semibold transition-colors"
-                      style={{
-                        backgroundColor:
-                          extensionPanel === 'numpad'
-                            ? tokens.primaryContainer
-                            : 'transparent',
-                        color:
-                          extensionPanel === 'numpad'
-                            ? tokens.onPrimaryContainer
-                            : tokens.keySubText,
-                      }}
-                    >
-                      123
-                    </button>
                     <button
                       type="button"
                       onClick={() => {
@@ -2130,6 +2552,11 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
               />
             </div>
           ) : settings.keyboardLayoutMode === 't9' ? (
+            <div
+              className={`flex-1 min-h-0 flex ${
+                formFactor.compactLandscape ? 'mx-auto w-full max-w-[540px]' : 'w-full'
+              }`}
+            >
             <T9KeypadGrid
               lang={lang}
               langSwitchMode={langSwitchMode}
@@ -2140,32 +2567,53 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
               darkMode={darkMode}
               keyMagnification={settings.keyMagnification}
               swipeSensitivity={settings.swipeSensitivity}
+              longPressDelayMs={settings.longPressDelayMs}
               t9Digits={t9Digits}
+              t9InputMode={t9InputMode}
+              keyTypography={keyTypography}
               tokens={tokens}
               fretHeightPx={metrics.fretHeightPx}
               allowSuggestions={allowSuggestions}
               isSymbols={layer === 'symbols'}
+              activeDrawer={activeDrawer}
               onDigitPress={(d) => onT9DigitPress?.(d)}
               onLongDigit={(ch) => onT9LongDigit?.(ch)}
               onChar={onCharInput}
               onPunctuationTap={() => onT9Punctuation?.()}
               onCycleCandidate={() => onT9CycleCandidate?.()}
+              onToggleT9InputMode={onToggleT9InputMode}
               onToggleLang={onToggleLang}
               onSpace={onSpace}
               onBackspace={onBackspace}
               onDeleteWord={onDeleteWord}
               onChangeShiftMode={onChangeShiftMode}
+              onShiftSelection={onShiftSelection}
               onOpenSymbols={() => {
                 onT9Commit?.();
                 setLayer('symbols');
               }}
               onCloseSymbols={() => setLayer('alpha')}
+              onOpenSettings={() => toggleDrawer('settings')}
+              onOpenEditor={() => toggleDrawer('editor')}
+              onOpenClipboard={() => toggleDrawer('clipboard')}
+              onOpenEmoji={() => toggleDrawer('emoji')}
+              onLearnT9Word={() => {
+                const candidate =
+                  stripSuggestions[
+                    stripSuggestions.length > 0 ? t9CycleIndex % stripSuggestions.length : 0
+                  ]?.word;
+                if (candidate && onLearnSpaceWord) {
+                  onLearnSpaceWord(candidate);
+                }
+                onT9Commit?.();
+              }}
               onEnter={onEnter}
               onCursorMove={onCursorMove}
               emitFeedback={emitFeedback}
             />
+            </div>
           ) : (
-            /* Keyboard Rows + Iconic BlackBerry Horizontal Fret Bars */
+            /* Keyboard Rows + Iconic BlackBerry Horizontal Fret Bars (Unified or Split) */
             <div
               ref={keysContainerRef}
               className="flex-1 min-h-0 flex flex-col relative"
@@ -2174,6 +2622,34 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                 paddingTop: `${metrics.rowsTopPadPx}px`,
               }}
             >
+        {formFactor.splitActive && effectiveSplitGapPx >= 28 && (
+          <div
+            aria-hidden={false}
+            className="pointer-events-none absolute inset-y-0 left-1/2 -translate-x-1/2 z-[25] flex items-center justify-center"
+            style={{ width: `${effectiveSplitGapPx}px` }}
+          >
+            <button
+              type="button"
+              data-testid="split-merge-btn"
+              aria-label="Объединить клавиатуру"
+              title="Вернуть обычную раскладку"
+              onClick={() => {
+                emitFeedback('tap');
+                onUpdateSetting('splitLayoutMode', 'off');
+              }}
+              className="pointer-events-auto rounded-xl border flex items-center justify-center transition-transform active:scale-90 opacity-80 hover:opacity-100"
+              style={{
+                width: `${Math.min(30, effectiveSplitGapPx - 6)}px`,
+                height: `${Math.min(44, Math.max(28, metrics.keyHeightPx + 6))}px`,
+                backgroundColor: tokens.stripBg,
+                borderColor: tokens.keyBorder,
+                color: tokens.keySubText,
+              }}
+            >
+              <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        )}
         {rows.map((row, rowIdx) => {
           const rowGapAbovePx =
             rowIdx === 0
@@ -2181,16 +2657,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
               : physicalEmulation
                 ? metrics.rowTopPadPx + metrics.fretHeightPx + metrics.rowGapPx * 2
                 : metrics.rowTopPadPx + metrics.rowGapPx;
-          return (
-          <React.Fragment key={rowIdx}>
-            <div
-              className="flex items-stretch justify-center px-0.5"
-              style={{
-                gap: `${metrics.keyGapPx}px`,
-                paddingTop: rowIdx === 0 ? '0px' : `${metrics.rowTopPadPx}px`,
-              }}
-            >
-              {row.map((key) => {
+          const renderKeyCell = (key: KeyDef, rowLen: number, suppressSpaceLearn = false) => {
                 const flickTarget =
                   layer === 'alpha' && key.type === 'char'
                     ? flickMap[key.id]
@@ -2239,19 +2706,34 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                     className="relative flex flex-col items-stretch"
                     style={{ flex: `${weight} 1 0%` }}
                   >
-                    {/* Long-Press Alternative Characters Popup Menu */}
+                    {/* Long-Press Alternative Characters / Contextual Domains Popup Menu */}
                     {isAltPopupOpen && altPopup && (
                       <div
                         ref={altPopupElRef}
                         data-testid="alt-chars-popup"
+                        data-contextual={altPopup.isContextualDomain ? 'true' : undefined}
                         role="listbox"
-                        aria-label={`Альтернативные символы для ${key.label}`}
-                        className={`pointer-events-none absolute -top-[48px] z-40 rounded-2xl border shadow-xl p-1 flex items-center gap-0.5 ${
+                        aria-label={
+                          altPopup.isContextualDomain
+                            ? 'Быстрые домены и почтовые сервисы'
+                            : `Альтернативные символы для ${key.label}`
+                        }
+                        className={`pointer-events-none absolute z-40 rounded-2xl border shadow-xl p-1 flex ${
+                          altPopup.isMultiChar
+                            ? 'bottom-[calc(100%+6px)] flex-wrap gap-1 w-[268px] sm:w-[310px]'
+                            : '-top-[48px] items-center gap-0.5'
+                        } ${
                           altPopup.align === 'left'
-                            ? 'left-0'
+                            ? altPopup.isMultiChar
+                              ? 'left-0 justify-start'
+                              : 'left-0'
                             : altPopup.align === 'right'
-                              ? 'right-0'
-                              : 'left-1/2 -translate-x-1/2'
+                              ? altPopup.isMultiChar
+                                ? 'right-0 justify-end'
+                                : 'right-0'
+                              : altPopup.isMultiChar
+                                ? 'left-1/2 -translate-x-1/2 justify-center'
+                                : 'left-1/2 -translate-x-1/2'
                         }`}
                         style={{
                           backgroundColor: tokens.stripBg,
@@ -2266,11 +2748,15 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                               data-testid="alt-char-option"
                               data-char={ch}
                               data-selected={selected ? 'true' : 'false'}
-                              className={`w-8 h-9 rounded-xl flex items-center justify-center font-semibold leading-none transition-transform duration-75 ${
-                                selected ? 'scale-105 shadow-sm' : ''
-                              }`}
+                              className={`rounded-xl flex items-center justify-center font-semibold leading-none transition-transform duration-75 ${
+                                altPopup.isMultiChar
+                                  ? 'px-2 h-7 whitespace-nowrap'
+                                  : 'w-8 h-9'
+                              } ${selected ? 'scale-105 shadow-sm' : ''}`}
                               style={{
-                                fontSize: `${metrics.letterFontPx + 2}px`,
+                                fontSize: altPopup.isMultiChar
+                                  ? '11px'
+                                  : `${metrics.letterFontPx + 2}px`,
                                 backgroundColor: selected
                                   ? tokens.primary
                                   : tokens.keyBg,
@@ -2342,6 +2828,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
 
                     {/* BlackBerry Floating Spacebar Swipe-Up Add-to-Dictionary Word (Swipe-only, non-interactive overlay) */}
                     {key.type === 'space' &&
+                      !suppressSpaceLearn &&
                       spaceLearnWord &&
                       !spaceScrubbing &&
                       !spaceLangPrimed && (() => {
@@ -2387,7 +2874,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                     {/* Physical / Material You Keycap */}
                     <button
                       type="button"
-                      onPointerDown={(e) => handlePointerDown(e, key, row.length)}
+                      onPointerDown={(e) => handlePointerDown(e, key, rowLen)}
                       onPointerMove={handlePointerMove}
                       onPointerUp={handlePointerUp}
                       onPointerCancel={handlePointerCancel}
@@ -2457,21 +2944,43 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                           : 'translateY(0) scale(1)',
                       }}
                     >
-                      {/* Secondary swipe-down character hint or popup hint dot */}
-                      {key.altChar && layer === 'alpha' ? (
+                      {key.type === 'char' &&
+                      key.label === '.' &&
+                      (inputPolicy?.fieldKind === 'email' ||
+                        inputPolicy?.fieldKind === 'url') ? (
+                        <span
+                          aria-hidden="true"
+                          className="absolute top-[2px] right-[3px] font-bold leading-none pointer-events-none"
+                          style={{
+                            color: tokens.primary,
+                            fontSize: '7.5px',
+                          }}
+                        >
+                          {inputPolicy.fieldKind === 'email'
+                            ? '@'
+                            : lang === 'ru'
+                              ? '.ru'
+                              : '.com'}
+                        </span>
+                      ) : key.altChar && layer === 'alpha' && keyTypography.showQwertyAltLabels ? (
                         <span
                           className="absolute top-[2px] right-[4px] font-medium leading-none pointer-events-none"
                           style={{
                             color: tokens.keySubText,
-                            fontSize: `${metrics.altFontPx}px`,
+                            fontSize: `${scaleKeyFont(
+                              metrics.altFontPx,
+                              keyTypography.subLabelScale,
+                              6.5,
+                              13.5
+                            )}px`,
                           }}
                         >
                           {key.altChar}
                         </span>
                       ) : (
                         key.type === 'char' &&
-                        key.popupChars &&
-                        key.popupChars.length > 0 && (
+                        ((key.popupChars && key.popupChars.length > 0) ||
+                          (Boolean(key.altChar) && layer === 'alpha' && !keyTypography.showQwertyAltLabels)) && (
                           <span
                             aria-hidden="true"
                             className="absolute top-[4px] right-[5px] w-[3px] h-[3px] rounded-full opacity-55 pointer-events-none"
@@ -2574,7 +3083,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                             fontSize: `${
                               spaceAutocorrectWord
                                 ? Math.max(metrics.spaceLabelFontPx + 1, 12)
-                                : settings.oneHandedMode !== 'off'
+                                : effectiveOneHandedMode !== 'off' || formFactor.splitActive
                                   ? Math.max(9, metrics.spaceLabelFontPx - 1)
                                   : metrics.spaceLabelFontPx
                             }px`,
@@ -2588,11 +3097,21 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                             ? '◀ Трекпад курсора ▶'
                             : spaceLangPrimed
                               ? lang === 'ru'
-                                ? '◀ Переключить на EN ▶'
-                                : '◀ Переключить на RU ▶'
+                                ? '◀ EN ▶'
+                                : '◀ RU ▶'
                               : spaceUpPrimed && spaceLearnWord
                                 ? `↑ В словарь: ${spaceLearnWord}`
-                                : spaceAutocorrectWord || key.label}
+                                : spaceAutocorrectWord
+                                  ? spaceAutocorrectWord
+                                  : formFactor.splitActive
+                                    ? key.id.endsWith('-right')
+                                      ? lang === 'ru'
+                                        ? 'Пробел'
+                                        : 'Space'
+                                      : lang === 'ru'
+                                        ? '◀ RU ▶'
+                                        : '◀ EN ▶'
+                                    : key.label}
                         </span>
                       ) : key.type === 'shift' ? (
                         <ShiftKeyIcon
@@ -2634,17 +3153,34 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                           className={`${
                             key.type === 'layer'
                               ? 'font-semibold'
-                              : 'font-medium'
+                              : keyTypography.bold
+                                ? 'font-bold'
+                                : 'font-medium'
                           } leading-none whitespace-nowrap`}
                           style={{
                             fontSize: `${
                               key.type === 'layer'
-                                ? settings.oneHandedMode !== 'off'
-                                  ? Math.max(10, metrics.actionFontPx - 2)
-                                  : metrics.actionFontPx
+                                ? scaleKeyFont(
+                                    settings.oneHandedMode !== 'off'
+                                      ? Math.max(10, metrics.actionFontPx - 2)
+                                      : metrics.actionFontPx,
+                                    keyTypography.fontScale,
+                                    8.5,
+                                    16
+                                  )
                                 : key.isNumberRow
-                                  ? Math.max(13, metrics.letterFontPx - 2)
-                                  : metrics.letterFontPx
+                                  ? scaleKeyFont(
+                                      Math.max(13, metrics.letterFontPx - 2),
+                                      keyTypography.fontScale,
+                                      10,
+                                      20
+                                    )
+                                  : scaleKeyFont(
+                                      metrics.letterFontPx,
+                                      keyTypography.fontScale,
+                                      11,
+                                      24
+                                    )
                             }px`,
                           }}
                         >
@@ -2654,19 +3190,86 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                     </button>
                   </div>
                 );
-              })}
-            </div>
+              };
+
+          const splitData = formFactor.splitActive ? splitKeyboardRow(row) : null;
+          return (
+          <React.Fragment key={rowIdx}>
+            {splitData ? (
+              <div
+                data-split-row={rowIdx}
+                className="flex items-stretch justify-between px-0.5"
+                style={{
+                  gap: `${effectiveSplitGapPx}px`,
+                  paddingTop: rowIdx === 0 ? '0px' : `${metrics.rowTopPadPx}px`,
+                }}
+              >
+                <div
+                  className="flex items-stretch min-w-0"
+                  style={{
+                    flex: `${splitData.leftWeight} 1 0%`,
+                    gap: `${metrics.keyGapPx}px`,
+                  }}
+                >
+                  {splitData.left.map((k) => renderKeyCell(k, row.length, false))}
+                </div>
+                <div
+                  className="flex items-stretch min-w-0"
+                  style={{
+                    flex: `${splitData.rightWeight} 1 0%`,
+                    gap: `${metrics.keyGapPx}px`,
+                  }}
+                >
+                  {splitData.right.map((k) => renderKeyCell(k, row.length, true))}
+                </div>
+              </div>
+            ) : (
+              <div
+                className="flex items-stretch justify-center px-0.5"
+                style={{
+                  gap: `${metrics.keyGapPx}px`,
+                  paddingTop: rowIdx === 0 ? '0px' : `${metrics.rowTopPadPx}px`,
+                }}
+              >
+                {row.map((k) => renderKeyCell(k, row.length, false))}
+              </div>
+            )}
 
             {/* Classic BlackBerry Sculpted Metallic Horizontal Fret Bar */}
             {physicalEmulation && rowIdx < rows.length - 1 && (
-              <div
-                aria-hidden="true"
-                className="mx-1 rounded-full opacity-90"
-                style={{
-                  background: tokens.fretBar,
-                  height: `${metrics.fretHeightPx}px`,
-                }}
-              />
+              splitData ? (
+                <div
+                  aria-hidden="true"
+                  className="flex items-center px-1"
+                  style={{ gap: `${effectiveSplitGapPx}px` }}
+                >
+                  <div
+                    className="rounded-full opacity-90"
+                    style={{
+                      flex: `${splitData.leftWeight} 1 0%`,
+                      background: tokens.fretBar,
+                      height: `${metrics.fretHeightPx}px`,
+                    }}
+                  />
+                  <div
+                    className="rounded-full opacity-90"
+                    style={{
+                      flex: `${splitData.rightWeight} 1 0%`,
+                      background: tokens.fretBar,
+                      height: `${metrics.fretHeightPx}px`,
+                    }}
+                  />
+                </div>
+              ) : (
+                <div
+                  aria-hidden="true"
+                  className="mx-1 rounded-full opacity-90"
+                  style={{
+                    background: tokens.fretBar,
+                    height: `${metrics.fretHeightPx}px`,
+                  }}
+                />
+              )
             )}
           </React.Fragment>
           );
@@ -2731,7 +3334,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
       </div>
       </div>
 
-      {settings.oneHandedMode === 'left' && (
+      {effectiveOneHandedMode === 'left' && (
         <div
           data-testid="one-handed-gutter"
           className="w-[42px] shrink-0 rounded-xl border flex flex-col items-center justify-center gap-2 py-2"

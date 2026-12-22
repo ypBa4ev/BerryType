@@ -75,6 +75,10 @@ import {
 } from './engine/voiceDictation';
 import { resolveInputPolicy } from './engine/inputPolicy';
 import {
+  cycleSelectionCase,
+  wrapSelectionWithPair,
+} from './engine/selectionOps';
+import {
   addPinnedClipboardTemplate,
   clearUnpinnedClipboardEntries,
   normalizeClipboardEntries,
@@ -85,11 +89,17 @@ import {
 } from './engine/clipboardHistory';
 import {
   BIGRAMS_STORAGE_KEY,
+  MULTITAP_COMMIT_DELAY_MS,
   T9_PUNCT_CYCLE,
+  applyMultitapKeyPress,
+  isT9InputMode,
+  nextT9InputMode,
   normalizeLearnedBigrams,
   queryT9Digits,
   recordBigramTransition,
   type LearnedBigramsMap,
+  type MultitapSession,
+  type T9InputMode,
 } from './engine/xt9';
 import {
   MONET_THEMES,
@@ -240,6 +250,7 @@ export default function App() {
   }, [keyboardHeight]);
 
   const [scenarioId, setScenarioId] = useState<string>(TYPING_SCENARIOS[0].id);
+  const [previewOrientation, setPreviewOrientation] = useState<'portrait' | 'landscape'>('portrait');
   const activeScenario = useMemo(
     () => TYPING_SCENARIOS.find((s) => s.id === scenarioId) ?? TYPING_SCENARIOS[0],
     [scenarioId]
@@ -404,6 +415,19 @@ export default function App() {
     cycleIndex: number;
   } | null>(null);
 
+  const [t9InputMode, setT9InputMode] = useState<T9InputMode>(() => {
+    try {
+      const saved = localStorage.getItem('berrytype_t9_input_mode_v1');
+      return isT9InputMode(saved) ? saved : 't9';
+    } catch {
+      return 't9';
+    }
+  });
+  const [multitapState, setMultitapState] = useState<{
+    session: MultitapSession;
+    cycleChars: string[];
+  } | null>(null);
+
   const [stats, setStats] = useState<SessionStats>({
     charsTyped: 0,
     flicksAccepted: 0,
@@ -472,6 +496,8 @@ export default function App() {
   const draftRef = useRef<string>(draft);
   const cursorPosRef = useRef<number>(cursorPos);
   const t9SessionRef = useRef(t9Session);
+  const multitapStateRef = useRef(multitapState);
+  const multitapTimerRef = useRef<number | null>(null);
   const lastT9PunctRef = useRef<{
     charIdx: number;
     punctIdx: number;
@@ -479,12 +505,22 @@ export default function App() {
   } | null>(null);
 
   const selectionAnchorRef = useRef<number | null>(null);
+  const pendingProgrammaticSelectionRef = useRef<{ start: number; end: number } | null>(null);
 
   const setProgrammaticCursor = useCallback((pos: number) => {
     selectionAnchorRef.current = null;
+    pendingProgrammaticSelectionRef.current = null;
     pendingProgrammaticCursorRef.current = pos;
     cursorPosRef.current = pos;
     setCursorPos(pos);
+  }, []);
+
+  const setProgrammaticSelection = useCallback((start: number, end: number) => {
+    selectionAnchorRef.current = null;
+    pendingProgrammaticCursorRef.current = null;
+    pendingProgrammaticSelectionRef.current = { start, end };
+    cursorPosRef.current = end;
+    setCursorPos(end);
   }, []);
 
   const palette = MONET_THEMES[monetSeed];
@@ -559,17 +595,26 @@ export default function App() {
     cursorPosRef.current = cursorPos;
     t9SessionRef.current = t9Session;
     const el = getActiveInputEl();
-    if (el && document.activeElement === el) {
-      if (pendingProgrammaticCursorRef.current !== null) {
-        trySetSelectionRange(el, cursorPos, cursorPos);
-      } else if (selectionAnchorRef.current !== null) {
-        const start = Math.min(selectionAnchorRef.current, cursorPos);
-        const end = Math.max(selectionAnchorRef.current, cursorPos);
-        trySetSelectionRange(el, start, end);
-      } else if (el.selectionStart === el.selectionEnd) {
-        trySetSelectionRange(el, cursorPos, cursorPos);
+    if (el) {
+      if (pendingProgrammaticSelectionRef.current !== null) {
+        trySetSelectionRange(
+          el,
+          pendingProgrammaticSelectionRef.current.start,
+          pendingProgrammaticSelectionRef.current.end
+        );
+      } else if (document.activeElement === el) {
+        if (pendingProgrammaticCursorRef.current !== null) {
+          trySetSelectionRange(el, cursorPos, cursorPos);
+        } else if (selectionAnchorRef.current !== null) {
+          const start = Math.min(selectionAnchorRef.current, cursorPos);
+          const end = Math.max(selectionAnchorRef.current, cursorPos);
+          trySetSelectionRange(el, start, end);
+        } else if (el.selectionStart === el.selectionEnd) {
+          trySetSelectionRange(el, cursorPos, cursorPos);
+        }
       }
     }
+    pendingProgrammaticSelectionRef.current = null;
     pendingProgrammaticCursorRef.current = null;
   }, [cursorPos, draft, getActiveInputEl, t9Session]);
 
@@ -1106,7 +1151,59 @@ export default function App() {
     []
   );
 
+  const clearMultitapTimer = useCallback(() => {
+    if (multitapTimerRef.current !== null) {
+      window.clearTimeout(multitapTimerRef.current);
+      multitapTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    multitapStateRef.current = multitapState;
+  }, [multitapState]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('berrytype_t9_input_mode_v1', t9InputMode);
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [t9InputMode]);
+
+  useEffect(() => {
+    return () => {
+      clearMultitapTimer();
+    };
+  }, [clearMultitapTimer]);
+
+  const commitMultitapSession = useCallback((): boolean => {
+    clearMultitapTimer();
+    const cur = multitapStateRef.current;
+    if (!cur) return false;
+    multitapStateRef.current = null;
+    setMultitapState(null);
+    if (cur.session.shiftMode === 'once') {
+      setShiftMode((prev) => (prev === 'once' ? 'off' : prev));
+    }
+    return true;
+  }, [clearMultitapTimer]);
+
+  const scheduleMultitapCommit = useCallback(() => {
+    clearMultitapTimer();
+    multitapTimerRef.current = window.setTimeout(() => {
+      multitapTimerRef.current = null;
+      const cur = multitapStateRef.current;
+      if (!cur) return;
+      multitapStateRef.current = null;
+      setMultitapState(null);
+      if (cur.session.shiftMode === 'once') {
+        setShiftMode((prev) => (prev === 'once' ? 'off' : prev));
+      }
+    }, MULTITAP_COMMIT_DELAY_MS);
+  }, [clearMultitapTimer]);
+
   const handleCommitT9Session = useCallback(() => {
+    commitMultitapSession();
     const activeT9 = t9SessionRef.current;
     if (!activeT9 || activeT9.digits.length === 0 || !inputPolicy.allowSuggestions) {
       t9SessionRef.current = null;
@@ -1126,15 +1223,72 @@ export default function App() {
       learnWord(committed);
       recordBigram(prevBeforeT9, committed);
     }
-  }, [inputPolicy.allowLearning, inputPolicy.allowSuggestions, learnWord, recordBigram]);
+  }, [commitMultitapSession, inputPolicy.allowLearning, inputPolicy.allowSuggestions, learnWord, recordBigram]);
+
+  const handleToggleT9InputMode = useCallback(() => {
+    handleCommitT9Session();
+    lastT9PunctRef.current = null;
+    setT9InputMode((prev) => nextT9InputMode(prev));
+  }, [handleCommitT9Session]);
+
+  const handleSelectT9InputMode = useCallback(
+    (mode: T9InputMode) => {
+      handleCommitT9Session();
+      lastT9PunctRef.current = null;
+      setT9InputMode(mode);
+    },
+    [handleCommitT9Session]
+  );
+
+  const handlePickMultitapChar = useCallback(
+    (charIdx: number) => {
+      const cur = multitapStateRef.current;
+      if (!cur) return;
+      const ch = cur.cycleChars[charIdx];
+      if (!ch) return;
+      const curDraft = draftRef.current;
+      const pos = cur.session.charPos;
+      if (pos >= 0 && pos < curDraft.length) {
+        const nextText = curDraft.slice(0, pos) + ch + curDraft.slice(pos + 1);
+        draftRef.current = nextText;
+        setDraft(nextText);
+        setProgrammaticCursor(pos + 1);
+      }
+      commitMultitapSession();
+    },
+    [commitMultitapSession, setProgrammaticCursor]
+  );
 
   const handleCharInput = useCallback(
     (char: string) => {
       lastSpaceTapRef.current = 0;
       pendingAutocorrectUndoRef.current = null;
       pendingGlideUndoRef.current = null;
+      commitMultitapSession();
       const activeT9 = t9SessionRef.current;
       const curDraft = draftRef.current;
+      const el = getActiveInputEl();
+      const sel = getSafeSelectionRange(el, cursorPosRef.current);
+      if (sel.end > sel.start && sel.end <= curDraft.length) {
+        const selected = curDraft.slice(sel.start, sel.end);
+        const wrapped = wrapSelectionWithPair(selected, char);
+        if (wrapped !== null) {
+          const nextText =
+            curDraft.slice(0, sel.start) + wrapped + curDraft.slice(sel.end);
+          draftRef.current = nextText;
+          setDraft(nextText);
+          setProgrammaticSelection(sel.start, sel.start + wrapped.length);
+          setStats((s) => ({ ...s, charsTyped: s.charsTyped + 1 }));
+          return;
+        }
+        const replaced =
+          curDraft.slice(0, sel.start) + char + curDraft.slice(sel.end);
+        draftRef.current = replaced;
+        setDraft(replaced);
+        setProgrammaticCursor(sel.start + char.length);
+        setStats((s) => ({ ...s, charsTyped: s.charsTyped + 1 }));
+        return;
+      }
       let curPos = cursorPosRef.current;
       if (activeT9 && activeT9.digits.length > 0 && inputPolicy.allowSuggestions) {
         handleCommitT9Session();
@@ -1157,10 +1311,35 @@ export default function App() {
       setProgrammaticCursor(curPos + char.length);
       setStats((s) => ({ ...s, charsTyped: s.charsTyped + 1 }));
     },
-    [handleCommitT9Session, inputPolicy.allowSuggestions, inputPolicy.fieldKind, setProgrammaticCursor]
+    [
+      commitMultitapSession,
+      getActiveInputEl,
+      handleCommitT9Session,
+      inputPolicy.allowSuggestions,
+      inputPolicy.fieldKind,
+      setProgrammaticCursor,
+      setProgrammaticSelection,
+    ]
   );
 
+  const handleShiftSelection = useCallback((): string | null => {
+    const el = getActiveInputEl();
+    const curDraft = draftRef.current;
+    const sel = getSafeSelectionRange(el, cursorPosRef.current);
+    if (sel.end <= sel.start || sel.end > curDraft.length) return null;
+    const selected = curDraft.slice(sel.start, sel.end);
+    const transformed = cycleSelectionCase(selected);
+    if (transformed === selected) return null;
+    const nextText =
+      curDraft.slice(0, sel.start) + transformed + curDraft.slice(sel.end);
+    draftRef.current = nextText;
+    setDraft(nextText);
+    setProgrammaticSelection(sel.start, sel.start + transformed.length);
+    return transformed;
+  }, [getActiveInputEl, setProgrammaticSelection]);
+
   const handleSpace = useCallback(() => {
+    commitMultitapSession();
     const activeT9 = t9SessionRef.current;
     if (activeT9 && activeT9.digits.length > 0 && inputPolicy.allowSuggestions) {
       const curDraft = draftRef.current;
@@ -1339,6 +1518,20 @@ export default function App() {
     lastT9PunctRef.current = null;
     const curDraft = draftRef.current;
     const curPos = cursorPosRef.current;
+    const activeMt = multitapStateRef.current;
+    if (activeMt && curPos === activeMt.session.charPos + 1) {
+      clearMultitapTimer();
+      multitapStateRef.current = null;
+      setMultitapState(null);
+      const nextText =
+        curDraft.slice(0, activeMt.session.charPos) +
+        curDraft.slice(activeMt.session.charPos + 1);
+      draftRef.current = nextText;
+      setDraft(nextText);
+      setProgrammaticCursor(activeMt.session.charPos);
+      setStats((s) => ({ ...s, charsTyped: Math.max(0, s.charsTyped) }));
+      return;
+    }
     const activeT9 = t9SessionRef.current;
 
     if (
@@ -1651,10 +1844,50 @@ export default function App() {
 
   const handleT9DigitPress = useCallback(
     (digit: string) => {
-      if (!inputPolicy.allowSuggestions) {
+      if (t9InputMode === 'multitap') {
+        lastSpaceTapRef.current = 0;
+        lastT9PunctRef.current = null;
+        pendingAutocorrectUndoRef.current = null;
+        setSuppressedAutocorrectWord(null);
+        const prevMt = multitapStateRef.current;
+        const mtRes = applyMultitapKeyPress({
+          draft: draftRef.current,
+          cursorPos: cursorPosRef.current,
+          digit,
+          lang,
+          shiftMode,
+          session: prevMt?.session ?? null,
+          nowMs: Date.now(),
+        });
+        draftRef.current = mtRes.nextText;
+        setDraft(mtRes.nextText);
+        setProgrammaticCursor(mtRes.nextCursor);
+        if (mtRes.nextShiftMode !== shiftMode) {
+          setShiftMode(mtRes.nextShiftMode);
+        }
+        if (mtRes.nextSession) {
+          const nextMt = {
+            session: mtRes.nextSession,
+            cycleChars: mtRes.cycleChars,
+          };
+          multitapStateRef.current = nextMt;
+          setMultitapState(nextMt);
+          scheduleMultitapCommit();
+        } else {
+          clearMultitapTimer();
+          multitapStateRef.current = null;
+          setMultitapState(null);
+        }
+        if (!prevMt || mtRes.committedPrevious) {
+          setStats((s) => ({ ...s, charsTyped: s.charsTyped + 1 }));
+        }
+        return;
+      }
+      if (t9InputMode === 'numpad' || !inputPolicy.allowSuggestions) {
         handleCharInput(digit);
         return;
       }
+      commitMultitapSession();
       lastSpaceTapRef.current = 0;
       lastT9PunctRef.current = null;
       pendingAutocorrectUndoRef.current = null;
@@ -1709,6 +1942,8 @@ export default function App() {
       activeExternalWords,
       activeLearnedBigrams,
       aiSuggestions,
+      clearMultitapTimer,
+      commitMultitapSession,
       contactNames,
       handleCharInput,
       inputPolicy.allowAi,
@@ -1716,9 +1951,11 @@ export default function App() {
       inputPolicy.allowUserDictionary,
       lang,
       learnedWords,
+      scheduleMultitapCommit,
       setProgrammaticCursor,
       settings.userDictionaries,
       shiftMode,
+      t9InputMode,
     ]
   );
 
@@ -1779,6 +2016,7 @@ export default function App() {
   ]);
 
   const handleT9Punctuation = useCallback(() => {
+    commitMultitapSession();
     const activeT9 = t9SessionRef.current;
     let curDraft = draftRef.current;
     let curPos = cursorPosRef.current;
@@ -1848,6 +2086,7 @@ export default function App() {
 
   const handleT9LongDigit = useCallback(
     (ch: string) => {
+      commitMultitapSession();
       const activeT9 = t9SessionRef.current;
       let curDraft = draftRef.current;
       let curPos = cursorPosRef.current;
@@ -1912,11 +2151,12 @@ export default function App() {
 
   const handleCursorMove = useCallback(
     (delta: number, extendSelection = false) => {
+      commitMultitapSession();
       lastSpaceTapRef.current = 0;
       pendingAutocorrectUndoRef.current = null;
       applyCursorTarget(cursorPosRef.current + delta, extendSelection);
     },
-    [applyCursorTarget]
+    [applyCursorTarget, commitMultitapSession]
   );
 
   const pushClipboardItem = useCallback(
@@ -2152,12 +2392,12 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'berrytype-github-project-v0.0.27.zip';
+      link.download = 'berrytype-github-project-v0.0.29.zip';
       document.body.appendChild(link);
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      showNotice('Архив berrytype-github-project-v0.0.27.zip загружен');
+      showNotice('Архив berrytype-github-project-v0.0.29.zip загружен');
     } catch {
       showNotice('Не удалось сформировать ZIP-архив');
     } finally {
@@ -2860,14 +3100,62 @@ export default function App() {
               </button>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-[430px_1fr] gap-8 items-start">
+            <div
+              className={`grid grid-cols-1 gap-8 items-start ${
+                previewOrientation === 'landscape'
+                  ? ''
+                  : 'lg:grid-cols-[430px_1fr]'
+              }`}
+            >
               {/* Primary Focal Anchor: Interactive Android 15/16 Phone + BerryType Keyboard */}
               <div
                 className={`${
                   mobileTab === 'phone' ? 'block' : 'hidden lg:block'
                 }`}
               >
-                <div className="relative mx-auto max-w-[420px] rounded-[34px] p-2.5 shadow-xl border border-slate-300/80 dark:border-slate-700/80 bg-slate-900 overflow-hidden">
+                <div className="flex items-center justify-between mb-2.5 max-w-[780px] mx-auto px-1">
+                  <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                    {previewOrientation === 'landscape'
+                      ? 'Альбомная ориентация / планшет'
+                      : 'Портретный смартфон'}
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Ориентация экрана предпросмотра"
+                    className="inline-flex items-center gap-0.5 p-0.5 rounded-xl bg-slate-200/80 dark:bg-slate-800/90"
+                  >
+                    {(
+                      [
+                        { id: 'portrait', label: 'Портрет' },
+                        { id: 'landscape', label: 'Альбомная' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`preview-orient-${opt.id}`}
+                        aria-pressed={previewOrientation === opt.id}
+                        onClick={() => setPreviewOrientation(opt.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                          previewOrientation === opt.id
+                            ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-50 shadow-sm'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div
+                  data-testid="phone-mockup-frame"
+                  data-orientation={previewOrientation}
+                  className={`relative mx-auto rounded-[34px] p-2.5 shadow-xl border border-slate-300/80 dark:border-slate-700/80 bg-slate-900 overflow-hidden transition-all duration-200 ${
+                    previewOrientation === 'landscape'
+                      ? 'max-w-[780px]'
+                      : 'max-w-[420px]'
+                  }`}
+                >
                   {/* Subtle Material You Wallpaper Backdrop inside bezel */}
                   <img
                     src="/src/assets/images/material_wallpaper_sage_1797097542454.jpg"
@@ -3428,6 +3716,7 @@ export default function App() {
                       lang={lang}
                       langSwitchMode={langSwitchMode}
                       onToggleLang={() => {
+                        commitMultitapSession();
                         t9SessionRef.current = null;
                         setT9Session(null);
                         lastT9PunctRef.current = null;
@@ -3456,6 +3745,7 @@ export default function App() {
                       onDeleteWord={handleDeleteWord}
                       onSpace={handleSpace}
                       onEnter={() => {
+                        commitMultitapSession();
                         t9SessionRef.current = null;
                         setT9Session(null);
                         handleAdaptiveEnter();
@@ -3504,8 +3794,16 @@ export default function App() {
                       onChangeKeyboardHeight={setKeyboardHeight}
                       settings={settings}
                       onUpdateSetting={handleUpdateSetting}
+                      draftText={draft}
+                      onReplaceDraft={(nextText) => {
+                        t9SessionRef.current = null;
+                        setT9Session(null);
+                        setDraft(nextText);
+                        setProgrammaticCursor(nextText.length);
+                      }}
                       shiftMode={shiftMode}
                       onChangeShiftMode={setShiftMode}
+                      onShiftSelection={handleShiftSelection}
                       quickPhrases={quickPhrasesByLang[lang] ?? []}
                       onAddQuickPhrase={handleAddQuickPhrase}
                       onRemoveQuickPhrase={handleRemoveQuickPhrase}
@@ -3518,11 +3816,20 @@ export default function App() {
                       inputPolicy={inputPolicy}
                       t9Digits={t9Session?.digits ?? ''}
                       t9CycleIndex={t9Session?.cycleIndex ?? 0}
+                      t9InputMode={t9InputMode}
+                      multitapCycleChars={multitapState?.cycleChars ?? []}
+                      multitapActiveIdx={multitapState?.session.charIdx ?? 0}
                       onT9DigitPress={handleT9DigitPress}
                       onT9CycleCandidate={handleT9CycleCandidate}
                       onT9LongDigit={handleT9LongDigit}
                       onT9Punctuation={handleT9Punctuation}
                       onT9Commit={handleCommitT9Session}
+                      onToggleT9InputMode={handleToggleT9InputMode}
+                      onSelectT9InputMode={handleSelectT9InputMode}
+                      onPickMultitapChar={handlePickMultitapChar}
+                      onMultitapCommit={commitMultitapSession}
+                      isLandscape={previewOrientation === 'landscape'}
+                      isWideScreen={previewOrientation === 'landscape'}
                     />
                   </div>
                 </div>
@@ -3610,6 +3917,8 @@ export default function App() {
                   }}
                   onExportBackup={handleExportBackup}
                   onImportBackup={handleImportBackup}
+                  previewOrientation={previewOrientation}
+                  onChangePreviewOrientation={setPreviewOrientation}
                 />
               </div>
             </div>

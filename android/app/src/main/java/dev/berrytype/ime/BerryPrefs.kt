@@ -54,6 +54,7 @@ data class BerrySettings(
     val soundVolume: Int = 8, // 1..10
     val keyMagnification: Boolean = true,
     val popupDismissDelayMs: Int = 0,
+    val longPressDelayMs: Int = 380, // 200..700 мс
 
     // 3. Расширения клавиатуры
     val showQuickModesBar: Boolean = true,
@@ -74,12 +75,24 @@ data class BerrySettings(
     val xt9Enabled: Boolean = true,
     val textShortcutsEnabled: Boolean = true,
     val glideTypingEnabled: Boolean = true,
+    val translatorEnabled: Boolean = true,
 
     // 6. Карточка предиктивного ввода
     val flickChipFontSize: Int = 0, // 0 = авто, иначе 10..26 sp
     val flickChipWidthPx: Int = 0, // 0 = авто, иначе 36..180 dp
     val flickChipHeightPx: Int = 0, // 0 = авто, иначе 16..48 dp
-    val flickChipOutlined: Boolean = false
+    val flickChipOutlined: Boolean = false,
+
+    // 7. Альбомная ориентация и Split-раскладка
+    val landscapeCompactMode: String = "auto", // "auto" | "on" | "off"
+    val splitLayoutMode: String = "off", // "off" | "auto" | "on"
+    val splitGapPx: Int = 56, // 24..140 dp
+
+    // 8. Шрифт и подписи клавиш (отдельно от карточки предикта)
+    val keyFontSizePercent: Int = 100, // 75..135 %
+    val keySubLabelFontPercent: Int = 100, // 70..140 %
+    val keySubLabelMode: String = "both", // "both" | "primary" | "digits"
+    val keyFontBold: Boolean = false
 )
 
 data class ExternalDictionary(
@@ -148,6 +161,7 @@ object BerryPrefs {
             soundVolume = p.getInt("sound_volume", 8).coerceIn(1, 10),
             keyMagnification = p.getBoolean("key_magnification", true),
             popupDismissDelayMs = p.getInt("popup_dismiss_delay_ms", 0),
+            longPressDelayMs = p.getInt("long_press_delay_ms", 380).coerceIn(200, 700),
             showQuickModesBar = p.getBoolean("show_quick_modes_bar", true),
             swipeExtensionsEnabled = p.getBoolean("swipe_extensions_enabled", true),
             numberRowEnabled = p.getBoolean("number_row_enabled", false),
@@ -162,10 +176,18 @@ object BerryPrefs {
             xt9Enabled = p.getBoolean("xt9_enabled", true),
             textShortcutsEnabled = p.getBoolean("text_shortcuts_enabled", true),
             glideTypingEnabled = p.getBoolean("glide_typing_enabled", true),
+            translatorEnabled = p.getBoolean("translator_enabled", true),
             flickChipFontSize = p.getInt("flick_chip_font_size", 0).let { if (it > 0) it.coerceIn(10, 26) else 0 },
             flickChipWidthPx = p.getInt("flick_chip_width_dp", 0).let { if (it > 0) it.coerceIn(36, 180) else 0 },
             flickChipHeightPx = p.getInt("flick_chip_height_dp", 0).let { if (it > 0) it.coerceIn(16, 48) else 0 },
-            flickChipOutlined = p.getBoolean("flick_chip_outlined", false)
+            flickChipOutlined = p.getBoolean("flick_chip_outlined", false),
+            landscapeCompactMode = p.getString("landscape_compact_mode", "auto")?.takeIf { it == "on" || it == "off" } ?: "auto",
+            splitLayoutMode = p.getString("split_layout_mode", "off")?.takeIf { it == "auto" || it == "on" } ?: "off",
+            splitGapPx = p.getInt("split_gap_dp", 56).coerceIn(24, 140),
+            keyFontSizePercent = p.getInt("key_font_size_percent", 100).coerceIn(75, 135),
+            keySubLabelFontPercent = p.getInt("key_sub_label_font_percent", 100).coerceIn(70, 140),
+            keySubLabelMode = p.getString("key_sub_label_mode", "both")?.takeIf { it == "primary" || it == "digits" } ?: "both",
+            keyFontBold = p.getBoolean("key_font_bold", false)
         )
     }
 
@@ -190,6 +212,7 @@ object BerryPrefs {
             .putInt("sound_volume", s.soundVolume.coerceIn(1, 10))
             .putBoolean("key_magnification", s.keyMagnification)
             .putInt("popup_dismiss_delay_ms", s.popupDismissDelayMs)
+            .putInt("long_press_delay_ms", s.longPressDelayMs.coerceIn(200, 700))
             .putBoolean("show_quick_modes_bar", s.showQuickModesBar)
             .putBoolean("swipe_extensions_enabled", s.swipeExtensionsEnabled)
             .putBoolean("number_row_enabled", s.numberRowEnabled)
@@ -204,11 +227,35 @@ object BerryPrefs {
             .putBoolean("xt9_enabled", s.xt9Enabled)
             .putBoolean("text_shortcuts_enabled", s.textShortcutsEnabled)
             .putBoolean("glide_typing_enabled", s.glideTypingEnabled)
+            .putBoolean("translator_enabled", s.translatorEnabled)
             .putInt("flick_chip_font_size", if (s.flickChipFontSize > 0) s.flickChipFontSize.coerceIn(10, 26) else 0)
             .putInt("flick_chip_width_dp", if (s.flickChipWidthPx > 0) s.flickChipWidthPx.coerceIn(36, 180) else 0)
             .putInt("flick_chip_height_dp", if (s.flickChipHeightPx > 0) s.flickChipHeightPx.coerceIn(16, 48) else 0)
             .putBoolean("flick_chip_outlined", s.flickChipOutlined)
+            .putString("landscape_compact_mode", if (s.landscapeCompactMode == "on" || s.landscapeCompactMode == "off") s.landscapeCompactMode else "auto")
+            .putString("split_layout_mode", if (s.splitLayoutMode == "auto" || s.splitLayoutMode == "on") s.splitLayoutMode else "off")
+            .putInt("split_gap_dp", s.splitGapPx.coerceIn(24, 140))
+            .putInt("key_font_size_percent", s.keyFontSizePercent.coerceIn(75, 135))
+            .putInt("key_sub_label_font_percent", s.keySubLabelFontPercent.coerceIn(70, 140))
+            .putString("key_sub_label_mode", if (s.keySubLabelMode == "primary" || s.keySubLabelMode == "digits") s.keySubLabelMode else "both")
+            .putBoolean("key_font_bold", s.keyFontBold)
             .apply()
+    }
+
+    fun loadT9InputMode(context: Context): String {
+        val raw = prefs(context).getString("t9_input_mode", "t9")
+        return when (raw) {
+            "multitap", "numpad" -> raw
+            else -> "t9"
+        }
+    }
+
+    fun saveT9InputMode(context: Context, mode: String) {
+        val safe = when (mode) {
+            "multitap", "numpad" -> mode
+            else -> "t9"
+        }
+        prefs(context).edit().putString("t9_input_mode", safe).apply()
     }
 
     fun loadRecentEmojis(context: Context): List<String> {
@@ -816,6 +863,7 @@ object BerryPrefs {
             put("soundVolume", s.soundVolume.coerceIn(1, 10))
             put("keyMagnification", s.keyMagnification)
             put("popupDismissDelayMs", s.popupDismissDelayMs)
+            put("longPressDelayMs", s.longPressDelayMs.coerceIn(200, 700))
             put("showQuickModesBar", s.showQuickModesBar)
             put("swipeExtensionsEnabled", s.swipeExtensionsEnabled)
             put("numberRowEnabled", s.numberRowEnabled)
@@ -824,10 +872,18 @@ object BerryPrefs {
             put("keyboardLayoutMode", s.keyboardLayoutMode)
             put("textShortcutsEnabled", s.textShortcutsEnabled)
             put("glideTypingEnabled", s.glideTypingEnabled)
+            put("translatorEnabled", s.translatorEnabled)
             put("flickChipFontSize", s.flickChipFontSize)
             put("flickChipWidthPx", s.flickChipWidthPx)
             put("flickChipHeightPx", s.flickChipHeightPx)
             put("flickChipOutlined", s.flickChipOutlined)
+            put("landscapeCompactMode", s.landscapeCompactMode)
+            put("splitLayoutMode", s.splitLayoutMode)
+            put("splitGapPx", s.splitGapPx.coerceIn(24, 140))
+            put("keyFontSizePercent", s.keyFontSizePercent.coerceIn(75, 135))
+            put("keySubLabelFontPercent", s.keySubLabelFontPercent.coerceIn(70, 140))
+            put("keySubLabelMode", if (s.keySubLabelMode == "primary" || s.keySubLabelMode == "digits") s.keySubLabelMode else "both")
+            put("keyFontBold", s.keyFontBold)
             put("physicalEmulation", s.physicalEmulation)
             put("keyboardHeightPercent", s.keyboardHeightPercent.coerceIn(80, 130))
             put("langSwitchMode", s.langSwitchMode.id)
@@ -929,6 +985,9 @@ object BerryPrefs {
             val layoutStr = sObj.optString("keyboardLayoutMode", curS.keyboardLayoutMode)
             val toneStr = sObj.optString("aiTone", curS.aiTone)
             val voiceStr = sObj.optString("voiceMode", curS.voiceMode)
+            val compactStr = sObj.optString("landscapeCompactMode", curS.landscapeCompactMode)
+            val splitStr = sObj.optString("splitLayoutMode", curS.splitLayoutMode)
+            val subLabelStr = sObj.optString("keySubLabelMode", curS.keySubLabelMode)
             val repoStr = sObj.optString("githubRepo", "").trim().take(120)
             curS.copy(
                 monetSeed = MonetSeed.entries.find { it.id == seedStr } ?: curS.monetSeed,
@@ -950,6 +1009,7 @@ object BerryPrefs {
                 soundVolume = optIntSafe("soundVolume", curS.soundVolume).coerceIn(1, 10),
                 keyMagnification = optBool("keyMagnification", curS.keyMagnification),
                 popupDismissDelayMs = optIntSafe("popupDismissDelayMs", curS.popupDismissDelayMs).coerceIn(0, 500),
+                longPressDelayMs = optIntSafe("longPressDelayMs", curS.longPressDelayMs).coerceIn(200, 700),
                 showQuickModesBar = optBool("showQuickModesBar", curS.showQuickModesBar),
                 swipeExtensionsEnabled = optBool("swipeExtensionsEnabled", curS.swipeExtensionsEnabled),
                 numberRowEnabled = optBool("numberRowEnabled", curS.numberRowEnabled),
@@ -963,10 +1023,18 @@ object BerryPrefs {
                 xt9Enabled = optBool("xt9Enabled", curS.xt9Enabled),
                 textShortcutsEnabled = optBool("textShortcutsEnabled", curS.textShortcutsEnabled),
                 glideTypingEnabled = optBool("glideTypingEnabled", curS.glideTypingEnabled),
+                translatorEnabled = optBool("translatorEnabled", curS.translatorEnabled),
                 flickChipFontSize = optDim("flickChipFontSize", 10, 26, curS.flickChipFontSize),
                 flickChipWidthPx = optDim("flickChipWidthPx", 36, 180, curS.flickChipWidthPx),
                 flickChipHeightPx = optDim("flickChipHeightPx", 16, 48, curS.flickChipHeightPx),
-                flickChipOutlined = optBool("flickChipOutlined", curS.flickChipOutlined)
+                flickChipOutlined = optBool("flickChipOutlined", curS.flickChipOutlined),
+                landscapeCompactMode = if (compactStr == "auto" || compactStr == "on" || compactStr == "off") compactStr else curS.landscapeCompactMode,
+                splitLayoutMode = if (splitStr == "off" || splitStr == "auto" || splitStr == "on") splitStr else curS.splitLayoutMode,
+                splitGapPx = optIntSafe("splitGapPx", curS.splitGapPx).coerceIn(24, 140),
+                keyFontSizePercent = optIntSafe("keyFontSizePercent", curS.keyFontSizePercent).coerceIn(75, 135),
+                keySubLabelFontPercent = optIntSafe("keySubLabelFontPercent", curS.keySubLabelFontPercent).coerceIn(70, 140),
+                keySubLabelMode = if (subLabelStr == "both" || subLabelStr == "primary" || subLabelStr == "digits") subLabelStr else curS.keySubLabelMode,
+                keyFontBold = optBool("keyFontBold", curS.keyFontBold)
             )
         } else curS
 

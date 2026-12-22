@@ -47,6 +47,15 @@ jobs:
           echo "Keystore SHA-256: $KS_SHA"
           echo "EXPECTED_CERT_SHA256=$KS_SHA" >> "$GITHUB_ENV"
 
+      - name: Run BerryEngine JUnit tests
+        working-directory: android
+        env:
+          BERRY_KEYSTORE_PATH: ${{ runner.temp }}/berrytype.p12
+          BERRY_KEYSTORE_PASSWORD: ${{ secrets.BERRY_KEYSTORE_PASSWORD }}
+          BERRY_KEY_ALIAS: ${{ secrets.BERRY_KEY_ALIAS }}
+          BERRY_KEY_PASSWORD: ${{ secrets.BERRY_KEY_PASSWORD }}
+        run: gradle testDebugUnitTest --no-daemon
+
       - name: Build Release APK
         working-directory: android
         env:
@@ -77,7 +86,7 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: berrytype-v0.0.27-release-apk
+          name: berrytype-v0.0.29-release-apk
           path: android/app/build/outputs/apk/release/app-release.apk
 
       - name: Publish APK Release
@@ -85,6 +94,6 @@ jobs:
         continue-on-error: true
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v0.0.27-b${{ github.run_number }}
-          name: BerryType v0.0.27 (build ${{ github.run_number }})
+          tag_name: v0.0.29-b${{ github.run_number }}
+          name: BerryType v0.0.29 (build ${{ github.run_number }})
           files: android/app/build/outputs/apk/release/app-release.apk

@@ -16,8 +16,8 @@ android {
         applicationId = "dev.berrytype.ime"
         minSdk = 31
         targetSdk = 35
-        versionCode = if (buildNum <= 1) 230 else 224 + buildNum
-        versionName = "0.0.27"
+        versionCode = if (buildNum <= 1) 250 else 244 + buildNum
+        versionName = "0.0.29"
     }
 
     val keystorePath = providers.environmentVariable("BERRY_KEYSTORE_PATH").orNull
@@ -65,7 +65,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
+                getDefaultProguardFile("proguard-android.txt"),
                 "proguard-rules.pro"
             )
         }
@@ -82,6 +82,11 @@ android {
         compose = true
         buildConfig = true
     }
+    testOptions {
+        unitTests {
+            isReturnDefaultValues = true
+        }
+    }
 }
 
 dependencies {
@@ -95,4 +100,5 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-service:2.8.7")
     implementation("androidx.savedstate:savedstate-ktx:1.2.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    testImplementation("junit:junit:4.13.2")
 }

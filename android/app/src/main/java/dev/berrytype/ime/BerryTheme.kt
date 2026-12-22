@@ -50,6 +50,7 @@ data class BerryTokens(
 @Immutable
 data class BerryMetrics(
     val heightPercent: Int,
+    val compactLandscape: Boolean,
     val keyHeight: Dp,
     val numberRowHeight: Dp,
     val rowGap: Dp,
@@ -64,7 +65,10 @@ data class BerryMetrics(
     val flickTopOffset: Dp,
     val fretHeight: Dp,
     val iconSize: Dp,
-    val emojiGridHeight: Dp
+    val emojiGridHeight: Dp,
+    val toolbarHeight: Dp,
+    val stripHeight: Dp,
+    val subBarHeight: Dp
 ) {
     fun keysHeight(physicalEmulation: Boolean, numberRowEnabled: Boolean = false): Dp {
         val fretSpace = if (physicalEmulation) (fretHeight * 3f + rowGap * 3f) else 0.dp
@@ -75,40 +79,85 @@ data class BerryMetrics(
     }
 
     fun bodyHeight(physicalEmulation: Boolean, hasSubBar: Boolean, numberRowEnabled: Boolean = false): Dp {
-        val subBar = if (hasSubBar) 20.dp else 0.dp
+        val subBar = if (hasSubBar) (subBarHeight + 2.dp) else 0.dp
         return subBar + keysHeight(physicalEmulation, numberRowEnabled)
     }
 }
 
-fun computeBerryMetrics(heightPercent: Int): BerryMetrics {
+fun computeBerryMetrics(heightPercent: Int, compactLandscape: Boolean = false): BerryMetrics {
     val clamped = heightPercent.coerceIn(80, 130)
     val scale = clamped / 100f
-    val letter = (16f * scale.pow(0.85f)).roundToInt().coerceAtLeast(13)
-    val action = (12f * scale.pow(0.8f)).roundToInt().coerceAtLeast(10)
-    val alt = (9.5f * scale.pow(0.85f)).roundToInt().coerceAtLeast(8)
-    val spaceLabel = (11f * scale.pow(0.75f)).roundToInt().coerceAtLeast(9)
-    val flick = (18f * scale.pow(0.7f)).roundToInt().coerceIn(16, 20)
+    val baseKeyHeight = (42f * scale).roundToInt()
+    val keyHeightVal = if (compactLandscape) {
+        (baseKeyHeight * 0.76f).roundToInt().coerceAtLeast(26)
+    } else {
+        baseKeyHeight
+    }
+    val numRowHeightVal = if (compactLandscape) {
+        (keyHeightVal * 0.78f).roundToInt().coerceAtLeast(22)
+    } else {
+        (42f * scale * 0.76f).roundToInt().coerceAtLeast(26)
+    }
+    val letter = if (compactLandscape) {
+        (14f * scale.pow(0.75f)).roundToInt().coerceAtLeast(12)
+    } else {
+        (16f * scale.pow(0.85f)).roundToInt().coerceAtLeast(13)
+    }
+    val action = if (compactLandscape) {
+        (10.5f * scale.pow(0.75f)).roundToInt().coerceAtLeast(9)
+    } else {
+        (12f * scale.pow(0.8f)).roundToInt().coerceAtLeast(10)
+    }
+    val alt = ((if (compactLandscape) 8.5f else 9.5f) * scale.pow(0.85f)).roundToInt().coerceAtLeast(8)
+    val spaceLabel = ((if (compactLandscape) 10f else 11f) * scale.pow(0.75f)).roundToInt().coerceAtLeast(9)
+    val flick = if (compactLandscape) {
+        (14f * scale.pow(0.65f)).roundToInt().coerceIn(12, 18)
+    } else {
+        (18f * scale.pow(0.7f)).roundToInt().coerceIn(16, 20)
+    }
     return BerryMetrics(
         heightPercent = clamped,
-        keyHeight = (42f * scale).roundToInt().dp,
-        numberRowHeight = (42f * scale * 0.76f).roundToInt().coerceAtLeast(26).dp,
+        compactLandscape = compactLandscape,
+        keyHeight = keyHeightVal.dp,
+        numberRowHeight = numRowHeightVal.dp,
         rowGap = 2.dp,
-        keyGap = when {
+        keyGap = if (compactLandscape) {
+            if (scale >= 1.15f) 4.dp else 3.dp
+        } else when {
             scale <= 0.9f -> 3.dp
             scale >= 1.15f -> 5.dp
             else -> 4.dp
         },
-        rowsTopPad = (12f * scale).roundToInt().coerceAtLeast(10).dp,
-        rowTopPad = (4f * scale).roundToInt().coerceAtLeast(3).dp,
+        rowsTopPad = if (compactLandscape) {
+            (7f * scale).roundToInt().coerceAtLeast(6).dp
+        } else {
+            (12f * scale).roundToInt().coerceAtLeast(10).dp
+        },
+        rowTopPad = if (compactLandscape) {
+            (3f * scale).roundToInt().coerceAtLeast(2).dp
+        } else {
+            (4f * scale).roundToInt().coerceAtLeast(3).dp
+        },
         letterSp = letter.sp,
         actionSp = action.sp,
         altSp = alt.sp,
         spaceLabelSp = spaceLabel.sp,
         flickSp = flick.sp,
         flickTopOffset = (-(flick * 0.61f).roundToInt()).dp,
-        fretHeight = if (scale >= 1.1f) 2.5.dp else 2.dp,
-        iconSize = (18f * scale.pow(0.8f)).roundToInt().dp,
-        emojiGridHeight = (186f * scale).roundToInt().coerceIn(150, 240).dp
+        fretHeight = if (compactLandscape) 2.dp else if (scale >= 1.1f) 2.5.dp else 2.dp,
+        iconSize = if (compactLandscape) {
+            (15f * scale.pow(0.75f)).roundToInt().coerceAtLeast(13).dp
+        } else {
+            (18f * scale.pow(0.8f)).roundToInt().dp
+        },
+        emojiGridHeight = if (compactLandscape) {
+            (132f * scale).roundToInt().coerceIn(112, 175).dp
+        } else {
+            (186f * scale).roundToInt().coerceIn(150, 240).dp
+        },
+        toolbarHeight = if (compactLandscape) 26.dp else 30.dp,
+        stripHeight = if (compactLandscape) 28.dp else 34.dp,
+        subBarHeight = if (compactLandscape) 16.dp else 20.dp
     )
 }
 

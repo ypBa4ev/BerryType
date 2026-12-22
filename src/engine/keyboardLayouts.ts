@@ -582,6 +582,7 @@ export const DEFAULT_KEYBOARD_HEIGHT = 100;
 
 export interface KeyboardMetrics {
   heightPercent: number;
+  compactLandscape: boolean;
   scale: number;
   keyHeightPx: number;
   numberRowHeightPx: number;
@@ -598,32 +599,68 @@ export interface KeyboardMetrics {
   flickTopOffsetPx: number;
   fretHeightPx: number;
   drawerScaleFactor: number;
+  toolbarHeightPx: number;
+  stripHeightPx: number;
+  subBarHeightPx: number;
 }
 
-export function computeKeyboardMetrics(heightPercent: number): KeyboardMetrics {
+export function computeKeyboardMetrics(
+  heightPercent: number,
+  compactLandscape = false
+): KeyboardMetrics {
   const clamped = Math.max(
     MIN_KEYBOARD_HEIGHT,
     Math.min(MAX_KEYBOARD_HEIGHT, Math.round(Number.isFinite(heightPercent) ? heightPercent : DEFAULT_KEYBOARD_HEIGHT))
   );
   const scale = clamped / 100;
-  const letterFontPx = Math.round(16 * Math.pow(scale, 0.85));
-  const actionFontPx = Math.round(12 * Math.pow(scale, 0.8));
-  const altFontPx = Math.max(8, Math.round(9 * Math.pow(scale, 0.85)));
-  const iconSizePx = Math.round(17 * Math.pow(scale, 0.8));
-  const spaceLabelFontPx = Math.max(9, Math.round(11 * Math.pow(scale, 0.75)));
-  const flickFontPx = Math.max(16, Math.min(20, Math.round(18 * Math.pow(scale, 0.7))));
+  const baseKeyHeightPx = Math.round(42 * scale);
+  const keyHeightPx = compactLandscape
+    ? Math.max(26, Math.round(baseKeyHeightPx * 0.76))
+    : baseKeyHeightPx;
+  const numberRowHeightPx = compactLandscape
+    ? Math.max(22, Math.round(keyHeightPx * 0.78))
+    : Math.max(26, Math.round(baseKeyHeightPx * 0.76));
+  const letterFontPx = compactLandscape
+    ? Math.max(12, Math.round(14 * Math.pow(scale, 0.75)))
+    : Math.round(16 * Math.pow(scale, 0.85));
+  const actionFontPx = compactLandscape
+    ? Math.max(9, Math.round(10.5 * Math.pow(scale, 0.75)))
+    : Math.round(12 * Math.pow(scale, 0.8));
+  const altFontPx = Math.max(8, Math.round((compactLandscape ? 8 : 9) * Math.pow(scale, 0.85)));
+  const iconSizePx = compactLandscape
+    ? Math.max(13, Math.round(15 * Math.pow(scale, 0.75)))
+    : Math.round(17 * Math.pow(scale, 0.8));
+  const spaceLabelFontPx = Math.max(
+    9,
+    Math.round((compactLandscape ? 10 : 11) * Math.pow(scale, 0.75))
+  );
+  const flickFontPx = compactLandscape
+    ? Math.max(12, Math.min(18, Math.round(14 * Math.pow(scale, 0.65))))
+    : Math.max(16, Math.min(20, Math.round(18 * Math.pow(scale, 0.7))));
   const flickTopOffsetPx = -Math.round(flickFontPx * 0.61);
-  const keyHeightPx = Math.round(42 * scale);
 
   return {
     heightPercent: clamped,
+    compactLandscape,
     scale,
     keyHeightPx,
-    numberRowHeightPx: Math.max(26, Math.round(keyHeightPx * 0.76)),
-    rowGapPx: Math.max(2, Math.round(3 * scale)),
-    keyGapPx: scale <= 0.9 ? 3 : scale >= 1.15 ? 5 : 4,
-    rowsTopPadPx: Math.max(7, Math.round(8 * scale)),
-    rowTopPadPx: Math.max(4, Math.round(6 * scale)),
+    numberRowHeightPx,
+    rowGapPx: compactLandscape ? 2 : Math.max(2, Math.round(3 * scale)),
+    keyGapPx: compactLandscape
+      ? scale >= 1.15
+        ? 4
+        : 3
+      : scale <= 0.9
+        ? 3
+        : scale >= 1.15
+          ? 5
+          : 4,
+    rowsTopPadPx: compactLandscape
+      ? Math.max(6, Math.round(6 * scale))
+      : Math.max(7, Math.round(8 * scale)),
+    rowTopPadPx: compactLandscape
+      ? Math.max(3, Math.round(3 * scale))
+      : Math.max(4, Math.round(6 * scale)),
     letterFontPx,
     actionFontPx,
     altFontPx,
@@ -631,8 +668,11 @@ export function computeKeyboardMetrics(heightPercent: number): KeyboardMetrics {
     spaceLabelFontPx,
     flickFontPx,
     flickTopOffsetPx,
-    fretHeightPx: scale <= 0.85 ? 2 : scale >= 1.15 ? 3 : 2,
-    drawerScaleFactor: scale,
+    fretHeightPx: compactLandscape ? 2 : scale <= 0.85 ? 2 : scale >= 1.15 ? 3 : 2,
+    drawerScaleFactor: compactLandscape ? scale * 0.82 : scale,
+    toolbarHeightPx: compactLandscape ? 32 : 40,
+    stripHeightPx: compactLandscape ? 30 : 38,
+    subBarHeightPx: compactLandscape ? 18 : 22,
   };
 }
 
@@ -655,8 +695,86 @@ export function computeKeyboardBodyHeightPx(
     metrics.rowTopPadPx * gapsBetweenRows +
     metrics.rowGapPx * gapsBetweenRows +
     fretSpace;
-  const subBarHeight = hasSubBar ? 22 : 0;
+  const subBarHeight = hasSubBar ? metrics.subBarHeightPx : 0;
   return subBarHeight + keysHeight;
 }
+
+export interface SplitRowResult {
+  left: KeyDef[];
+  right: KeyDef[];
+  leftWeight: number;
+  rightWeight: number;
+}
+
+function sumKeyWeights(keys: KeyDef[]): number {
+  return keys.reduce((acc, k) => acc + (k.widthWeight ?? 1), 0);
+}
+
+/**
+ * Ergonomically splits a keyboard row into left and right thumb halves.
+ * - Bottom row splits right through the spacebar so both thumbs get a spacebar.
+ * - RU 11-key alpha rows split 5 | 6 (й ц у к е | н г ш щ з х, ф ы в а п | р о л д ж э).
+ * - EN 10-key top row splits 5 | 5, 9-key home row splits 5 | 4, Shift row splits 5 | 4 (z x c v | b n m).
+ * - Number row splits 5 | 5.
+ */
+export function splitKeyboardRow(row: KeyDef[]): SplitRowResult {
+  if (row.length <= 1) {
+    return {
+      left: row,
+      right: [],
+      leftWeight: sumKeyWeights(row),
+      rightWeight: 1,
+    };
+  }
+
+  const spaceIdx = row.findIndex((k) => k.type === 'space');
+  if (spaceIdx !== -1) {
+    const spaceKey = row[spaceIdx];
+    const totalSpaceW = spaceKey.widthWeight ?? 4.2;
+    const before = row.slice(0, spaceIdx);
+    const after = row.slice(spaceIdx + 1);
+    const leftSpaceW = Number((totalSpaceW * 0.48).toFixed(2));
+    const rightSpaceW = Number((totalSpaceW * 0.52).toFixed(2));
+    const left: KeyDef[] = [
+      ...before,
+      { ...spaceKey, id: `${spaceKey.id}-left`, widthWeight: leftSpaceW },
+    ];
+    const right: KeyDef[] = [
+      { ...spaceKey, id: `${spaceKey.id}-right`, widthWeight: rightSpaceW },
+      ...after,
+    ];
+    return {
+      left,
+      right,
+      leftWeight: sumKeyWeights(left),
+      rightWeight: sumKeyWeights(right),
+    };
+  }
+
+  let splitIdx = Math.ceil(row.length / 2);
+  if (row.every((k) => k.isNumberRow) && row.length === 10) {
+    splitIdx = 5;
+  } else if (row[0].type === 'shift' && row[row.length - 1].type === 'backspace') {
+    // Shift + 9 RU letters + Backspace = 11 -> 5 | 6 (4 letters | 5 letters)
+    // Shift + 7 EN letters + Backspace = 9  -> 5 | 4 (4 letters | 3 letters)
+    splitIdx = 5;
+  } else if (row.length === 11) {
+    splitIdx = 5;
+  } else if (row.length === 10) {
+    splitIdx = 5;
+  } else if (row.length === 9) {
+    splitIdx = 5;
+  }
+
+  const left = row.slice(0, splitIdx);
+  const right = row.slice(splitIdx);
+  return {
+    left,
+    right,
+    leftWeight: sumKeyWeights(left),
+    rightWeight: sumKeyWeights(right),
+  };
+}
+
 
 

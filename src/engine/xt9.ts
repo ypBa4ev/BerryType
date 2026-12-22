@@ -41,6 +41,179 @@ export function getT9Keypad(lang: LanguageCode): T9KeySpec[] {
   return lang === 'ru' ? T9_KEYPAD_RU : T9_KEYPAD_EN;
 }
 
+export type T9InputMode = 't9' | 'multitap' | 'numpad';
+
+export function isT9InputMode(value: string | null | undefined): value is T9InputMode {
+  return value === 't9' || value === 'multitap' || value === 'numpad';
+}
+
+export function nextT9InputMode(mode: T9InputMode): T9InputMode {
+  if (mode === 't9') return 'multitap';
+  if (mode === 'multitap') return 'numpad';
+  return 't9';
+}
+
+export interface T9NumpadKeySpec {
+  id: string;
+  primary: string;
+  secondary: string;
+  longChar: string;
+  isSpaceLong?: boolean;
+}
+
+export const T9_NUMPAD_KEYS: T9NumpadKeySpec[] = [
+  { id: '1', primary: '1', secondary: '-', longChar: '-' },
+  { id: '2', primary: '2', secondary: '(', longChar: '(' },
+  { id: '3', primary: '3', secondary: ')', longChar: ')' },
+  { id: '4', primary: '4', secondary: '/', longChar: '/' },
+  { id: '5', primary: '5', secondary: ':', longChar: ':' },
+  { id: '6', primary: '6', secondary: '.', longChar: '.' },
+  { id: '7', primary: '7', secondary: ',', longChar: ',' },
+  { id: '8', primary: '8', secondary: '=', longChar: '=' },
+  { id: '9', primary: '9', secondary: '%', longChar: '%' },
+  { id: 'plus', primary: '+', secondary: '*', longChar: '*' },
+  { id: '0', primary: '0', secondary: '␣', longChar: ' ', isSpaceLong: true },
+  { id: 'dot', primary: '.', secondary: '#', longChar: '#' },
+];
+
+export const T9_NUMPAD_QUICK_SYMBOLS = [
+  '+', '-', '(', ')', '.', '/', ':', ' ', ',', '#', '*', '@',
+];
+
+export const MULTITAP_COMMIT_DELAY_MS = 850;
+
+export interface MultitapSession {
+  digit: string;
+  charIdx: number;
+  charPos: number;
+  lastTapTs: number;
+  /** Shift mode captured when this letter started cycling, so Shift=once stays uppercase while cycling the same key. */
+  shiftMode: 'off' | 'once' | 'caps';
+}
+
+export function getMultitapChars(
+  digit: string,
+  lang: LanguageCode,
+  shiftMode: 'off' | 'once' | 'caps' = 'off'
+): string[] {
+  if (!/^[2-9]$/.test(digit)) return [];
+  const spec = getT9Keypad(lang).find((k) => k.digit === digit);
+  if (!spec) return [];
+  const upper = shiftMode === 'once' || shiftMode === 'caps';
+  const letters = Array.from(spec.letters).map((ch) =>
+    upper ? ch.toUpperCase() : ch.toLowerCase()
+  );
+  // Classic Nokia S60 Multitap appends the digit itself at the end of the cycle
+  return [...letters, digit];
+}
+
+export function applyMultitapKeyPress(params: {
+  draft: string;
+  cursorPos: number;
+  digit: string;
+  lang: LanguageCode;
+  shiftMode: 'off' | 'once' | 'caps';
+  session: MultitapSession | null;
+  nowMs: number;
+  timeoutMs?: number;
+}): {
+  nextText: string;
+  nextCursor: number;
+  nextSession: MultitapSession | null;
+  cycleChars: string[];
+  activeCharIdx: number;
+  committedPrevious: boolean;
+  nextShiftMode: 'off' | 'once' | 'caps';
+} {
+  const {
+    draft,
+    cursorPos,
+    digit,
+    lang,
+    shiftMode,
+    session,
+    nowMs,
+    timeoutMs = MULTITAP_COMMIT_DELAY_MS,
+  } = params;
+  const safeCursor = Math.max(0, Math.min(cursorPos, draft.length));
+
+  const isContinuingSameKey =
+    session !== null &&
+    session.digit === digit &&
+    nowMs - session.lastTapTs <= timeoutMs &&
+    safeCursor === session.charPos + 1;
+
+  if (isContinuingSameKey && session) {
+    const cycleChars = getMultitapChars(digit, lang, session.shiftMode);
+    if (cycleChars.length === 0) {
+      return {
+        nextText: draft,
+        nextCursor: safeCursor,
+        nextSession: null,
+        cycleChars: [],
+        activeCharIdx: 0,
+        committedPrevious: false,
+        nextShiftMode: shiftMode,
+      };
+    }
+    const nextIdx = (session.charIdx + 1) % cycleChars.length;
+    const ch = cycleChars[nextIdx];
+    const nextText =
+      draft.slice(0, session.charPos) + ch + draft.slice(session.charPos + 1);
+    return {
+      nextText,
+      nextCursor: session.charPos + 1,
+      nextSession: {
+        digit,
+        charIdx: nextIdx,
+        charPos: session.charPos,
+        lastTapTs: nowMs,
+        shiftMode: session.shiftMode,
+      },
+      cycleChars,
+      activeCharIdx: nextIdx,
+      committedPrevious: false,
+      nextShiftMode: shiftMode,
+    };
+  }
+
+  // Starting a new character (commits previous pending character if any)
+  const hadPending = session !== null;
+  const nextShiftMode: 'off' | 'once' | 'caps' =
+    hadPending && shiftMode === 'once' ? 'off' : shiftMode;
+  const effectiveLetterShift: 'off' | 'once' | 'caps' = nextShiftMode;
+
+  const cycleChars = getMultitapChars(digit, lang, effectiveLetterShift);
+  if (cycleChars.length === 0) {
+    return {
+      nextText: draft,
+      nextCursor: safeCursor,
+      nextSession: null,
+      cycleChars: [],
+      activeCharIdx: 0,
+      committedPrevious: hadPending,
+      nextShiftMode,
+    };
+  }
+  const ch = cycleChars[0];
+  const nextText = draft.slice(0, safeCursor) + ch + draft.slice(safeCursor);
+  return {
+    nextText,
+    nextCursor: safeCursor + 1,
+    nextSession: {
+      digit,
+      charIdx: 0,
+      charPos: safeCursor,
+      lastTapTs: nowMs,
+      shiftMode: effectiveLetterShift,
+    },
+    cycleChars,
+    activeCharIdx: 0,
+    committedPrevious: hadPending,
+    nextShiftMode,
+  };
+}
+
 export interface T9SymbolKeySpec {
   id: string;
   label: string;

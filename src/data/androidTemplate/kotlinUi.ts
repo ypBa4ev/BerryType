@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -41,6 +42,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
@@ -48,6 +50,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -1254,14 +1257,17 @@ fun BerryClipboardDrawer(
                 if (pinnedItems.isNotEmpty()) {
                     item(key = "hdr-pinned") {
                         Text(
-                            text = "ЗАКРЕПЛЁННЫЕ ШАБЛОНЫ (\${pinnedItems.size})",
-                            fontSize = 10.sp,
+                            text = "ЗАКРЕПЛЁННЫЕ ШАБЛОНЫ (\${pinnedItems.size}) · {date}, {time}, {datetime}, {year}, {weekday}",
+                            fontSize = 9.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = tokens.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                         )
                     }
                     items(pinnedItems, key = { entry -> "pin-" + entry.text }) { entry ->
+                        val hasVars = BerryEngine.hasTemplateVariables(entry.text)
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1274,7 +1280,8 @@ fun BerryClipboardDrawer(
                                     .fillMaxWidth()
                                     .clickable { onPasteItem(entry.text) }
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
                                     text = entry.text,
@@ -1284,6 +1291,22 @@ fun BerryClipboardDrawer(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
+                                if (hasVars) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(tokens.keyBg)
+                                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "{…}",
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = tokens.primary
+                                        )
+                                    }
+                                }
                                 Box(
                                     modifier = Modifier
                                         .size(26.dp)
@@ -1514,7 +1537,12 @@ fun BerryQuickSettingsDrawer(
                         "left" -> "right"
                         else -> "off"
                     }
-                    onUpdateSettings(settings.copy(oneHandedMode = nextMode))
+                    onUpdateSettings(
+                        settings.copy(
+                            oneHandedMode = nextMode,
+                            splitLayoutMode = if (nextMode != "off" && settings.splitLayoutMode == "on") "off" else settings.splitLayoutMode
+                        )
+                    )
                 }
             }
 
@@ -1584,6 +1612,93 @@ fun BerryQuickSettingsDrawer(
                                     .clip(RoundedCornerShape(7.dp))
                                     .background(if (active) tokens.primary else tokens.stripBg)
                                     .clickable { onUpdateSettings(settings.copy(swipeSensitivity = id)) }
+                                    .padding(horizontal = 7.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (active) tokens.onPrimary else tokens.keySubText
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(11.dp),
+                color = tokens.keyBg
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Компакт (альб.)",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = tokens.keyText
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("auto" to "Авто", "on" to "Вкл", "off" to "Выкл").forEach { (id, label) ->
+                            val active = settings.landscapeCompactMode == id
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(if (active) tokens.primary else tokens.stripBg)
+                                    .clickable { onUpdateSettings(settings.copy(landscapeCompactMode = id)) }
+                                    .padding(horizontal = 7.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (active) tokens.onPrimary else tokens.keySubText
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(11.dp),
+                color = tokens.keyBg
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Split-раскладка",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = tokens.keyText
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("off" to "Выкл", "auto" to "Авто", "on" to "Вкл").forEach { (id, label) ->
+                            val active = settings.splitLayoutMode == id
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(if (active) tokens.primary else tokens.stripBg)
+                                    .clickable {
+                                        onUpdateSettings(
+                                            settings.copy(
+                                                splitLayoutMode = id,
+                                                oneHandedMode = if (id == "on") "off" else settings.oneHandedMode
+                                            )
+                                        )
+                                    }
                                     .padding(horizontal = 7.dp, vertical = 4.dp)
                             ) {
                                 Text(
@@ -1959,6 +2074,273 @@ fun BerryQuickPhrasesPanel(
         }
     }
 }
+
+@Composable
+fun BerryTranslateDrawer(
+    tokens: BerryTokens,
+    initialText: String,
+    aiAllowed: Boolean,
+    hasGeminiKey: Boolean,
+    apiKey: String,
+    onReplaceText: (String) -> Unit,
+    onInsertText: (String) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scope = rememberCoroutineScope()
+    var sourceText by remember(initialText) { mutableStateOf(initialText.trim().take(600)) }
+    var direction by remember { mutableStateOf("auto") } // "auto" | "ru" | "en"
+    var translatedText by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(false) }
+
+    val (resolvedSrc, resolvedDst) = remember(sourceText, direction) {
+        BerryEngine.resolveTranslatePair(sourceText, direction)
+    }
+
+    fun runTranslate() {
+        val text = sourceText.trim()
+        if (text.isEmpty() || loading) return
+        if (!aiAllowed) {
+            errorMsg = "ИИ-перевод отключён для этого поля или в настройках"
+            return
+        }
+        if (!hasGeminiKey) {
+            errorMsg = "Укажите API-ключ Gemini в приложении BerryType → «ИИ и XT9»"
+            return
+        }
+        loading = true
+        errorMsg = null
+        scope.launch {
+            val res = BerryAiClient.translateText(apiKey, text, direction)
+            loading = false
+            if (res.translatedText != null) {
+                translatedText = res.translatedText
+                errorMsg = null
+            } else {
+                errorMsg = res.error ?: "Не удалось перевести текст"
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        // Header row: icon + direction chips + swap + close
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Translate,
+                contentDescription = null,
+                tint = tokens.primary,
+                modifier = Modifier.size(16.dp)
+            )
+            listOf(
+                "auto" to "Авто",
+                "ru" to "RU→EN",
+                "en" to "EN→RU"
+            ).forEach { (id, label) ->
+                val active = direction == id
+                Box(
+                    modifier = Modifier
+                        .height(24.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(if (active) tokens.primaryContainer else tokens.keyBg)
+                        .clickable {
+                            direction = id
+                            errorMsg = null
+                        }
+                        .padding(horizontal = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (active) tokens.onPrimaryContainer else tokens.keyText,
+                        maxLines = 1
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(tokens.keyBg)
+                    .clickable {
+                        direction = if (resolvedDst == "ru") "ru" else "en"
+                        if (translatedText.isNotBlank()) {
+                            val prev = sourceText
+                            sourceText = translatedText
+                            translatedText = prev
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SwapHoriz,
+                    contentDescription = "Поменять направление",
+                    tint = tokens.keyText,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(tokens.keyBg)
+                    .clickable(onClick = onClose),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Закрыть",
+                    tint = tokens.keySubText,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+
+        // Source text input
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tokens.keyBg)
+                    .border(1.dp, tokens.keyBorder, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                if (sourceText.isEmpty()) {
+                    Text(
+                        text = if (resolvedSrc == "ru") "Текст на русском…" else "Text in English…",
+                        fontSize = 11.5.sp,
+                        color = tokens.keySubText
+                    )
+                }
+                BasicTextField(
+                    value = sourceText,
+                    onValueChange = { sourceText = it.take(1500) },
+                    textStyle = TextStyle(color = tokens.keyText, fontSize = 11.5.sp),
+                    cursorBrush = SolidColor(tokens.primary),
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .width(78.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (loading || sourceText.isBlank()) tokens.actionKeyBg else tokens.primary
+                    )
+                    .clickable(enabled = !loading && sourceText.isNotBlank()) { runTranslate() },
+                contentAlignment = Alignment.Center
+            ) {
+                if (loading) {
+                    CircularProgressIndicator(
+                        color = tokens.onPrimary,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Text(
+                        text = "Перевести",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (sourceText.isBlank()) tokens.keySubText else tokens.onPrimary,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        // Error banner
+        if (errorMsg != null) {
+            Text(
+                text = errorMsg ?: "",
+                fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.error,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 2.dp)
+            )
+        }
+
+        // Result box + actions
+        if (translatedText.isNotBlank()) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 38.dp, max = 66.dp),
+                shape = RoundedCornerShape(10.dp),
+                color = tokens.primaryContainer
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = translatedText,
+                        fontSize = 11.5.sp,
+                        color = tokens.onPrimaryContainer,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .height(22.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(tokens.primary)
+                                .clickable { onReplaceText(translatedText) }
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Заменить поле",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.onPrimary
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .height(22.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(tokens.keyBg)
+                                .clickable { onInsertText(translatedText) }
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Вставить",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.keyText
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 `;
 
 export const KOTLIN_BERRY_IME_SERVICE = `package dev.berrytype.ime
@@ -2028,7 +2410,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import android.content.res.Configuration
 import androidx.compose.ui.platform.AbstractComposeView
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
@@ -2066,7 +2450,8 @@ private data class AltPopupOverlay(
     val chars: List<String>,
     val align: String,
     val defaultIndex: Int,
-    val selectedIndex: Int
+    val selectedIndex: Int,
+    val isContextualDomain: Boolean = false
 )
 
 class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistryOwner {
@@ -2324,7 +2709,21 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 }
                 val isAmoled = settings.themeMode == ThemeMode.AMOLED
                 val tokens = resolveBerryTokens(context, settings.monetSeed, isDark, isAmoled)
-                val metrics = computeBerryMetrics(settings.keyboardHeightPercent)
+                val configuration = LocalConfiguration.current
+                val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+                val isWideScreen = configuration.screenWidthDp >= 600
+                val formFactor = remember(settings, isLandscape, isWideScreen) {
+                    BerryEngine.resolveFormFactorLayout(settings, isLandscape, isWideScreen)
+                }
+                val compactLandscape = formFactor.compactLandscape
+                val splitActive = formFactor.splitActive
+                val effectiveOneHandedMode = formFactor.effectiveOneHandedMode
+                val effectiveSplitGapDp = (
+                    if (isLandscape || isWideScreen) formFactor.splitGapDp
+                    else formFactor.splitGapDp.coerceAtMost(48)
+                ).dp
+                val metrics = computeBerryMetrics(settings.keyboardHeightPercent, compactLandscape)
+                val keyTypo = BerryEngine.resolveKeyTypography(settings)
                 val editorInfo = activeEditorInfo
                 val inputPolicy = remember(editorInfo, tick) {
                     BerryEngine.resolveInputPolicy(editorInfo)
@@ -2332,7 +2731,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
                 var isSymbols by remember { mutableStateOf(false) }
                 var symbolsPage by remember { mutableIntStateOf(0) }
-                var activeDrawer by remember { mutableStateOf("none") } // "none" | "voice" | "emoji" | "settings" | "editor" | "clipboard"
+                var activeDrawer by remember { mutableStateOf("none") } // "none" | "voice" | "emoji" | "translate" | "settings" | "editor" | "clipboard"
                 var emojiSearchMode by remember { mutableStateOf(false) }
                 var emojiSearchQuery by remember { mutableStateOf("") }
                 var extensionPanel by remember { mutableStateOf("keys") } // "keys" | "numpad" | "phrases"
@@ -2354,6 +2753,12 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 var lastShiftTapMs by remember { mutableLongStateOf(0L) }
                 var t9Digits by remember { mutableStateOf("") }
                 var t9CycleIdx by remember { mutableIntStateOf(0) }
+                var t9InputMode by remember { mutableStateOf(BerryPrefs.loadT9InputMode(context)) }
+                var multitapDigit by remember { mutableStateOf("") }
+                var multitapCharIdx by remember { mutableIntStateOf(0) }
+                var multitapLastTapMs by remember { mutableLongStateOf(0L) }
+                var multitapShiftMode by remember { mutableStateOf("off") }
+                var multitapCycleChars by remember { mutableStateOf<List<String>>(emptyList()) }
                 var lastT9PunctMs by remember { mutableLongStateOf(0L) }
                 var lastT9PunctIdx by remember { mutableIntStateOf(0) }
 
@@ -2375,6 +2780,11 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     glidePostCandidates = emptyList()
                     glideLastInserted = ""
                 }
+                LaunchedEffect(settings.translatorEnabled) {
+                    if (!settings.translatorEnabled && activeDrawer == "translate") {
+                        activeDrawer = "none"
+                    }
+                }
 
                 var aiWords by remember { mutableStateOf<List<String>>(emptyList()) }
                 var aiCorrection by remember { mutableStateOf<String?>(null) }
@@ -2395,6 +2805,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 var popupDismissJob by remember { mutableStateOf<Job?>(null) }
                 var bannerJob by remember { mutableStateOf<Job?>(null) }
                 var audioCaptureJob by remember { mutableStateOf<Job?>(null) }
+                var multitapCommitJob by remember { mutableStateOf<Job?>(null) }
 
                 fun flashBanner(msg: String) {
                     gestureBanner = msg
@@ -2570,7 +2981,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     learnedBigrams,
                     inputPolicy
                 ) {
-                    if (settings.keyboardLayoutMode != "t9" || t9Digits.isEmpty() || !inputPolicy.allowSuggestions) {
+                    if (settings.keyboardLayoutMode != "t9" || t9Digits.isEmpty() || !inputPolicy.allowT9Decoding) {
                         emptyList()
                     } else {
                         BerryEngine.predictT9(
@@ -2669,7 +3080,38 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     }
                 }
 
+                fun commitMultitapPending(): Boolean {
+                    multitapCommitJob?.cancel()
+                    multitapCommitJob = null
+                    if (multitapDigit.isEmpty()) return false
+                    val ic = currentInputConnection
+                    val chosen = multitapCycleChars.getOrNull(multitapCharIdx) ?: ""
+                    if (ic != null && chosen.isNotEmpty()) {
+                        ic.commitText(chosen, 1)
+                    } else {
+                        runCatching { ic?.finishComposingText() }
+                    }
+                    if (multitapShiftMode == "once" && shiftMode == "once") {
+                        shiftMode = "off"
+                    }
+                    multitapDigit = ""
+                    multitapCharIdx = 0
+                    multitapLastTapMs = 0L
+                    multitapCycleChars = emptyList()
+                    refreshContext()
+                    return true
+                }
+
+                fun scheduleMultitapCommit() {
+                    multitapCommitJob?.cancel()
+                    multitapCommitJob = scope.launch {
+                        delay(BerryEngine.MULTITAP_COMMIT_DELAY_MS)
+                        commitMultitapPending()
+                    }
+                }
+
                 fun clearT9Composing(commitCurrent: Boolean) {
+                    commitMultitapPending()
                     if (t9Digits.isEmpty()) return
                     val ic = currentInputConnection
                     if (commitCurrent && ic != null) {
@@ -2682,6 +3124,57 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     }
                     t9Digits = ""
                     t9CycleIdx = 0
+                }
+
+                fun selectT9InputMode(nextMode: String) {
+                    clearT9Composing(commitCurrent = true)
+                    t9InputMode = nextMode
+                    BerryPrefs.saveT9InputMode(context, nextMode)
+                    lastT9PunctMs = 0L
+                    val label = when (nextMode) {
+                        "numpad" -> "123 (NumPad)"
+                        "multitap" -> if (settings.isRussian) "АБВ (Multitap)" else "ABC (Multitap)"
+                        else -> "T9"
+                    }
+                    flashBanner("Режим: $label")
+                }
+
+                fun toggleT9InputMode() {
+                    selectT9InputMode(BerryEngine.nextT9InputMode(t9InputMode))
+                }
+
+                fun handleMultitapDigitTap(digit: String) {
+                    val ic = currentInputConnection ?: return
+                    val now = System.currentTimeMillis()
+                    val isSameKey = multitapDigit.isNotEmpty() &&
+                        multitapDigit == digit &&
+                        now - multitapLastTapMs <= BerryEngine.MULTITAP_COMMIT_DELAY_MS
+                    if (isSameKey) {
+                        val chars = multitapCycleChars.ifEmpty {
+                            BerryEngine.getMultitapChars(digit, settings.isRussian, multitapShiftMode)
+                        }
+                        if (chars.isEmpty()) return
+                        val nextIdx = (multitapCharIdx + 1) % chars.size
+                        multitapCharIdx = nextIdx
+                        multitapLastTapMs = now
+                        multitapCycleChars = chars
+                        ic.setComposingText(chars[nextIdx], 1)
+                        scheduleMultitapCommit()
+                        return
+                    }
+                    if (multitapDigit.isNotEmpty()) {
+                        commitMultitapPending()
+                    }
+                    val effectiveShift = shiftMode
+                    val chars = BerryEngine.getMultitapChars(digit, settings.isRussian, effectiveShift)
+                    if (chars.isEmpty()) return
+                    multitapDigit = digit
+                    multitapCharIdx = 0
+                    multitapLastTapMs = now
+                    multitapShiftMode = effectiveShift
+                    multitapCycleChars = chars
+                    ic.setComposingText(chars[0], 1)
+                    scheduleMultitapCommit()
                 }
 
                 fun commitT9Candidate(word: String, appendSpace: Boolean) {
@@ -2744,7 +3237,11 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                         emojiSearchQuery += firstCh
                         return
                     }
-                    if (!inputPolicy.allowSuggestions) {
+                    if (t9InputMode == "multitap") {
+                        handleMultitapDigitTap(digit)
+                        return
+                    }
+                    if (t9InputMode == "numpad" || !inputPolicy.allowT9Decoding) {
                         ic.commitText(digit, 1)
                         refreshContext(beforeCursorSnapshot + digit)
                         return
@@ -2756,6 +3253,12 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     lastSpaceTapMs = 0L
                     lastT9PunctMs = 0L
                     val ic = currentInputConnection ?: return
+                    if (t9InputMode == "multitap") {
+                        commitMultitapPending()
+                        ic.commitText(",", 1)
+                        refreshContext(beforeCursorSnapshot + ",")
+                        return
+                    }
                     if (t9Digits.isNotEmpty() && t9Candidates.isNotEmpty()) {
                         val nextIdx = (t9CycleIdx + 1) % t9Candidates.size
                         t9CycleIdx = nextIdx
@@ -2775,7 +3278,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                         emojiSearchQuery += "."
                         return
                     }
-                    if (!inputPolicy.allowSuggestions) {
+                    commitMultitapPending()
+                    if (!inputPolicy.allowT9Decoding) {
                         ic.commitText("1", 1)
                         refreshContext(beforeCursorSnapshot + "1")
                         return
@@ -3352,6 +3856,17 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                         }
                         return
                     }
+                    if (multitapDigit.isNotEmpty()) {
+                        multitapCommitJob?.cancel()
+                        multitapCommitJob = null
+                        multitapDigit = ""
+                        multitapCharIdx = 0
+                        multitapLastTapMs = 0L
+                        multitapCycleChars = emptyList()
+                        currentInputConnection?.setComposingText("", 1)
+                        refreshContext()
+                        return
+                    }
                     if (t9Digits.isNotEmpty()) {
                         lastSpaceTapMs = 0L
                         lastT9PunctMs = 0L
@@ -3407,6 +3922,9 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     if (emojiSearchMode) {
                         emojiSearchQuery += " "
                         return
+                    }
+                    if (multitapDigit.isNotEmpty()) {
+                        commitMultitapPending()
                     }
                     if (t9Digits.isNotEmpty()) {
                         val wordToCommit = activeT9Word.ifEmpty { t9Digits }
@@ -3519,7 +4037,26 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                             }
                             val ic = currentInputConnection
                             if (ic != null) {
-                                if (inputPolicy.allowSmartPunctuation && BerryEngine.isSmartPunctuation(ch)) {
+                                val selectedText = ic.getSelectedText(0)?.toString() ?: ""
+                                val wrappedSel = if (selectedText.isNotEmpty()) {
+                                    BerryEngine.wrapSelectionWithPair(selectedText, ch)
+                                } else null
+                                if (wrappedSel != null) {
+                                    val req = android.view.inputmethod.ExtractedTextRequest()
+                                    val ext = ic.getExtractedText(req, 0)
+                                    val absStart = if (ext != null && ext.startOffset >= 0 && ext.selectionStart >= 0 && ext.selectionEnd >= 0) {
+                                        ext.startOffset + minOf(ext.selectionStart, ext.selectionEnd)
+                                    } else -1
+                                    ic.beginBatchEdit()
+                                    ic.commitText(wrappedSel, 1)
+                                    if (absStart >= 0) {
+                                        ic.setSelection(absStart, absStart + wrappedSel.length)
+                                    }
+                                    ic.endBatchEdit()
+                                    if (shiftMode == "once") shiftMode = "off"
+                                    flashBanner("Обёрнуто: \${ch.first()}")
+                                    refreshContext(beforeCursorSnapshot + wrappedSel)
+                                } else if (inputPolicy.allowSmartPunctuation && BerryEngine.isSmartPunctuation(ch)) {
                                     val rawBefore = ic.getTextBeforeCursor(64, 0)?.toString() ?: ""
                                     val effectiveBefore = if (rawBefore.isEmpty() && beforeCursorSnapshot.isNotEmpty()) beforeCursorSnapshot else rawBefore
                                     val after = ic.getTextAfterCursor(16, 0)?.toString() ?: ""
@@ -3542,6 +4079,28 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                         KeyType.SHIFT -> {
                             lastSpaceTapMs = 0L
                             pendingAutocorrectUndo = null
+                            val ic = currentInputConnection
+                            val selectedText = ic?.getSelectedText(0)?.toString() ?: ""
+                            if (ic != null && selectedText.isNotEmpty()) {
+                                val nextCase = BerryEngine.cycleSelectionCase(selectedText)
+                                if (nextCase != selectedText) {
+                                    val req = android.view.inputmethod.ExtractedTextRequest()
+                                    val ext = ic.getExtractedText(req, 0)
+                                    val absStart = if (ext != null && ext.startOffset >= 0 && ext.selectionStart >= 0 && ext.selectionEnd >= 0) {
+                                        ext.startOffset + minOf(ext.selectionStart, ext.selectionEnd)
+                                    } else -1
+                                    ic.beginBatchEdit()
+                                    ic.commitText(nextCase, 1)
+                                    if (absStart >= 0) {
+                                        ic.setSelection(absStart, absStart + nextCase.length)
+                                    }
+                                    ic.endBatchEdit()
+                                    lastShiftTapMs = 0L
+                                    flashBanner("Регистр: \${nextCase.take(18)}")
+                                    refreshContext(beforeCursorSnapshot + nextCase)
+                                    return
+                                }
+                            }
                             val now = System.currentTimeMillis()
                             shiftMode = if (now - lastShiftTapMs < 450L) {
                                 if (shiftMode == "caps") "off" else "caps"
@@ -3618,6 +4177,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .wrapContentHeight(unbounded = false)
                                 .background(tokens.keyboardBg)
                                 .windowInsetsPadding(
                                     WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(
@@ -3641,7 +4201,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                         label = "Голосовой ввод",
                                         active = activeDrawer == "voice",
                                         tokens = tokens,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f),
+                                        height = metrics.toolbarHeight
                                     ) {
                                         emitFeedback(settings, hostView = hostView)
                                         activeDrawer = if (activeDrawer == "voice") "none" else "voice"
@@ -3651,7 +4212,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                         label = "Смайлики",
                                         active = activeDrawer == "emoji",
                                         tokens = tokens,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f),
+                                        height = metrics.toolbarHeight
                                     ) {
                                         emitFeedback(settings, hostView = hostView)
                                         activeDrawer = if (activeDrawer == "emoji") "none" else "emoji"
@@ -3660,7 +4222,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(30.dp)
+                                            .height(metrics.toolbarHeight)
                                             .clip(RoundedCornerShape(9.dp))
                                             .background(
                                                 if (activeDrawer == "none" || activeDrawer == "settings")
@@ -3672,8 +4234,9 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                     val down = awaitFirstDown(requireUnconsumed = false)
                                                     val startMs = System.currentTimeMillis()
                                                     var triggeredHold = false
+                                                    val holdMs = settings.longPressDelayMs.coerceIn(200, 700).toLong()
                                                     val holdJob = scope.launch {
-                                                        delay(420L)
+                                                        delay(holdMs)
                                                         triggeredHold = true
                                                         emitFeedback(settings, isFlick = true, hostView = hostView)
                                                         activeDrawer = if (activeDrawer == "settings") "none" else "settings"
@@ -3687,7 +4250,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                         }
                                                     }
                                                     holdJob.cancel()
-                                                    if (!triggeredHold && System.currentTimeMillis() - startMs < 420L) {
+                                                    if (!triggeredHold && System.currentTimeMillis() - startMs < holdMs) {
                                                         emitFeedback(settings, hostView = hostView)
                                                         activeDrawer = "none"
                                                         extensionPanel = "keys"
@@ -3721,7 +4284,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                         label = "Редактор",
                                         active = activeDrawer == "editor",
                                         tokens = tokens,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f),
+                                        height = metrics.toolbarHeight
                                     ) {
                                         emitFeedback(settings, hostView = hostView)
                                         activeDrawer = if (activeDrawer == "editor") "none" else "editor"
@@ -3731,18 +4295,46 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                         label = "Буфер обмена",
                                         active = activeDrawer == "clipboard",
                                         tokens = tokens,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f),
+                                        height = metrics.toolbarHeight
                                     ) {
                                         emitFeedback(settings, hostView = hostView)
                                         activeDrawer = if (activeDrawer == "clipboard") "none" else "clipboard"
+                                    }
+                                    if (settings.translatorEnabled) {
+                                        ToolbarIconButton(
+                                            icon = Icons.Rounded.Translate,
+                                            label = "Переводчик RU↔EN",
+                                            active = activeDrawer == "translate",
+                                            tokens = tokens,
+                                            modifier = Modifier.weight(1f),
+                                            height = metrics.toolbarHeight
+                                        ) {
+                                            emitFeedback(settings, hostView = hostView)
+                                            activeDrawer = if (activeDrawer == "translate") "none" else "translate"
+                                        }
                                     }
                                 }
                             }
 
                             val hasSubBarSlot = true
                             val bodyHeight = metrics.bodyHeight(settings.physicalEmulation, hasSubBarSlot, settings.numberRowEnabled)
+                            val navBarBottomPx = WindowInsets.navigationBars.getBottom(density)
 
-                            LaunchedEffect(bodyHeight, emojiSearchMode, settings.showQuickModesBar, activeDrawer) {
+                            LaunchedEffect(
+                                bodyHeight,
+                                navBarBottomPx,
+                                settings.numberRowEnabled,
+                                settings.keyboardLayoutMode,
+                                isSymbols,
+                                rows.size,
+                                emojiSearchMode,
+                                settings.showQuickModesBar,
+                                activeDrawer,
+                                compactLandscape,
+                                splitActive,
+                                effectiveSplitGapDp
+                            ) {
                                 syncWindowLayoutPass()
                             }
 
@@ -3751,7 +4343,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (settings.oneHandedMode == "right") {
+                                if (effectiveOneHandedMode == "right") {
                                     BerryOneHandedGutter(
                                         isLeftHanded = false,
                                         tokens = tokens,
@@ -3772,294 +4364,108 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                             // 2. Compact Material You Suggestion Strip OR Live Emoji Search Results Strip
-                            val emojiSearchResults = remember(emojiSearchQuery, recentEmojis) {
-                                BerryEngine.searchEmojis(emojiSearchQuery, recentEmojis, 48)
-                            }
-                            if (emojiSearchMode) {
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(28.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(tokens.stripBg)
-                                            .border(1.dp, tokens.primary.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                                            .padding(horizontal = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(22.dp)
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .clickable {
-                                                    emitFeedback(settings, hostView = hostView)
-                                                    emojiSearchMode = false
-                                                    emojiSearchQuery = ""
-                                                    activeDrawer = "emoji"
-                                                },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, "К эмодзи", tint = tokens.keyText, modifier = Modifier.size(14.dp))
-                                        }
-                                        Icon(Icons.Rounded.Search, null, tint = tokens.primary, modifier = Modifier.size(14.dp))
-                                        Text(
-                                            text = if (emojiSearchQuery.isNotEmpty()) emojiSearchQuery else "Введите слово: огонь, кот, love…",
-                                            fontSize = 12.sp,
-                                            fontWeight = if (emojiSearchQuery.isNotEmpty()) FontWeight.Medium else FontWeight.Normal,
-                                            color = if (emojiSearchQuery.isNotEmpty()) tokens.keyText else tokens.keySubText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (emojiSearchQuery.isNotEmpty()) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(22.dp)
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .clickable {
-                                                        emitFeedback(settings, hostView = hostView)
-                                                        emojiSearchQuery = ""
-                                                    },
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(Icons.Rounded.Close, "Очистить поиск", tint = tokens.keySubText, modifier = Modifier.size(14.dp))
-                                            }
-                                        }
+                            BerrySuggestionStrip(
+                                tokens = tokens,
+                                metrics = metrics,
+                                settings = settings,
+                                inputPolicy = inputPolicy,
+                                emojiSearchMode = emojiSearchMode,
+                                emojiSearchQuery = emojiSearchQuery,
+                                recentEmojis = recentEmojis,
+                                t9InputMode = t9InputMode,
+                                isSymbols = isSymbols,
+                                t9Digits = t9Digits,
+                                t9CycleIdx = t9CycleIdx,
+                                t9Candidates = t9Candidates,
+                                multitapCycleChars = multitapCycleChars,
+                                multitapCharIdx = multitapCharIdx,
+                                glideActive = glideActive,
+                                glideCandidates = glideCandidates,
+                                glidePostCandidates = glidePostCandidates,
+                                predictions = predictions,
+                                aiLoading = aiLoading,
+                                rewriting = rewriting,
+                                onCloseEmojiSearch = {
+                                    emitFeedback(settings, hostView = hostView)
+                                    emojiSearchMode = false
+                                    emojiSearchQuery = ""
+                                    activeDrawer = "emoji"
+                                },
+                                onClearEmojiSearch = {
+                                    emitFeedback(settings, hostView = hostView)
+                                    emojiSearchQuery = ""
+                                },
+                                onPickEmoji = { emoji ->
+                                    lastSpaceTapMs = 0L
+                                    emitFeedback(settings, hostView = hostView)
+                                    currentInputConnection?.commitText(emoji, 1)
+                                    recentEmojis = BerryPrefs.pushRecentEmoji(context, emoji)
+                                    refreshContext(beforeCursorSnapshot + emoji)
+                                },
+                                onDpadLeft = {
+                                    emitFeedback(settings, hostView = hostView)
+                                    val now = SystemClock.uptimeMillis()
+                                    currentInputConnection?.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, 0))
+                                    currentInputConnection?.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_LEFT, 0))
+                                },
+                                onDpadRight = {
+                                    emitFeedback(settings, hostView = hostView)
+                                    if (!commitMultitapPending()) {
+                                        val now = SystemClock.uptimeMillis()
+                                        currentInputConnection?.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, 0))
+                                        currentInputConnection?.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_RIGHT, 0))
                                     }
-
-                                    LazyRow(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(34.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(tokens.stripBg)
-                                            .padding(horizontal = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                    ) {
-                                        if (emojiSearchResults.isEmpty()) {
-                                            item(key = "no-emoji") {
-                                                Text(
-                                                    text = "Ничего не найдено по «$emojiSearchQuery»",
-                                                    fontSize = 11.sp,
-                                                    color = tokens.keySubText,
-                                                    modifier = Modifier.padding(horizontal = 8.dp)
-                                                )
-                                            }
-                                        } else {
-                                            items(emojiSearchResults, key = { em -> "esrch-$em" }) { emoji ->
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(32.dp)
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .clickable {
-                                                            lastSpaceTapMs = 0L
-                                                            emitFeedback(settings, hostView = hostView)
-                                                            currentInputConnection?.commitText(emoji, 1)
-                                                            recentEmojis = BerryPrefs.pushRecentEmoji(context, emoji)
-                                                            refreshContext(beforeCursorSnapshot + emoji)
-                                                        },
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(text = emoji, fontSize = 19.sp)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(tokens.stripBg)
-                                    .padding(horizontal = 4.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .horizontalScroll(rememberScrollState()),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    if (!inputPolicy.allowSuggestions) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Lock,
-                                                contentDescription = null,
-                                                tint = tokens.primary,
-                                                modifier = Modifier.size(13.dp)
-                                            )
-                                            Text(
-                                                text = inputPolicy.stripNotice ?: "Подсказки и автокоррект отключены",
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = tokens.primary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    } else if (settings.keyboardLayoutMode == "t9" && !isSymbols && t9Digits.isNotEmpty() && inputPolicy.allowSuggestions) {
-                                        val displayT9 = if (t9Candidates.isNotEmpty()) {
-                                            t9Candidates.map { PredictionCandidate(it.word, it.score, isAutocorrect = it.isBigram) }
-                                        } else {
-                                            listOf(PredictionCandidate(t9Digits, 100))
-                                        }
-                                        val activeIdx = t9CycleIdx % displayT9.size
-                                        displayT9.forEachIndexed { idx, item ->
-                                            val isSelected = idx == activeIdx
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(7.dp))
-                                                    .background(if (isSelected) tokens.primaryContainer else Color.Transparent)
-                                                    .clickable {
-                                                        emitFeedback(settings, isFlick = true, hostView = hostView)
-                                                        commitT9Candidate(item.word, appendSpace = true)
-                                                    }
-                                                    .padding(horizontal = 7.dp, vertical = 3.dp)
-                                            ) {
-                                                Text(
-                                                    text = item.word,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                    color = if (isSelected) tokens.onPrimaryContainer else tokens.keyText,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                        }
-                                    } else if (glideActive && glideCandidates.isNotEmpty()) {
-                                        glideCandidates.forEachIndexed { idx, word ->
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(7.dp))
-                                                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                                            ) {
-                                                Text(
-                                                    text = word,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.Medium,
-                                                    color = if (idx == 0) tokens.primary else tokens.keyText,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                        }
-                                    } else if (glidePostCandidates.size > 1) {
-                                        glidePostCandidates.forEachIndexed { idx, word ->
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(7.dp))
-                                                    .clickable {
-                                                        emitFeedback(settings, isFlick = true, hostView = hostView)
-                                                        if (idx > 0) {
-                                                            commitGlideWord(word, replacePrevious = true)
-                                                        }
-                                                        glidePostCandidates = emptyList()
-                                                    }
-                                                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                                            ) {
-                                                Text(
-                                                    text = word,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.Medium,
-                                                    color = if (idx == 0) tokens.primary else tokens.keyText,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                        }
-                                    } else if (predictions.stripSuggestions.isEmpty()) {
-                                        Text(
-                                            text = if (settings.keyboardLayoutMode == "t9" && !isSymbols) {
-                                                "T9: нажимайте 2–9 · * выбор варианта"
-                                            } else {
-                                                "Начните ввод или свайпните слово вверх"
-                                            },
-                                            fontSize = 11.sp,
-                                            color = tokens.keySubText,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp)
-                                        )
+                                },
+                                onToggleT9InputMode = {
+                                    emitFeedback(settings, isFlick = true, hostView = hostView)
+                                    toggleT9InputMode()
+                                },
+                                onQuickSymTap = { sym ->
+                                    emitFeedback(settings, hostView = hostView)
+                                    if (sym == " ") {
+                                        handleSpace()
                                     } else {
-                                        predictions.stripSuggestions.forEachIndexed { idx, item ->
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(7.dp))
-                                                    .clickable {
-                                                        emitFeedback(settings, isFlick = true, hostView = hostView)
-                                                        if (item.isEmoji) {
-                                                            lastSpaceTapMs = 0L
-                                                            currentInputConnection?.commitText("\${item.word} ", 1)
-                                                            refreshContext(beforeCursorSnapshot + "\${item.word} ")
-                                                        } else {
-                                                            commitWordReplacement(item.word, appendSpace = true)
-                                                        }
-                                                    }
-                                                    .padding(horizontal = 7.dp, vertical = 3.dp)
-                                            ) {
-                                                Text(
-                                                    text = item.word,
-                                                    fontSize = if (item.isEmoji) 15.sp else 12.sp,
-                                                    fontWeight = if (item.isAutocorrect || idx == 0) FontWeight.Bold else FontWeight.Medium,
-                                                    color = if (item.isAutocorrect) tokens.primary else tokens.keyText,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                        }
+                                        val out = if (sym.length > 1 || sym.startsWith(".") || sym.startsWith("@")) {
+                                            val before = currentInputConnection?.getTextBeforeCursor(4, 0)?.toString() ?: beforeCursorSnapshot
+                                            BerryEngine.applyContextualDomainInsert(before, sym)
+                                        } else sym
+                                        handleKeyCommit(KeyDef("t9num_$sym", out, type = KeyType.CHAR), out)
                                     }
-                                }
-
-                                if (aiLoading && inputPolicy.allowAi) {
-                                    Text(
-                                        text = "ИИ…",
-                                        fontSize = 10.sp,
-                                        color = tokens.primary,
-                                        modifier = Modifier.padding(horizontal = 3.dp)
-                                    )
-                                }
-
-                                if (settings.aiEnabled && inputPolicy.allowAi) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(tokens.primaryContainer)
-                                            .clickable {
-                                                emitFeedback(settings, isFlick = true, hostView = hostView)
-                                                triggerAiRewrite()
-                                            }
-                                            .padding(horizontal = 7.dp, vertical = 3.dp)
-                                    ) {
-                                        Text(
-                                            text = if (rewriting) "ИИ…" else "✨ ИИ",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = tokens.onPrimaryContainer
-                                        )
+                                },
+                                onPickMultitapIndex = { idx ->
+                                    emitFeedback(settings, isFlick = true, hostView = hostView)
+                                    multitapCharIdx = idx
+                                    commitMultitapPending()
+                                },
+                                onCommitT9Candidate = { word ->
+                                    emitFeedback(settings, isFlick = true, hostView = hostView)
+                                    commitT9Candidate(word, appendSpace = true)
+                                },
+                                onPickGlidePostCandidate = { idx, word ->
+                                    emitFeedback(settings, isFlick = true, hostView = hostView)
+                                    if (idx > 0) {
+                                        commitGlideWord(word, replacePrevious = true)
                                     }
-                                }
-
-                                if (!settings.showQuickModesBar) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(tokens.primaryContainer)
-                                            .clickable { activeDrawer = if (activeDrawer == "settings") "none" else "settings" }
-                                            .padding(horizontal = 6.dp, vertical = 3.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.Tune, "Настройки", tint = tokens.onPrimaryContainer, modifier = Modifier.size(14.dp))
+                                    glidePostCandidates = emptyList()
+                                },
+                                onPickSuggestion = { item ->
+                                    emitFeedback(settings, isFlick = true, hostView = hostView)
+                                    if (item.isEmoji) {
+                                        lastSpaceTapMs = 0L
+                                        currentInputConnection?.commitText("\${item.word} ", 1)
+                                        refreshContext(beforeCursorSnapshot + "\${item.word} ")
+                                    } else {
+                                        commitWordReplacement(item.word, appendSpace = true)
                                     }
+                                },
+                                onTriggerAiRewrite = {
+                                    emitFeedback(settings, isFlick = true, hostView = hostView)
+                                    triggerAiRewrite()
+                                },
+                                onToggleQuickSettings = {
+                                    activeDrawer = if (activeDrawer == "settings") "none" else "settings"
                                 }
-                            }
-                            }
+                            )
 
                             // 3 & 4. Locked-height body container so toolbar drawers & panels never jump in height
                             Box(
@@ -4215,9 +4621,13 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                         onPasteItem = { clip ->
                                             lastSpaceTapMs = 0L
                                             emitFeedback(settings, isFlick = true)
-                                            currentInputConnection?.commitText(clip, 1)
+                                            val isPinned = clipboardItems.any { it.text == clip && it.pinned }
+                                            val resolved = if (isPinned) {
+                                                BerryEngine.expandClipboardTemplate(clip, System.currentTimeMillis(), settings.isRussian)
+                                            } else clip
+                                            currentInputConnection?.commitText(resolved, 1)
                                             activeDrawer = "none"
-                                            refreshContext(beforeCursorSnapshot + clip)
+                                            refreshContext(beforeCursorSnapshot + resolved)
                                         },
                                         onTogglePinItem = { clip ->
                                             emitFeedback(settings, isFlick = true)
@@ -4230,6 +4640,36 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                         onClearAll = {
                                             emitFeedback(settings)
                                             clipboardItems = BerryPrefs.clearUnpinnedClipboardHistory(context)
+                                        },
+                                        onClose = { activeDrawer = "none" },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    activeDrawer == "translate" -> BerryTranslateDrawer(
+                                        tokens = tokens,
+                                        initialText = beforeCursorSnapshot.takeLast(600),
+                                        aiAllowed = settings.aiEnabled && inputPolicy.allowAi,
+                                        hasGeminiKey = settings.geminiApiKey.isNotBlank(),
+                                        apiKey = settings.geminiApiKey,
+                                        onReplaceText = { translated ->
+                                            lastSpaceTapMs = 0L
+                                            emitFeedback(settings, isFlick = true)
+                                            val ic = currentInputConnection
+                                            if (ic != null) {
+                                                val beforeLen = beforeCursorSnapshot.length
+                                                if (beforeLen > 0) {
+                                                    ic.deleteSurroundingText(beforeLen, 0)
+                                                }
+                                                ic.commitText(translated, 1)
+                                            }
+                                            activeDrawer = "none"
+                                            refreshContext(translated)
+                                        },
+                                        onInsertText = { translated ->
+                                            lastSpaceTapMs = 0L
+                                            emitFeedback(settings, isFlick = true)
+                                            currentInputConnection?.commitText(translated, 1)
+                                            activeDrawer = "none"
+                                            refreshContext(beforeCursorSnapshot + translated)
                                         },
                                         onClose = { activeDrawer = "none" },
                                         modifier = Modifier.fillMaxSize()
@@ -4251,176 +4691,46 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                             verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
                                             if (hasSubBarSlot) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(18.dp)
-                                                        .padding(horizontal = 4.dp),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    when {
-                                                        gestureBanner != null -> {
-                                                            Box(
-                                                                modifier = Modifier
-                                                                    .weight(1f, fill = false)
-                                                                    .clip(RoundedCornerShape(5.dp))
-                                                                    .background(tokens.primaryContainer)
-                                                                    .padding(horizontal = 6.dp, vertical = 1.dp)
-                                                            ) {
-                                                                Text(
-                                                                    text = gestureBanner ?: "",
-                                                                    fontSize = 10.sp,
-                                                                    fontWeight = FontWeight.SemiBold,
-                                                                    color = tokens.onPrimaryContainer,
-                                                                    maxLines = 1,
-                                                                    overflow = TextOverflow.Ellipsis
-                                                                )
-                                                            }
+                                                BerrySubBarRow(
+                                                    tokens = tokens,
+                                                    metrics = metrics,
+                                                    settings = settings,
+                                                    inputPolicy = inputPolicy,
+                                                    gestureBanner = gestureBanner,
+                                                    aiQuickReplies = aiQuickReplies,
+                                                    t9Digits = t9Digits,
+                                                    t9InputMode = t9InputMode,
+                                                    isSymbols = isSymbols,
+                                                    symbolsPage = symbolsPage,
+                                                    extensionPanel = extensionPanel,
+                                                    onCommitQuickReply = { reply ->
+                                                        emitFeedback(settings, isFlick = true, hostView = hostView)
+                                                        currentInputConnection?.commitText("$reply ", 1)
+                                                        refreshContext()
+                                                    },
+                                                    onToggleT9Layout = {
+                                                        emitFeedback(settings, hostView = hostView)
+                                                        clearT9Composing(commitCurrent = true)
+                                                        val nextMode = if (settings.keyboardLayoutMode == "t9") "qwerty" else "t9"
+                                                        updateSettings(settings.copy(keyboardLayoutMode = nextMode))
+                                                        if (extensionPanel != "keys") extensionPanel = "keys"
+                                                        flashBanner(if (nextMode == "t9") "Режим T9 3×4" else "QWERTY")
+                                                    },
+                                                    onToggleNumpad = {
+                                                        emitFeedback(settings, hostView = hostView)
+                                                        if (settings.keyboardLayoutMode == "t9") {
+                                                            isSymbols = false
+                                                            if (extensionPanel != "keys") extensionPanel = "keys"
+                                                            selectT9InputMode(if (t9InputMode == "numpad") "t9" else "numpad")
+                                                        } else {
+                                                            extensionPanel = if (extensionPanel == "numpad") "keys" else "numpad"
                                                         }
-                                                        settings.aiEnabled && inputPolicy.allowAi && aiQuickReplies.isNotEmpty() -> {
-                                                            Row(
-                                                                modifier = Modifier
-                                                                    .weight(1f)
-                                                                    .horizontalScroll(rememberScrollState()),
-                                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                                            ) {
-                                                                aiQuickReplies.forEach { reply ->
-                                                                    Box(
-                                                                        modifier = Modifier
-                                                                            .clip(RoundedCornerShape(6.dp))
-                                                                            .background(tokens.stripBg)
-                                                                            .clickable {
-                                                                                emitFeedback(settings, isFlick = true, hostView = hostView)
-                                                                                currentInputConnection?.commitText("$reply ", 1)
-                                                                                refreshContext()
-                                                                            }
-                                                                            .padding(horizontal = 6.dp, vertical = 1.dp)
-                                                                    ) {
-                                                                        Text(
-                                                                            text = "✨ $reply",
-                                                                            fontSize = 10.sp,
-                                                                            color = tokens.primary,
-                                                                            maxLines = 1
-                                                                        )
-                                                                    }
-                                                                }
-                                                            }
-                                                        }
-                                                        inputPolicy.allowSuggestions && inputPolicy.stripNotice != null -> {
-                                                            Text(
-                                                                text = inputPolicy.stripNotice,
-                                                                fontSize = 10.sp,
-                                                                fontWeight = FontWeight.Medium,
-                                                                color = tokens.primary,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                modifier = Modifier.weight(1f)
-                                                            )
-                                                        }
-                                                        t9Digits.isNotEmpty() -> {
-                                                            Text(
-                                                                text = "T9: $t9Digits · * след. · 0 пробел",
-                                                                fontSize = 10.sp,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                color = tokens.primary,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                modifier = Modifier.weight(1f)
-                                                            )
-                                                        }
-                                                        settings.keyboardLayoutMode == "t9" -> {
-                                                            Text(
-                                                                text = if (isSymbols) "XT9 Символы · 1/2 ↔ 2/2 · удержание = ещё" else "T9 3×4 · удержание цифры = число",
-                                                                fontSize = 10.sp,
-                                                                color = tokens.keySubText,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                modifier = Modifier.weight(1f)
-                                                            )
-                                                        }
-                                                        isSymbols -> {
-                                                            Text(
-                                                                text = "Символы · стр. \${symbolsPage + 1}/2 · удержание = ещё",
-                                                                fontSize = 10.sp,
-                                                                color = tokens.keySubText,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                modifier = Modifier.weight(1f)
-                                                            )
-                                                        }
-                                                        else -> {
-                                                            Text(
-                                                                text = "Свайп вправо → 123 · Свайп вверх → слово",
-                                                                fontSize = 10.sp,
-                                                                color = tokens.keySubText,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis,
-                                                                modifier = Modifier.weight(1f)
-                                                            )
-                                                        }
+                                                    },
+                                                    onTogglePhrases = {
+                                                        emitFeedback(settings, hostView = hostView)
+                                                        extensionPanel = if (extensionPanel == "phrases") "keys" else "phrases"
                                                     }
-
-                                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .clip(RoundedCornerShape(5.dp))
-                                                                .background(if (settings.keyboardLayoutMode == "t9") tokens.primaryContainer else Color.Transparent)
-                                                                .clickable {
-                                                                    emitFeedback(settings, hostView = hostView)
-                                                                    clearT9Composing(commitCurrent = true)
-                                                                    val nextMode = if (settings.keyboardLayoutMode == "t9") "qwerty" else "t9"
-                                                                    updateSettings(settings.copy(keyboardLayoutMode = nextMode))
-                                                                    if (extensionPanel != "keys") extensionPanel = "keys"
-                                                                    flashBanner(if (nextMode == "t9") "Режим T9 3×4" else "QWERTY")
-                                                                }
-                                                                .padding(horizontal = 6.dp, vertical = 1.dp)
-                                                        ) {
-                                                            Text(
-                                                                text = "T9",
-                                                                fontSize = 10.sp,
-                                                                fontWeight = FontWeight.SemiBold,
-                                                                color = if (settings.keyboardLayoutMode == "t9") tokens.onPrimaryContainer else tokens.keySubText
-                                                            )
-                                                        }
-                                                        if (settings.swipeExtensionsEnabled) {
-                                                            Box(
-                                                                modifier = Modifier
-                                                                    .clip(RoundedCornerShape(5.dp))
-                                                                    .background(if (extensionPanel == "numpad") tokens.primaryContainer else Color.Transparent)
-                                                                    .clickable {
-                                                                        emitFeedback(settings, hostView = hostView)
-                                                                        extensionPanel = if (extensionPanel == "numpad") "keys" else "numpad"
-                                                                    }
-                                                                    .padding(horizontal = 6.dp, vertical = 1.dp)
-                                                            ) {
-                                                                Text(
-                                                                    text = "123",
-                                                                    fontSize = 10.sp,
-                                                                    fontWeight = FontWeight.SemiBold,
-                                                                    color = if (extensionPanel == "numpad") tokens.onPrimaryContainer else tokens.keySubText
-                                                                )
-                                                            }
-                                                            Box(
-                                                                modifier = Modifier
-                                                                    .clip(RoundedCornerShape(5.dp))
-                                                                    .background(if (extensionPanel == "phrases") tokens.primaryContainer else Color.Transparent)
-                                                                    .clickable {
-                                                                        emitFeedback(settings, hostView = hostView)
-                                                                        extensionPanel = if (extensionPanel == "phrases") "keys" else "phrases"
-                                                                    }
-                                                                    .padding(horizontal = 6.dp, vertical = 1.dp)
-                                                            ) {
-                                                                Text(
-                                                                    text = "Фразы",
-                                                                    fontSize = 10.sp,
-                                                                    fontWeight = FontWeight.SemiBold,
-                                                                    color = if (extensionPanel == "phrases") tokens.onPrimaryContainer else tokens.keySubText
-                                                                )
-                                                            }
-                                                        }
-                                                    }
-                                                }
+                                                )
                                             }
 
                                             when {
@@ -4466,14 +4776,17 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                         .fillMaxWidth()
                                                         .weight(1f)
                                                 )
-                                                settings.keyboardLayoutMode == "t9" -> BerryT9KeypadGrid(
+                                                settings.keyboardLayoutMode == "t9" -> BerryT9KeypadSection(
                                                     tokens = tokens,
                                                     metrics = metrics,
                                                     settings = settings,
                                                     shiftMode = shiftMode,
                                                     enterAction = enterAction,
-                                                    hasActiveT9Word = t9Digits.isNotEmpty(),
+                                                    hasActiveT9Word = t9InputMode == "t9" && t9Digits.isNotEmpty(),
+                                                    t9InputMode = t9InputMode,
                                                     isSymbols = isSymbols,
+                                                    activeDrawer = activeDrawer,
+                                                    compactLandscape = compactLandscape,
                                                     swipeDeletePx = swipeDeletePx,
                                                     spaceSwipePx = spaceSwipePx,
                                                     holdCancelPx = holdCancelThresholdPx,
@@ -4481,6 +4794,10 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                     altCellWidthPx = altCellWidthPx,
                                                     altCellGapPx = altCellGapPx,
                                                     altPopupPadPx = altPopupPadPx,
+                                                    onToggleT9InputMode = {
+                                                        emitFeedback(settings, isFlick = true, hostView = hostView)
+                                                        toggleT9InputMode()
+                                                    },
                                                     onDigitTap = { d ->
                                                         emitFeedback(settings, hostView = hostView)
                                                         handleT9DigitTap(d)
@@ -4537,13 +4854,40 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                         emitFeedback(settings, hostView = hostView)
                                                         handleKeyCommit(KeyDef("enter", "↵", type = KeyType.ENTER), null)
                                                     },
+                                                    onOpenSettings = {
+                                                        emitFeedback(settings, hostView = hostView)
+                                                        activeDrawer = if (activeDrawer == "settings") "none" else "settings"
+                                                    },
+                                                    onOpenEditor = {
+                                                        emitFeedback(settings, hostView = hostView)
+                                                        activeDrawer = if (activeDrawer == "editor") "none" else "editor"
+                                                    },
+                                                    onOpenClipboard = {
+                                                        emitFeedback(settings, hostView = hostView)
+                                                        activeDrawer = if (activeDrawer == "clipboard") "none" else "clipboard"
+                                                    },
+                                                    onOpenEmoji = {
+                                                        emitFeedback(settings, isFlick = true, hostView = hostView)
+                                                        activeDrawer = if (activeDrawer == "emoji") "none" else "emoji"
+                                                    },
+                                                    onLearnT9Word = {
+                                                        emitFeedback(settings, isFlick = true, hostView = hostView)
+                                                        val cand = activeT9Word.trim()
+                                                        if (cand.isNotEmpty()) {
+                                                            learnedWords = BerryPrefs.learnWord(context, cand, force = true)
+                                                            flashBanner("Запомнено: «$cand»")
+                                                            clearT9Composing(commitCurrent = true)
+                                                        } else {
+                                                            handleT9StarCycle()
+                                                        }
+                                                    },
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .weight(1f)
                                                 )
                                                 else -> {
                                                     // Iconic 4-Row BlackBerry Keycaps + Metallic Fret Bars + Flick Chips + Glide Trail
-                                                    Box(
+                                                    BoxWithConstraints(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
                                                             .weight(1f)
@@ -4551,32 +4895,57 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                 glideGridOriginInRoot = coords.positionInRoot()
                                                             }
                                                     ) {
+                                                    val rawKeySum = rows.fold(0.dp) { acc, r ->
+                                                        acc + if (r.firstOrNull()?.isNumberRow == true) metrics.numberRowHeight else metrics.keyHeight
+                                                    }
+                                                    val innerGapCount = (rows.size - 1).coerceAtLeast(0)
+                                                    val fretSlotCount = if (settings.physicalEmulation) innerGapCount else 0
+                                                    val rawTotalGaps = metrics.rowsTopPad +
+                                                        metrics.rowTopPad * innerGapCount +
+                                                        metrics.rowGap * (innerGapCount + fretSlotCount) +
+                                                        metrics.fretHeight * fretSlotCount
+                                                    val availHeight = maxHeight
+                                                    val rowFitScale = if (
+                                                        availHeight.value.isFinite() &&
+                                                        rawKeySum.value > 0f &&
+                                                        availHeight < rawKeySum + rawTotalGaps - 0.5.dp
+                                                    ) {
+                                                        ((availHeight - rawTotalGaps).coerceAtLeast(0.dp) / rawKeySum).coerceIn(0.45f, 1f)
+                                                    } else {
+                                                        1f
+                                                    }
+                                                    val effRowsTopPad = metrics.rowsTopPad * rowFitScale
+                                                    val effRowTopPad = metrics.rowTopPad * rowFitScale
                                                     Column(
                                                         modifier = Modifier
                                                             .fillMaxSize()
-                                                            .padding(top = metrics.rowsTopPad),
+                                                            .padding(top = effRowsTopPad),
                                                         verticalArrangement = Arrangement.spacedBy(metrics.rowGap)
                                                     ) {
                                     rows.forEachIndexed { rowIdx, row ->
-                                        val rowHasPopup = row.any { it.id == popupKey?.id || it.id == altPopup?.keyId }
-                                        val rowKeyHeight = if (row.firstOrNull()?.isNumberRow == true) metrics.numberRowHeight else metrics.keyHeight
+                                        val splitData = if (splitActive) BerryEngine.splitRow(row) else null
+                                        val displayKeys = if (splitData != null) splitData.left + splitData.right else row
+                                        val splitLeftSize = splitData?.left?.size ?: -1
+                                        val innerSplitGapDp = (effectiveSplitGapDp - metrics.keyGap * 2).coerceAtLeast(0.dp)
+                                        val rowHasPopup = displayKeys.any { it.id == popupKey?.id || it.id == altPopup?.keyId }
+                                        val rowKeyHeight = (if (row.firstOrNull()?.isNumberRow == true) metrics.numberRowHeight else metrics.keyHeight) * rowFitScale
                                         val rowGapAboveDp = if (rowIdx == 0) {
-                                            metrics.rowsTopPad
+                                            effRowsTopPad
                                         } else if (settings.physicalEmulation) {
-                                            metrics.rowTopPad + metrics.fretHeight + metrics.rowGap * 2f
+                                            effRowTopPad + metrics.fretHeight + metrics.rowGap * 2f
                                         } else {
-                                            metrics.rowTopPad + metrics.rowGap
+                                            effRowTopPad + metrics.rowGap
                                         }
                                         val rowGapAbovePx = with(density) { rowGapAboveDp.toPx() }
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(top = if (rowIdx == 0) 0.dp else metrics.rowTopPad)
+                                                .padding(top = if (rowIdx == 0) 0.dp else effRowTopPad)
                                                 .height(rowKeyHeight)
                                                 .zIndex(if (rowHasPopup) 50f else (10 + rowIdx).toFloat()),
                                             horizontalArrangement = Arrangement.spacedBy(metrics.keyGap)
                                         ) {
-                                            row.forEachIndexed { colIdx, key ->
+                                            displayKeys.forEachIndexed { colIdx, key ->
                                                 val flickWord = if (!isSymbols && key.type == KeyType.CHAR) {
                                                     predictions.flickMap[key.id]
                                                 } else null
@@ -4604,7 +4973,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                     else -> tokens.keyText
                                                 }
 
-                                                val isSpaceWithLearn = key.type == KeyType.SPACE && spaceLearnWord != null
+                                                val showSpaceLearnHere = key.type == KeyType.SPACE && spaceLearnWord != null && (splitData == null || colIdx < splitLeftSize)
+                                                val isSpaceWithLearn = showSpaceLearnHere
                                                 Box(
                                                     modifier = Modifier
                                                         .weight(key.weight)
@@ -4616,10 +4986,12 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                     val innerShape = RoundedCornerShape(if (settings.physicalEmulation) 7.dp else 14.dp)
                                                     val currentKey by rememberUpdatedState(key)
                                                     val currentColIdx by rememberUpdatedState(colIdx)
-                                                    val currentRowSize by rememberUpdatedState(row.size)
+                                                    val currentRowSize by rememberUpdatedState(displayKeys.size)
                                                     val currentFlickWord by rememberUpdatedState(flickWord)
                                                     val currentSpaceLearnWord by rememberUpdatedState(spaceLearnWord)
                                                     val currentSettings by rememberUpdatedState(settings)
+                                                    val currentInputPolicy by rememberUpdatedState(inputPolicy)
+                                                    val currentBeforeSnapshot by rememberUpdatedState(beforeCursorSnapshot)
                                                     val currentHostView by rememberUpdatedState(hostView)
                                                     val onCommitKey by rememberUpdatedState { k: KeyDef, ov: String? ->
                                                         handleKeyCommit(k, ov)
@@ -4718,6 +5090,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                     var shiftLongTriggered = false
                                                                     var backspaceRepeatActive = false
                                                                     var altPopupActive = false
+                                                                    var activeAltContextual = false
                                                                     var activeAltChars = emptyList<String>()
                                                                     var activeAltAlign = "center"
                                                                     var activeAltDefaultIdx = 0
@@ -4760,9 +5133,10 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                         glideVisited.add(activeKey.label.lowercase().first())
                                                                     }
 
+                                                                    val longPressMs = activeSettings.longPressDelayMs.coerceIn(200, 700).toLong()
                                                                     if (activeKey.type == KeyType.SHIFT) {
                                                                         holdJob = scope.launch {
-                                                                            delay(420L)
+                                                                            delay(longPressMs)
                                                                             if (hypot(totalDx, totalDy) < holdCancelThresholdPx) {
                                                                                 shiftLongTriggered = true
                                                                                 emitFeedback(activeSettings, isFlick = true, hostView = activeView)
@@ -4771,7 +5145,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                         }
                                                                     } else if (activeKey.type == KeyType.BACKSPACE) {
                                                                         holdJob = scope.launch {
-                                                                            delay(BerryEngine.BACKSPACE_HOLD_INITIAL_DELAY_MS)
+                                                                            delay(longPressMs)
                                                                             if (hypot(totalDx, totalDy) < holdCancelThresholdPx) {
                                                                                 backspaceRepeatActive = true
                                                                                 var repeatIdx = 0
@@ -4786,28 +5160,41 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                                 }
                                                                             }
                                                                         }
-                                                                    } else if (activeKey.type == KeyType.CHAR && activeKey.popupChars.isNotEmpty()) {
-                                                                        val align = BerryEngine.resolveAltPopupAlign(activeCol, activeRowLen, activeKey.id)
-                                                                        val (dispChars, defIdx) = BerryEngine.buildAltPopupDisplayChars(activeKey.popupChars, align)
-                                                                        activeAltChars = dispChars
-                                                                        activeAltAlign = align
-                                                                        activeAltDefaultIdx = defIdx
-                                                                        activeAltSelectedIdx = defIdx
-                                                                        holdJob = scope.launch {
-                                                                            delay(BerryEngine.KEY_HOLD_POPUP_DELAY_MS)
-                                                                            if (hypot(totalDx, totalDy) < holdCancelThresholdPx && !glideGestureActive) {
-                                                                                altPopupActive = true
-                                                                                if (popupKey?.id == activeKey.id) {
-                                                                                    popupKey = null
+                                                                    } else if (activeKey.type == KeyType.CHAR) {
+                                                                        val contextualDomains = if (activeKey.label == ".") {
+                                                                            BerryEngine.getContextualDotPopupChars(currentInputPolicy.fieldKind, activeSettings.isRussian)
+                                                                        } else emptyList()
+                                                                        val rawPopupChars = if (contextualDomains.isNotEmpty()) contextualDomains else activeKey.popupChars
+                                                                        if (rawPopupChars.isNotEmpty()) {
+                                                                            val isCtx = contextualDomains.isNotEmpty()
+                                                                            val align = BerryEngine.resolveAltPopupAlign(activeCol, activeRowLen, activeKey.id)
+                                                                            val (dispChars, defIdx) = if (isCtx) {
+                                                                                Pair(rawPopupChars, 0)
+                                                                            } else {
+                                                                                BerryEngine.buildAltPopupDisplayChars(rawPopupChars, align)
+                                                                            }
+                                                                            activeAltContextual = isCtx
+                                                                            activeAltChars = dispChars
+                                                                            activeAltAlign = align
+                                                                            activeAltDefaultIdx = defIdx
+                                                                            activeAltSelectedIdx = defIdx
+                                                                            holdJob = scope.launch {
+                                                                                delay(longPressMs)
+                                                                                if (hypot(totalDx, totalDy) < holdCancelThresholdPx && !glideGestureActive) {
+                                                                                    altPopupActive = true
+                                                                                    if (popupKey?.id == activeKey.id) {
+                                                                                        popupKey = null
+                                                                                    }
+                                                                                    emitFeedback(activeSettings, isFlick = true, hostView = activeView)
+                                                                                    altPopup = AltPopupOverlay(
+                                                                                        keyId = activeKey.id,
+                                                                                        chars = dispChars,
+                                                                                        align = align,
+                                                                                        defaultIndex = defIdx,
+                                                                                        selectedIndex = defIdx,
+                                                                                        isContextualDomain = isCtx
+                                                                                    )
                                                                                 }
-                                                                                emitFeedback(activeSettings, isFlick = true, hostView = activeView)
-                                                                                altPopup = AltPopupOverlay(
-                                                                                    keyId = activeKey.id,
-                                                                                    chars = dispChars,
-                                                                                    align = align,
-                                                                                    defaultIndex = defIdx,
-                                                                                    selectedIndex = defIdx
-                                                                                )
                                                                             }
                                                                         }
                                                                     }
@@ -4824,23 +5211,47 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                         totalDy += delta.y
                                                                         prevPos = change.position
                                                                         if (altPopupActive && activeAltChars.isNotEmpty()) {
-                                                                            val popupWidthPx = altPopupPadPx * 2f +
-                                                                                activeAltChars.size * altCellWidthPx +
-                                                                                (activeAltChars.size - 1).coerceAtLeast(0) * altCellGapPx
-                                                                            val popupLeftPx = when (activeAltAlign) {
-                                                                                "left" -> 0f
-                                                                                "right" -> size.width.toFloat() - popupWidthPx
-                                                                                else -> (size.width.toFloat() - popupWidthPx) / 2f
+                                                                            val nextIdx = if (activeAltContextual) {
+                                                                                if (hypot(totalDx, totalDy) < altDragActivationPx) {
+                                                                                    activeAltDefaultIdx
+                                                                                } else {
+                                                                                    val cols = 3
+                                                                                    val rowsCnt = (activeAltChars.size + cols - 1) / cols
+                                                                                    val cellWPx = with(density) { 86.dp.toPx() }
+                                                                                    val cellHPx = with(density) { 30.dp.toPx() }
+                                                                                    val gapPx = with(density) { 3.dp.toPx() }
+                                                                                    val padPx = with(density) { 5.dp.toPx() }
+                                                                                    val gridWPx = cols * cellWPx + (cols - 1) * gapPx + padPx * 2f
+                                                                                    val gridHPx = rowsCnt * cellHPx + (rowsCnt - 1) * gapPx + padPx * 2f
+                                                                                    val gridLeftPx = when (activeAltAlign) {
+                                                                                        "left" -> 0f
+                                                                                        "right" -> size.width.toFloat() - gridWPx
+                                                                                        else -> (size.width.toFloat() - gridWPx) / 2f
+                                                                                    }
+                                                                                    val gridTopPx = -gridHPx - with(density) { 6.dp.toPx() }
+                                                                                    val col = (((change.position.x - gridLeftPx - padPx) / (cellWPx + gapPx)).toInt()).coerceIn(0, cols - 1)
+                                                                                    val row = (((change.position.y - gridTopPx - padPx) / (cellHPx + gapPx)).toInt()).coerceIn(0, rowsCnt - 1)
+                                                                                    (row * cols + col).coerceIn(0, activeAltChars.lastIndex)
+                                                                                }
+                                                                            } else {
+                                                                                val popupWidthPx = altPopupPadPx * 2f +
+                                                                                    activeAltChars.size * altCellWidthPx +
+                                                                                    (activeAltChars.size - 1).coerceAtLeast(0) * altCellGapPx
+                                                                                val popupLeftPx = when (activeAltAlign) {
+                                                                                    "left" -> 0f
+                                                                                    "right" -> size.width.toFloat() - popupWidthPx
+                                                                                    else -> (size.width.toFloat() - popupWidthPx) / 2f
+                                                                                }
+                                                                                BerryEngine.resolveAltPopupIndex(
+                                                                                    pointerX = change.position.x,
+                                                                                    popupLeft = popupLeftPx,
+                                                                                    popupWidth = popupWidthPx,
+                                                                                    itemCount = activeAltChars.size,
+                                                                                    dxFromStart = totalDx,
+                                                                                    defaultIndex = activeAltDefaultIdx,
+                                                                                    dragActivationPx = altDragActivationPx
+                                                                                )
                                                                             }
-                                                                            val nextIdx = BerryEngine.resolveAltPopupIndex(
-                                                                                pointerX = change.position.x,
-                                                                                popupLeft = popupLeftPx,
-                                                                                popupWidth = popupWidthPx,
-                                                                                itemCount = activeAltChars.size,
-                                                                                dxFromStart = totalDx,
-                                                                                defaultIndex = activeAltDefaultIdx,
-                                                                                dragActivationPx = altDragActivationPx
-                                                                            )
                                                                             if (nextIdx != activeAltSelectedIdx) {
                                                                                 activeAltSelectedIdx = nextIdx
                                                                                 altPopup = altPopup?.copy(selectedIndex = nextIdx)
@@ -4969,9 +5380,13 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                         }
                                                                         altPopupActive && activeAltChars.isNotEmpty() -> {
                                                                             val chosen = activeAltChars.getOrNull(activeAltSelectedIdx) ?: activeAltChars.first()
+                                                                            val textOut = if (activeAltContextual) {
+                                                                                val before = currentInputConnection?.getTextBeforeCursor(4, 0)?.toString() ?: currentBeforeSnapshot
+                                                                                BerryEngine.applyContextualDomainInsert(before, chosen)
+                                                                            } else chosen
                                                                             emitFeedback(activeSettings, hostView = activeView)
-                                                                            onCommitKey(activeKey, chosen)
-                                                                            flashBanner("Выбран символ «$chosen»")
+                                                                            onCommitKey(activeKey, textOut)
+                                                                            flashBanner(if (activeAltContextual) "Вставлено «$chosen»" else "Выбран символ «$chosen»")
                                                                         }
                                                                         shiftLongTriggered -> {
                                                                             // Long-press on Shift already toggled Caps Lock
@@ -5027,18 +5442,28 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                             },
                                                         contentAlignment = Alignment.Center
                                                     ) {
-                                                        // Secondary Alt-Char hint or popup dot hint in top-right corner
-                                                        if (key.altChar != null && !isSymbols) {
+                                                        // Secondary Alt-Char hint, contextual domain badge, or popup dot hint in top-right corner
+                                                        if (key.type == KeyType.CHAR && key.label == "." && (inputPolicy.fieldKind == "email" || inputPolicy.fieldKind == "url")) {
+                                                            Text(
+                                                                text = if (inputPolicy.fieldKind == "email") "@" else if (settings.isRussian) ".ru" else ".com",
+                                                                fontSize = 7.5.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = tokens.primary,
+                                                                modifier = Modifier
+                                                                    .align(Alignment.TopEnd)
+                                                                    .padding(top = 2.dp, end = 3.dp)
+                                                            )
+                                                        } else if (key.altChar != null && !isSymbols && keyTypo.showQwertyAltLabels) {
                                                             Text(
                                                                 text = key.altChar,
-                                                                fontSize = metrics.altSp,
+                                                                fontSize = BerryEngine.scaleKeyFont(metrics.altSp.value, keyTypo.subLabelScale, 6.5f, 13.5f).sp,
                                                                 fontWeight = FontWeight.Medium,
                                                                 color = tokens.keySubText,
                                                                 modifier = Modifier
                                                                     .align(Alignment.TopEnd)
                                                                     .padding(top = 2.dp, end = 4.dp)
                                                             )
-                                                        } else if (key.type == KeyType.CHAR && key.popupChars.isNotEmpty()) {
+                                                        } else if (key.type == KeyType.CHAR && (key.popupChars.isNotEmpty() || (key.altChar != null && !isSymbols && !keyTypo.showQwertyAltLabels))) {
                                                             Box(
                                                                 modifier = Modifier
                                                                     .align(Alignment.TopEnd)
@@ -5079,7 +5504,12 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                 modifier = Modifier.size((metrics.iconSize.value * 1.12f).dp)
                                                             )
                                                             KeyType.SPACE -> Text(
-                                                                text = spaceAutocorrectWord ?: key.label,
+                                                                text = when {
+                                                                    spaceAutocorrectWord != null -> spaceAutocorrectWord
+                                                                    splitData != null && key.id.endsWith("-right") -> if (settings.isRussian) "Пробел" else "Space"
+                                                                    splitData != null -> if (settings.isRussian) "◀ RU ▶" else "◀ EN ▶"
+                                                                    else -> key.label
+                                                                },
                                                                 fontSize = if (spaceAutocorrectWord != null) (metrics.spaceLabelSp.value + 1f).sp else metrics.spaceLabelSp,
                                                                 fontWeight = if (spaceAutocorrectWord != null) FontWeight.SemiBold else FontWeight.Normal,
                                                                 color = if (spaceAutocorrectWord != null) tokens.primary else tokens.keySubText,
@@ -5107,7 +5537,12 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                             }
                                                             KeyType.LAYER -> Text(
                                                                 text = key.label,
-                                                                fontSize = if (settings.oneHandedMode != "off") (metrics.actionSp.value - 1.5f).coerceAtLeast(9f).sp else metrics.actionSp,
+                                                                fontSize = BerryEngine.scaleKeyFont(
+                                                                    if (settings.oneHandedMode != "off") (metrics.actionSp.value - 1.5f).coerceAtLeast(9f) else metrics.actionSp.value,
+                                                                    keyTypo.fontScale,
+                                                                    8.5f,
+                                                                    16f
+                                                                ).sp,
                                                                 fontWeight = FontWeight.SemiBold,
                                                                 color = fg,
                                                                 maxLines = 1,
@@ -5138,50 +5573,63 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                             }
                                                             KeyType.CHAR -> Text(
                                                                 text = key.label,
-                                                                fontSize = if (key.isNumberRow) (metrics.letterSp.value - 2f).coerceAtLeast(12f).sp else metrics.letterSp,
-                                                                fontWeight = FontWeight.Medium,
+                                                                fontSize = if (key.isNumberRow) {
+                                                                    BerryEngine.scaleKeyFont((metrics.letterSp.value - 2f).coerceAtLeast(12f), keyTypo.fontScale, 10f, 20f).sp
+                                                                } else {
+                                                                    BerryEngine.scaleKeyFont(metrics.letterSp.value, keyTypo.fontScale, 11f, 24f).sp
+                                                                },
+                                                                fontWeight = if (keyTypo.bold) FontWeight.Bold else FontWeight.Medium,
                                                                 color = fg
                                                             )
                                                         }
                                                     }
 
-                                                    // 2) Long-Press Alternative Characters Popup Menu (ON TOP of keycap)
+                                                    // 2) Long-Press Alternative Characters / Contextual Domains Popup Menu (ON TOP of keycap)
                                                     if (activeAltOverlay != null) {
                                                         val boxAlign = when (activeAltOverlay.align) {
                                                             "left" -> Alignment.TopStart
                                                             "right" -> Alignment.TopEnd
                                                             else -> Alignment.TopCenter
                                                         }
-                                                        Row(
-                                                            modifier = Modifier
-                                                                .align(boxAlign)
-                                                                .wrapContentSize(align = boxAlign, unbounded = true)
-                                                                .offset { IntOffset(0, with(density) { (-48).dp.roundToPx() }) }
-                                                                .zIndex(45f)
-                                                                .shadow(8.dp, RoundedCornerShape(14.dp))
-                                                                .clip(RoundedCornerShape(14.dp))
-                                                                .background(tokens.stripBg)
-                                                                .border(1.5.dp, tokens.primary, RoundedCornerShape(14.dp))
-                                                                .padding(4.dp),
-                                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                                            verticalAlignment = Alignment.CenterVertically
-                                                        ) {
-                                                            activeAltOverlay.chars.forEachIndexed { idx, ch ->
-                                                                val selected = idx == activeAltOverlay.selectedIndex
-                                                                Box(
-                                                                    modifier = Modifier
-                                                                        .width(32.dp)
-                                                                        .height(36.dp)
-                                                                        .clip(RoundedCornerShape(10.dp))
-                                                                        .background(if (selected) tokens.primary else tokens.keyBg),
-                                                                    contentAlignment = Alignment.Center
-                                                                ) {
-                                                                    Text(
-                                                                        text = ch,
-                                                                        fontSize = (metrics.letterSp.value + 2).sp,
-                                                                        fontWeight = FontWeight.SemiBold,
-                                                                        color = if (selected) tokens.onPrimary else tokens.keyText
-                                                                    )
+                                                        if (activeAltOverlay.isContextualDomain) {
+                                                            BerryContextualDomainPopup(
+                                                                overlay = activeAltOverlay,
+                                                                tokens = tokens,
+                                                                boxAlign = boxAlign,
+                                                                modifier = Modifier.align(boxAlign)
+                                                            )
+                                                        } else {
+                                                            Row(
+                                                                modifier = Modifier
+                                                                    .align(boxAlign)
+                                                                    .wrapContentSize(align = boxAlign, unbounded = true)
+                                                                    .offset { IntOffset(0, with(density) { (-48).dp.roundToPx() }) }
+                                                                    .zIndex(45f)
+                                                                    .shadow(8.dp, RoundedCornerShape(14.dp))
+                                                                    .clip(RoundedCornerShape(14.dp))
+                                                                    .background(tokens.stripBg)
+                                                                    .border(1.5.dp, tokens.primary, RoundedCornerShape(14.dp))
+                                                                    .padding(4.dp),
+                                                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                                verticalAlignment = Alignment.CenterVertically
+                                                            ) {
+                                                                activeAltOverlay.chars.forEachIndexed { idx, ch ->
+                                                                    val selected = idx == activeAltOverlay.selectedIndex
+                                                                    Box(
+                                                                        modifier = Modifier
+                                                                            .width(32.dp)
+                                                                            .height(36.dp)
+                                                                            .clip(RoundedCornerShape(10.dp))
+                                                                            .background(if (selected) tokens.primary else tokens.keyBg),
+                                                                        contentAlignment = Alignment.Center
+                                                                    ) {
+                                                                        Text(
+                                                                            text = ch,
+                                                                            fontSize = (metrics.letterSp.value + 2).sp,
+                                                                            fontWeight = FontWeight.SemiBold,
+                                                                            color = if (selected) tokens.onPrimary else tokens.keyText
+                                                                        )
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -5271,7 +5719,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                     }
 
                                                     // 4) BlackBerry Floating Spacebar Swipe-Up Add-to-Dictionary Word (Swipe-only overlay)
-                                                    if (key.type == KeyType.SPACE && spaceLearnWord != null) {
+                                                    if (showSpaceLearnHere) {
                                                         val chipFontSp = if (settings.flickChipFontSize > 0) settings.flickChipFontSize.coerceIn(10, 26).sp else metrics.flickSp
                                                         val chipWidthDp = if (settings.flickChipWidthPx > 0) settings.flickChipWidthPx.coerceIn(36, 180).dp else null
                                                         val chipHeightDp = if (settings.flickChipHeightPx > 0) settings.flickChipHeightPx.coerceIn(16, 48).dp else null
@@ -5329,21 +5777,72 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                         }
                                                     }
                                                 }
+                                                if (splitData != null && colIdx == splitLeftSize - 1) {
+                                                    Spacer(modifier = Modifier.width(innerSplitGapDp))
+                                                }
                                             }
                                         }
 
                                         // Iconic BlackBerry Metallic Fret Bar between key rows
                                         if (settings.physicalEmulation && rowIdx < rows.lastIndex) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 4.dp)
-                                                    .height(metrics.fretHeight)
-                                                    .clip(RoundedCornerShape(2.dp))
-                                                    .background(tokens.fretBar)
-                                            )
+                                            if (splitData != null) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .weight(splitData.leftWeight)
+                                                            .padding(start = 4.dp)
+                                                            .height(metrics.fretHeight)
+                                                            .clip(RoundedCornerShape(2.dp))
+                                                            .background(tokens.fretBar)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(effectiveSplitGapDp))
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .weight(splitData.rightWeight)
+                                                            .padding(end = 4.dp)
+                                                            .height(metrics.fretHeight)
+                                                            .clip(RoundedCornerShape(2.dp))
+                                                            .background(tokens.fretBar)
+                                                    )
+                                                }
+                                            } else {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 4.dp)
+                                                        .height(metrics.fretHeight)
+                                                        .clip(RoundedCornerShape(2.dp))
+                                                        .background(tokens.fretBar)
+                                                )
+                                            }
                                         }
                                     }
+                                                    }
+                                                    if (splitActive && effectiveSplitGapDp >= 28.dp) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .align(Alignment.Center)
+                                                                .zIndex(28f)
+                                                                .size(28.dp)
+                                                                .clip(RoundedCornerShape(8.dp))
+                                                                .background(tokens.stripBg.copy(alpha = 0.85f))
+                                                                .border(1.dp, tokens.keyBorder.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                                                .clickable {
+                                                                    emitFeedback(settings, isFlick = true, hostView = hostView)
+                                                                    updateSettings(settings.copy(splitLayoutMode = "off"))
+                                                                },
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.CloseFullscreen,
+                                                                contentDescription = "Объединить клавиатуру",
+                                                                tint = tokens.keySubText,
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                        }
                                                     }
                                                     if (glideActive && glideTrail.size >= 2) {
                                                         val trailColor = tokens.primary
@@ -5408,7 +5907,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                 }
                                 }
                                 }
-                                if (settings.oneHandedMode == "left") {
+                                if (effectiveOneHandedMode == "left") {
                                     BerryOneHandedGutter(
                                         isLeftHanded = true,
                                         tokens = tokens,
@@ -5429,8 +5928,750 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 }
             }
         }
+        composeView.layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
         inputComposeView = composeView
         return composeView
+    }
+}
+
+@Composable
+private fun BerryContextualDomainPopup(
+    overlay: AltPopupOverlay,
+    tokens: BerryTokens,
+    boxAlign: Alignment,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val cols = 3
+    val rowsList = overlay.chars.chunked(cols)
+    val totalHeightDp = rowsList.size * 30 + (rowsList.size - 1).coerceAtLeast(0) * 3 + 10
+    Column(
+        modifier = modifier
+            .wrapContentSize(align = boxAlign, unbounded = true)
+            .offset { IntOffset(0, with(density) { (-(totalHeightDp + 6)).dp.roundToPx() }) }
+            .zIndex(45f)
+            .shadow(10.dp, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(14.dp))
+            .background(tokens.stripBg)
+            .border(1.5.dp, tokens.primary, RoundedCornerShape(14.dp))
+            .padding(5.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        rowsList.forEachIndexed { rIdx, rowChars ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                rowChars.forEachIndexed { cIdx, item ->
+                    val globalIdx = rIdx * cols + cIdx
+                    val selected = globalIdx == overlay.selectedIndex
+                    Box(
+                        modifier = Modifier
+                            .width(86.dp)
+                            .height(30.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (selected) tokens.primary else tokens.keyBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = item,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selected) tokens.onPrimary else tokens.keyText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BerrySuggestionStrip(
+    tokens: BerryTokens,
+    metrics: BerryMetrics,
+    settings: BerrySettings,
+    inputPolicy: InputPolicy,
+    emojiSearchMode: Boolean,
+    emojiSearchQuery: String,
+    recentEmojis: List<String>,
+    t9InputMode: String,
+    isSymbols: Boolean,
+    t9Digits: String,
+    t9CycleIdx: Int,
+    t9Candidates: List<T9Candidate>,
+    multitapCycleChars: List<String>,
+    multitapCharIdx: Int,
+    glideActive: Boolean,
+    glideCandidates: List<String>,
+    glidePostCandidates: List<String>,
+    predictions: PredictionResult,
+    aiLoading: Boolean,
+    rewriting: Boolean,
+    onCloseEmojiSearch: () -> Unit,
+    onClearEmojiSearch: () -> Unit,
+    onPickEmoji: (String) -> Unit,
+    onDpadLeft: () -> Unit,
+    onDpadRight: () -> Unit,
+    onToggleT9InputMode: () -> Unit,
+    onQuickSymTap: (String) -> Unit,
+    onPickMultitapIndex: (Int) -> Unit,
+    onCommitT9Candidate: (String) -> Unit,
+    onPickGlidePostCandidate: (Int, String) -> Unit,
+    onPickSuggestion: (PredictionCandidate) -> Unit,
+    onTriggerAiRewrite: () -> Unit,
+    onToggleQuickSettings: () -> Unit
+) {
+    val emojiSearchResults = remember(emojiSearchQuery, recentEmojis) {
+        BerryEngine.searchEmojis(emojiSearchQuery, recentEmojis, 48)
+    }
+    if (emojiSearchMode) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tokens.stripBg)
+                    .border(1.dp, tokens.primary.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onCloseEmojiSearch() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "К эмодзи", tint = tokens.keyText, modifier = Modifier.size(14.dp))
+                }
+                Icon(Icons.Rounded.Search, null, tint = tokens.primary, modifier = Modifier.size(14.dp))
+                Text(
+                    text = if (emojiSearchQuery.isNotEmpty()) emojiSearchQuery else "Введите слово: огонь, кот, love…",
+                    fontSize = 12.sp,
+                    fontWeight = if (emojiSearchQuery.isNotEmpty()) FontWeight.Medium else FontWeight.Normal,
+                    color = if (emojiSearchQuery.isNotEmpty()) tokens.keyText else tokens.keySubText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (emojiSearchQuery.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onClearEmojiSearch() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Close, "Очистить поиск", tint = tokens.keySubText, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(metrics.stripHeight)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tokens.stripBg)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                if (emojiSearchResults.isEmpty()) {
+                    item(key = "no-emoji") {
+                        Text(
+                            text = "Ничего не найдено по «$emojiSearchQuery»",
+                            fontSize = 11.sp,
+                            color = tokens.keySubText,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+                    }
+                } else {
+                    items(emojiSearchResults, key = { em -> "esrch-$em" }) { emoji ->
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { onPickEmoji(emoji) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(text = emoji, fontSize = 19.sp)
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(tokens.stripBg)
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (settings.keyboardLayoutMode == "t9") {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(tokens.actionKeyBg)
+                        .clickable { onDpadLeft() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("◄", fontSize = 10.sp, color = tokens.actionKeyText)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (t9InputMode != "t9") tokens.primary else tokens.primaryContainer)
+                        .clickable { onToggleT9InputMode() }
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = when (t9InputMode) {
+                            "numpad" -> "123"
+                            "multitap" -> if (settings.isRussian) "АБВ" else "ABC"
+                            else -> "T9"
+                        },
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (t9InputMode != "t9") tokens.onPrimary else tokens.onPrimaryContainer
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                if (settings.keyboardLayoutMode == "t9" && !isSymbols && t9InputMode == "numpad") {
+                    BerryEngine.T9_NUMPAD_QUICK_SYMBOLS.forEach { sym ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(tokens.actionKeyBg)
+                                .clickable { onQuickSymTap(sym) }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (sym == " ") "␣" else sym,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.actionKeyText,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                } else if (settings.keyboardLayoutMode == "t9" &&
+                    !isSymbols &&
+                    (inputPolicy.fieldKind == "email" || inputPolicy.fieldKind == "url") &&
+                    t9Digits.isEmpty() &&
+                    multitapCycleChars.isEmpty()
+                ) {
+                    BerryEngine.getContextualDotPopupChars(inputPolicy.fieldKind, settings.isRussian).forEach { domain ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(tokens.actionKeyBg)
+                                .clickable { onQuickSymTap(domain) }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = domain,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.actionKeyText,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                } else if (settings.keyboardLayoutMode == "t9" && !isSymbols && t9InputMode == "multitap" && multitapCycleChars.isNotEmpty()) {
+                    multitapCycleChars.forEachIndexed { idx, ch ->
+                        val isSelected = idx == multitapCharIdx
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (isSelected) tokens.primaryContainer else Color.Transparent)
+                                .clickable { onPickMultitapIndex(idx) }
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = ch,
+                                fontSize = 13.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) tokens.onPrimaryContainer else tokens.keyText,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                } else if (settings.keyboardLayoutMode == "t9" && !isSymbols && t9InputMode == "t9" && t9Digits.isNotEmpty() && inputPolicy.allowT9Decoding) {
+                    val displayT9 = if (t9Candidates.isNotEmpty()) {
+                        t9Candidates.map { PredictionCandidate(it.word, it.score, isAutocorrect = it.isBigram) }
+                    } else {
+                        listOf(PredictionCandidate(t9Digits, 100))
+                    }
+                    val activeIdx = t9CycleIdx % displayT9.size
+                    displayT9.forEachIndexed { idx, item ->
+                        val isSelected = idx == activeIdx
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (isSelected) tokens.primaryContainer else Color.Transparent)
+                                .clickable { onCommitT9Candidate(item.word) }
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = item.word,
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isSelected) tokens.onPrimaryContainer else tokens.keyText,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                } else if (!inputPolicy.allowSuggestions) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Lock,
+                            contentDescription = null,
+                            tint = tokens.primary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = inputPolicy.stripNotice ?: "Подсказки и автокоррект отключены",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = tokens.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else if (settings.keyboardLayoutMode == "t9" && !isSymbols && t9InputMode == "multitap") {
+                    Text(
+                        text = if (settings.isRussian) "АБВ: повтор перебирает · ► фиксация" else "ABC: tap cycles · ► lock",
+                        fontSize = 11.sp,
+                        color = tokens.keySubText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp)
+                    )
+                } else if (glideActive && glideCandidates.isNotEmpty()) {
+                    glideCandidates.forEachIndexed { idx, word ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = word,
+                                fontSize = 12.sp,
+                                fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.Medium,
+                                color = if (idx == 0) tokens.primary else tokens.keyText,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                } else if (glidePostCandidates.size > 1) {
+                    glidePostCandidates.forEachIndexed { idx, word ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .clickable { onPickGlidePostCandidate(idx, word) }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = word,
+                                fontSize = 12.sp,
+                                fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.Medium,
+                                color = if (idx == 0) tokens.primary else tokens.keyText,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                } else if (predictions.stripSuggestions.isEmpty()) {
+                    Text(
+                        text = if (settings.keyboardLayoutMode == "t9" && !isSymbols) {
+                            "T9: нажимайте 2–9 · * выбор варианта"
+                        } else {
+                            "Начните ввод или свайпните слово вверх"
+                        },
+                        fontSize = 11.sp,
+                        color = tokens.keySubText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp)
+                    )
+                } else {
+                    predictions.stripSuggestions.forEachIndexed { idx, item ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .clickable { onPickSuggestion(item) }
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = item.word,
+                                fontSize = if (item.isEmoji) 15.sp else 12.sp,
+                                fontWeight = if (item.isAutocorrect || idx == 0) FontWeight.Bold else FontWeight.Medium,
+                                color = if (item.isAutocorrect) tokens.primary else tokens.keyText,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (aiLoading && inputPolicy.allowAi) {
+                Text(
+                    text = "ИИ…",
+                    fontSize = 10.sp,
+                    color = tokens.primary,
+                    modifier = Modifier.padding(horizontal = 3.dp)
+                )
+            }
+
+            if (settings.aiEnabled && inputPolicy.allowAi) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(tokens.primaryContainer)
+                        .clickable { onTriggerAiRewrite() }
+                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = if (rewriting) "ИИ…" else "✨ ИИ",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.onPrimaryContainer
+                    )
+                }
+            }
+
+            if (!settings.showQuickModesBar) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(tokens.primaryContainer)
+                        .clickable { onToggleQuickSettings() }
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                ) {
+                    Icon(Icons.Rounded.Tune, "Настройки", tint = tokens.onPrimaryContainer, modifier = Modifier.size(14.dp))
+                }
+            }
+
+            if (settings.keyboardLayoutMode == "t9") {
+                Box(
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(tokens.actionKeyBg)
+                        .clickable { onDpadRight() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("►", fontSize = 10.sp, color = tokens.actionKeyText)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BerrySubBarRow(
+    tokens: BerryTokens,
+    metrics: BerryMetrics,
+    settings: BerrySettings,
+    inputPolicy: InputPolicy,
+    gestureBanner: String?,
+    aiQuickReplies: List<String>,
+    t9Digits: String,
+    t9InputMode: String,
+    isSymbols: Boolean,
+    symbolsPage: Int,
+    extensionPanel: String,
+    onCommitQuickReply: (String) -> Unit,
+    onToggleT9Layout: () -> Unit,
+    onToggleNumpad: () -> Unit,
+    onTogglePhrases: () -> Unit
+) {
+    val banner = gestureBanner
+    val notice = inputPolicy.stripNotice
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(metrics.subBarHeight)
+            .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        when {
+            banner != null -> {
+                Box(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(tokens.primaryContainer)
+                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = banner,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.onPrimaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            settings.aiEnabled && inputPolicy.allowAi && aiQuickReplies.isNotEmpty() -> {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    aiQuickReplies.forEach { reply ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(tokens.stripBg)
+                                .clickable { onCommitQuickReply(reply) }
+                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = "✨ $reply",
+                                fontSize = 10.sp,
+                                color = tokens.primary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+            inputPolicy.allowSuggestions && notice != null -> {
+                Text(
+                    text = notice,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = tokens.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            t9Digits.isNotEmpty() -> {
+                Text(
+                    text = "T9: $t9Digits · * след. · 0 пробел",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tokens.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            settings.keyboardLayoutMode == "t9" -> {
+                Text(
+                    text = when {
+                        isSymbols -> "XT9 Символы · 1/2 ↔ 2/2 · удержание = ещё"
+                        t9InputMode == "numpad" -> "123 (NumPad) · удержание = знак"
+                        t9InputMode == "multitap" -> if (settings.isRussian) "АБВ (Multitap) · удержание = цифра" else "ABC (Multitap) · hold = digit"
+                        else -> "T9 · удержание цифры = число"
+                    },
+                    fontSize = 10.sp,
+                    color = tokens.keySubText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            isSymbols -> {
+                Text(
+                    text = "Символы · стр. \${symbolsPage + 1}/2 · удержание = ещё",
+                    fontSize = 10.sp,
+                    color = tokens.keySubText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            else -> {
+                Text(
+                    text = "Свайп вправо → 123 · Свайп вверх → слово",
+                    fontSize = 10.sp,
+                    color = tokens.keySubText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(if (settings.keyboardLayoutMode == "t9") tokens.primaryContainer else Color.Transparent)
+                    .clickable { onToggleT9Layout() }
+                    .padding(horizontal = 6.dp, vertical = 1.dp)
+            ) {
+                Text(
+                    text = "T9",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (settings.keyboardLayoutMode == "t9") tokens.onPrimaryContainer else tokens.keySubText
+                )
+            }
+            if (settings.keyboardLayoutMode == "t9" || settings.swipeExtensionsEnabled) {
+                val numpadActive = if (settings.keyboardLayoutMode == "t9") {
+                    t9InputMode == "numpad" && extensionPanel == "keys"
+                } else {
+                    extensionPanel == "numpad"
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (numpadActive) tokens.primaryContainer else Color.Transparent)
+                        .clickable { onToggleNumpad() }
+                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = "123",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (numpadActive) tokens.onPrimaryContainer else tokens.keySubText
+                    )
+                }
+            }
+            if (settings.swipeExtensionsEnabled) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (extensionPanel == "phrases") tokens.primaryContainer else Color.Transparent)
+                        .clickable { onTogglePhrases() }
+                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                ) {
+                    Text(
+                        text = "Фразы",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (extensionPanel == "phrases") tokens.onPrimaryContainer else tokens.keySubText
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BerryT9KeypadSection(
+    tokens: BerryTokens,
+    metrics: BerryMetrics,
+    settings: BerrySettings,
+    shiftMode: String,
+    enterAction: EnterAction,
+    hasActiveT9Word: Boolean,
+    t9InputMode: String,
+    isSymbols: Boolean,
+    activeDrawer: String,
+    compactLandscape: Boolean,
+    swipeDeletePx: Float,
+    spaceSwipePx: Float,
+    holdCancelPx: Float,
+    altDragPx: Float,
+    altCellWidthPx: Float,
+    altCellGapPx: Float,
+    altPopupPadPx: Float,
+    onToggleT9InputMode: () -> Unit,
+    onDigitTap: (String) -> Unit,
+    onSymCharTap: (String) -> Unit,
+    onPunctTap: () -> Unit,
+    onStarTap: () -> Unit,
+    onLongChar: (String) -> Unit,
+    onSpaceTap: () -> Unit,
+    onSwitchLang: () -> Unit,
+    onBackspaceTap: () -> Unit,
+    onDeleteWord: () -> Unit,
+    onShiftTap: () -> Unit,
+    onToggleCaps: () -> Unit,
+    onSymbolsTap: () -> Unit,
+    onEnterTap: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenEditor: () -> Unit,
+    onOpenClipboard: () -> Unit,
+    onOpenEmoji: () -> Unit,
+    onLearnT9Word: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center
+    ) {
+        BerryT9KeypadGrid(
+            tokens = tokens,
+            metrics = metrics,
+            settings = settings,
+            shiftMode = shiftMode,
+            enterAction = enterAction,
+            hasActiveT9Word = hasActiveT9Word,
+            t9InputMode = t9InputMode,
+            onToggleT9InputMode = onToggleT9InputMode,
+            isSymbols = isSymbols,
+            swipeDeletePx = swipeDeletePx,
+            spaceSwipePx = spaceSwipePx,
+            holdCancelPx = holdCancelPx,
+            altDragPx = altDragPx,
+            altCellWidthPx = altCellWidthPx,
+            altCellGapPx = altCellGapPx,
+            altPopupPadPx = altPopupPadPx,
+            onDigitTap = onDigitTap,
+            onSymCharTap = onSymCharTap,
+            onPunctTap = onPunctTap,
+            onStarTap = onStarTap,
+            onLongChar = onLongChar,
+            onSpaceTap = onSpaceTap,
+            onSwitchLang = onSwitchLang,
+            onBackspaceTap = onBackspaceTap,
+            onDeleteWord = onDeleteWord,
+            onShiftTap = onShiftTap,
+            onToggleCaps = onToggleCaps,
+            onSymbolsTap = onSymbolsTap,
+            onEnterTap = onEnterTap,
+            activeDrawer = activeDrawer,
+            onOpenSettings = onOpenSettings,
+            onOpenEditor = onOpenEditor,
+            onOpenClipboard = onOpenClipboard,
+            onOpenEmoji = onOpenEmoji,
+            onLearnT9Word = onLearnT9Word,
+            modifier = if (compactLandscape) {
+                Modifier
+                    .widthIn(max = 540.dp)
+                    .fillMaxSize()
+            } else {
+                Modifier.fillMaxSize()
+            }
+        )
     }
 }
 
@@ -5463,15 +6704,52 @@ private fun BerryT9KeypadGrid(
     onToggleCaps: () -> Unit,
     onSymbolsTap: () -> Unit,
     onEnterTap: () -> Unit,
+    activeDrawer: String = "none",
+    onOpenSettings: () -> Unit = {},
+    onOpenEditor: () -> Unit = {},
+    onOpenClipboard: () -> Unit = {},
+    onOpenEmoji: () -> Unit = {},
+    onLearnT9Word: () -> Unit = {},
+    t9InputMode: String = "t9",
+    onToggleT9InputMode: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val keypad = BerryEngine.getT9Keypad(settings.isRussian)
     val symbolPages = BerryEngine.getT9SymbolPages(settings.isRussian)
+    val keyTypo = BerryEngine.resolveKeyTypography(settings)
+    val t9MainWeight = if (keyTypo.bold) FontWeight.Bold else FontWeight.SemiBold
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     var pressedCellId by remember { mutableStateOf<String?>(null) }
     var symPage by remember(isSymbols) { mutableIntStateOf(0) }
     var symAltPopup by remember { mutableStateOf<AltPopupOverlay?>(null) }
+
+    val nokiaRuLabels = remember {
+        mapOf(
+            "1" to ".,?!:",
+            "2" to "АБВГ",
+            "3" to "ДЕЖЗ",
+            "4" to "ИЙКЛ",
+            "5" to "МНОП",
+            "6" to "РСТУ",
+            "7" to "ФХЦЧ",
+            "8" to "ШЩЪЫ",
+            "9" to "ЬЭЮЯ"
+        )
+    }
+    val nokiaLatinLegends = remember {
+        mapOf(
+            "1" to "@",
+            "2" to "abc",
+            "3" to "def",
+            "4" to "ghi",
+            "5" to "jkl",
+            "6" to "mno",
+            "7" to "pqrs",
+            "8" to "tuv",
+            "9" to "wxyz"
+        )
+    }
 
     val curOnDigit by rememberUpdatedState(onDigitTap)
     val curOnSymChar by rememberUpdatedState(onSymCharTap)
@@ -5486,6 +6764,12 @@ private fun BerryT9KeypadGrid(
     val curOnCaps by rememberUpdatedState(onToggleCaps)
     val curOnSymbols by rememberUpdatedState(onSymbolsTap)
     val curOnEnter by rememberUpdatedState(onEnterTap)
+    val curOnSettings by rememberUpdatedState(onOpenSettings)
+    val curOnEditor by rememberUpdatedState(onOpenEditor)
+    val curOnClipboard by rememberUpdatedState(onOpenClipboard)
+    val curOnEmoji by rememberUpdatedState(onOpenEmoji)
+    val curOnLearnT9 by rememberUpdatedState(onLearnT9Word)
+    val curOnToggleT9Mode by rememberUpdatedState(onToggleT9InputMode)
 
     Column(
         modifier = modifier.padding(top = metrics.rowsTopPad),
@@ -5497,21 +6781,132 @@ private fun BerryT9KeypadGrid(
             val rowHasPopup = isSymbols && symAltPopup != null && (0..2).any { c ->
                 activeSymSpecs[rowIdx * 3 + c].id == symAltPopup?.keyId
             }
+            val outerShape = RoundedCornerShape(if (settings.physicalEmulation) 8.dp else 12.dp)
+            val innerShape = RoundedCornerShape(if (settings.physicalEmulation) 7.dp else 12.dp)
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .zIndex(if (rowHasPopup) 50f else (10 + rowIdx).toFloat()),
-                horizontalArrangement = Arrangement.spacedBy(metrics.keyGap)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                // Column 0: Nokia N70 Left Utility Rail (Настр, Меню/АБВ, Правка, RU/EN)
+                val leftId = "t9_left_$rowIdx"
+                val isLeftPressed = pressedCellId == leftId
+                val leftActive = when (rowIdx) {
+                    0 -> activeDrawer == "settings"
+                    1 -> isSymbols
+                    2 -> activeDrawer == "editor"
+                    else -> false
+                }
+                val leftBg = if (leftActive) tokens.primaryContainer else tokens.actionKeyBg
+                val leftFg = if (leftActive) tokens.onPrimaryContainer else tokens.actionKeyText
+                Box(
+                    modifier = Modifier
+                        .weight(0.76f)
+                        .fillMaxHeight()
+                        .offset(y = if (isLeftPressed) 1.5.dp else 0.dp)
+                        .then(
+                            if (settings.physicalEmulation) {
+                                Modifier
+                                    .clip(outerShape)
+                                    .background(if (isLeftPressed) tokens.keyBorder else tokens.keyShadow)
+                                    .padding(bottom = if (isLeftPressed) 0.5.dp else 2.dp)
+                                    .clip(innerShape)
+                                    .background(leftBg)
+                                    .border(1.dp, tokens.keyBorder, innerShape)
+                            } else {
+                                Modifier
+                                    .clip(innerShape)
+                                    .background(leftBg)
+                            }
+                        )
+                        .pointerInput(rowIdx, isSymbols, holdCancelPx, settings.longPressDelayMs) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                pressedCellId = leftId
+                                var dx = 0f
+                                var dy = 0f
+                                var prevPos = down.position
+                                var longTriggered = false
+                                val holdJob = if (rowIdx == 3) scope.launch {
+                                    delay(settings.longPressDelayMs.coerceIn(200, 700).toLong())
+                                    if (hypot(dx, dy) < holdCancelPx) {
+                                        longTriggered = true
+                                        curOnLong("#")
+                                    }
+                                } else null
+                                while (true) {
+                                    val ev = awaitPointerEvent()
+                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!ch.pressed) {
+                                        ch.consume()
+                                        break
+                                    }
+                                    dx += ch.position.x - prevPos.x
+                                    dy += ch.position.y - prevPos.y
+                                    prevPos = ch.position
+                                    if (!longTriggered && hypot(dx, dy) >= holdCancelPx) {
+                                        holdJob?.cancel()
+                                    }
+                                    ch.consume()
+                                }
+                                holdJob?.cancel()
+                                pressedCellId = null
+                                if (!longTriggered) {
+                                    when (rowIdx) {
+                                        0 -> curOnSettings()
+                                        1 -> curOnSymbols()
+                                        2 -> curOnEditor()
+                                        else -> curOnLang()
+                                    }
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        when (rowIdx) {
+                            0 -> {
+                                Icon(Icons.Rounded.Settings, "Настройки", tint = leftFg, modifier = Modifier.size(15.dp))
+                                Text("Настр", fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold, color = leftFg, maxLines = 1)
+                            }
+                            1 -> if (isSymbols) {
+                                Text(if (settings.isRussian) "АБВ" else "ABC", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = leftFg, maxLines = 1)
+                            } else {
+                                Icon(Icons.Rounded.GridView, "Меню", tint = leftFg, modifier = Modifier.size(15.dp))
+                                Text("Меню", fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold, color = leftFg, maxLines = 1)
+                            }
+                            2 -> {
+                                Icon(Icons.Rounded.Edit, "Правка", tint = leftFg, modifier = Modifier.size(15.dp))
+                                Text("Правка", fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold, color = leftFg, maxLines = 1)
+                            }
+                            else -> {
+                                Icon(Icons.Rounded.Language, "Язык", tint = leftFg, modifier = Modifier.size(13.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(tokens.primary)
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                ) {
+                                    Text(if (settings.isRussian) "RU" else "EN", fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = tokens.onPrimary, maxLines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Columns 1..3: Center T9 Keys (Nokia N70 Dual-Legend or 2-page Symbols)
                 if (isSymbols) {
                     for (colIdx in 0..2) {
                         val spec = activeSymSpecs[rowIdx * 3 + colIdx]
                         val cellId = if (spec.isSpace) "t9_0" else "t9sym_\${spec.id}"
                         val isPressed = pressedCellId == cellId
                         val activeAltOverlay = symAltPopup?.takeIf { it.keyId == spec.id }
-                        val outerShape = RoundedCornerShape(if (settings.physicalEmulation) 8.dp else 14.dp)
-                        val innerShape = RoundedCornerShape(if (settings.physicalEmulation) 7.dp else 14.dp)
                         val curSpec by rememberUpdatedState(spec)
                         val curCol by rememberUpdatedState(colIdx)
 
@@ -5530,7 +6925,7 @@ private fun BerryT9KeypadGrid(
                                             Modifier
                                                 .clip(outerShape)
                                                 .background(if (isPressed) tokens.keyBorder else tokens.keyShadow)
-                                                .padding(bottom = if (isPressed) 0.5.dp else 2.5.dp)
+                                                .padding(bottom = if (isPressed) 0.5.dp else 2.dp)
                                                 .clip(innerShape)
                                                 .background(tokens.keyBg)
                                                 .border(1.dp, tokens.keyBorder, innerShape)
@@ -5540,7 +6935,7 @@ private fun BerryT9KeypadGrid(
                                                 .background(tokens.keyBg)
                                         }
                                     )
-                                    .pointerInput(spec.id, spec.isSpace, spaceSwipePx, holdCancelPx, altDragPx) {
+                                    .pointerInput(spec.id, spec.isSpace, spaceSwipePx, holdCancelPx, altDragPx, settings.longPressDelayMs) {
                                         awaitEachGesture {
                                             val down = awaitFirstDown(requireUnconsumed = false)
                                             val s = curSpec
@@ -5557,7 +6952,7 @@ private fun BerryT9KeypadGrid(
                                             var activeAltSelectedIdx = 0
 
                                             val holdJob = scope.launch {
-                                                delay(BerryEngine.KEY_HOLD_POPUP_DELAY_MS)
+                                                delay(settings.longPressDelayMs.coerceIn(200, 700).toLong())
                                                 if (hypot(dx, dy) < holdCancelPx) {
                                                     if (s.isSpace) {
                                                         longTriggered = true
@@ -5655,39 +7050,28 @@ private fun BerryT9KeypadGrid(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.Center
                                     ) {
-                                        Text(
-                                            text = "␣",
-                                            fontSize = (metrics.letterSp.value + 1f).sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = tokens.keyText,
-                                            maxLines = 1
-                                        )
-                                        Text(
-                                            text = "0 · пробел",
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = tokens.keySubText,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
+                                        Text("0", fontSize = BerryEngine.scaleKeyFont(13f, keyTypo.fontScale, 10f, 19f).sp, fontWeight = FontWeight.Bold, color = tokens.keyText, maxLines = 1)
+                                        if (keyTypo.showT9PrimaryLetters) {
+                                            Text("␣ (i)", fontSize = BerryEngine.scaleKeyFont(9.5f, keyTypo.subLabelScale, 7f, 13.5f).sp, fontWeight = FontWeight.Medium, color = tokens.keySubText, maxLines = 1)
+                                        }
                                     }
                                 } else {
-                                    if (!spec.alt.isNullOrEmpty()) {
+                                    if (!spec.alt.isNullOrEmpty() && keyTypo.showQwertyAltLabels) {
                                         Text(
                                             text = spec.alt,
-                                            fontSize = 9.5.sp,
+                                            fontSize = BerryEngine.scaleKeyFont(8.5f, keyTypo.subLabelScale, 6.5f, 12.5f).sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = tokens.keySubText,
                                             modifier = Modifier
                                                 .align(Alignment.TopEnd)
-                                                .padding(top = 3.dp, end = 5.dp),
+                                                .padding(top = 2.dp, end = 4.dp),
                                             maxLines = 1
                                         )
                                     }
                                     Text(
                                         text = spec.label,
-                                        fontSize = (metrics.letterSp.value + 1f).sp,
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = BerryEngine.scaleKeyFont(metrics.letterSp.value, keyTypo.fontScale, 12f, 23f).sp,
+                                        fontWeight = t9MainWeight,
                                         color = tokens.keyText,
                                         maxLines = 1
                                     )
@@ -5741,17 +7125,134 @@ private fun BerryT9KeypadGrid(
                             }
                         }
                     }
+                } else if (t9InputMode == "numpad") {
+                    for (colIdx in 0..2) {
+                        val nSpec = BerryEngine.T9_NUMPAD_KEYS[rowIdx * 3 + colIdx]
+                        val cellId = "t9num_\${nSpec.id}"
+                        val isPressed = pressedCellId == cellId
+                        val curNSpec by rememberUpdatedState(nSpec)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .offset(y = if (isPressed) 1.5.dp else 0.dp)
+                                    .then(
+                                        if (settings.physicalEmulation) {
+                                            Modifier
+                                                .clip(outerShape)
+                                                .background(if (isPressed) tokens.keyBorder else tokens.keyShadow)
+                                                .padding(bottom = if (isPressed) 0.5.dp else 2.dp)
+                                                .clip(innerShape)
+                                                .background(tokens.keyBg)
+                                                .border(1.dp, tokens.keyBorder, innerShape)
+                                        } else {
+                                            Modifier
+                                                .clip(innerShape)
+                                                .background(tokens.keyBg)
+                                        }
+                                    )
+                                    .pointerInput(nSpec.id, holdCancelPx, settings.longPressDelayMs) {
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            val ns = curNSpec
+                                            pressedCellId = "t9num_\${ns.id}"
+                                            var dx = 0f
+                                            var dy = 0f
+                                            var prevPos = down.position
+                                            var longTriggered = false
+                                            val holdJob = scope.launch {
+                                                delay(settings.longPressDelayMs.coerceIn(200, 700).toLong())
+                                                if (hypot(dx, dy) < holdCancelPx) {
+                                                    longTriggered = true
+                                                    if (ns.isSpaceLong) {
+                                                        curOnSpace()
+                                                    } else {
+                                                        curOnSymChar(ns.longChar)
+                                                    }
+                                                }
+                                            }
+                                            while (true) {
+                                                val ev = awaitPointerEvent()
+                                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                                if (!ch.pressed) {
+                                                    ch.consume()
+                                                    break
+                                                }
+                                                dx += ch.position.x - prevPos.x
+                                                dy += ch.position.y - prevPos.y
+                                                prevPos = ch.position
+                                                if (hypot(dx, dy) >= holdCancelPx) {
+                                                    holdJob.cancel()
+                                                }
+                                                ch.consume()
+                                            }
+                                            holdJob.cancel()
+                                            pressedCellId = null
+                                            if (!longTriggered) {
+                                                curOnSymChar(ns.primary)
+                                            }
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = nSpec.primary,
+                                        fontSize = BerryEngine.scaleKeyFont(17f, keyTypo.fontScale, 12f, 24f).sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tokens.keyText,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = nSpec.secondary,
+                                        fontSize = BerryEngine.scaleKeyFont(9.5f, keyTypo.subLabelScale, 7f, 13.5f).sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tokens.keySubText,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
                 } else {
                     for (colIdx in 0..2) {
-                        val spec = keypad[rowIdx * 3 + colIdx]
+                        val spec = if (rowIdx < 3) {
+                            keypad[rowIdx * 3 + colIdx]
+                        } else {
+                            when (colIdx) {
+                                0 -> T9KeySpec("*", "+ ☺")
+                                1 -> T9KeySpec("0", "␣ (i)")
+                                else -> T9KeySpec("caps", "CAPS")
+                            }
+                        }
                         val cellId = "t9_\${spec.digit}"
                         val isPressed = pressedCellId == cellId
                         val isStarHighlighted = spec.digit == "*" && hasActiveT9Word
-                        val bg = if (isStarHighlighted) tokens.primaryContainer else tokens.keyBg
-                        val fg = if (isStarHighlighted) tokens.onPrimaryContainer else tokens.keyText
-                        val subFg = if (isStarHighlighted) tokens.onPrimaryContainer.copy(alpha = 0.85f) else tokens.keySubText
-                        val outerShape = RoundedCornerShape(if (settings.physicalEmulation) 8.dp else 14.dp)
-                        val innerShape = RoundedCornerShape(if (settings.physicalEmulation) 7.dp else 14.dp)
+                        val isCapsKey = spec.digit == "caps"
+                        val isShiftCaps = isCapsKey && shiftMode == "caps"
+                        val isShiftOnce = isCapsKey && shiftMode == "once"
+                        val bg = when {
+                            isShiftCaps -> tokens.primary
+                            isShiftOnce || isStarHighlighted -> tokens.primaryContainer
+                            else -> tokens.keyBg
+                        }
+                        val fg = when {
+                            isShiftCaps -> tokens.onPrimary
+                            isShiftOnce || isStarHighlighted -> tokens.onPrimaryContainer
+                            else -> tokens.keyText
+                        }
+                        val subFg = when {
+                            isShiftCaps -> tokens.onPrimary.copy(alpha = 0.85f)
+                            isShiftOnce || isStarHighlighted -> tokens.onPrimaryContainer.copy(alpha = 0.85f)
+                            else -> tokens.keySubText
+                        }
                         val curDigit by rememberUpdatedState(spec.digit)
 
                         Box(
@@ -5764,7 +7265,7 @@ private fun BerryT9KeypadGrid(
                                         Modifier
                                             .clip(outerShape)
                                             .background(if (isPressed) tokens.keyBorder else tokens.keyShadow)
-                                            .padding(bottom = if (isPressed) 0.5.dp else 2.5.dp)
+                                            .padding(bottom = if (isPressed) 0.5.dp else 2.dp)
                                             .clip(innerShape)
                                             .background(bg)
                                             .border(1.dp, tokens.keyBorder, innerShape)
@@ -5774,7 +7275,7 @@ private fun BerryT9KeypadGrid(
                                             .background(bg)
                                     }
                                 )
-                                .pointerInput(spec.digit, spaceSwipePx, holdCancelPx) {
+                                .pointerInput(spec.digit, spaceSwipePx, holdCancelPx, settings.longPressDelayMs) {
                                     awaitEachGesture {
                                         val down = awaitFirstDown(requireUnconsumed = false)
                                         val d = curDigit
@@ -5784,11 +7285,14 @@ private fun BerryT9KeypadGrid(
                                         var prevPos = down.position
                                         var longTriggered = false
                                         val holdJob = scope.launch {
-                                            delay(BerryEngine.KEY_HOLD_POPUP_DELAY_MS)
+                                            delay(settings.longPressDelayMs.coerceIn(200, 700).toLong())
                                             if (hypot(dx, dy) < holdCancelPx) {
                                                 longTriggered = true
-                                                val literal = if (d == "*") "," else d
-                                                curOnLong(literal)
+                                                when (d) {
+                                                    "*" -> curOnEmoji()
+                                                    "caps" -> curOnCaps()
+                                                    else -> curOnLong(d)
+                                                }
                                             }
                                         }
                                         while (true) {
@@ -5816,7 +7320,7 @@ private fun BerryT9KeypadGrid(
                                                 d == "1" -> curOnPunct()
                                                 d == "*" -> curOnStar()
                                                 d == "0" -> curOnSpace()
-                                                d == "#" -> curOnLang()
+                                                d == "caps" -> curOnShift()
                                                 else -> curOnDigit(d)
                                             }
                                         }
@@ -5828,60 +7332,123 @@ private fun BerryT9KeypadGrid(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
-                                Text(
-                                    text = when (spec.digit) {
-                                        "0" -> "␣"
-                                        "#" -> if (settings.isRussian) "RU/EN" else "EN/RU"
-                                        else -> spec.digit
-                                    },
-                                    fontSize = if (spec.digit == "#") 12.sp else (metrics.letterSp.value + 1f).sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = fg,
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = when (spec.digit) {
-                                        "0" -> "0 · пробел"
-                                        "#" -> "#"
-                                        "*" -> if (hasActiveT9Word) "след. · ," else "* · ,"
-                                        else -> if (shiftMode == "off") spec.letters else spec.letters.uppercase()
-                                    },
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = subFg,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+                                when (spec.digit) {
+                                    "*" -> {
+                                        Text("*", fontSize = BerryEngine.scaleKeyFont(14f, keyTypo.fontScale, 11f, 21f).sp, fontWeight = FontWeight.Bold, color = fg, maxLines = 1)
+                                        Text(
+                                            if (hasActiveT9Word) "след." else "+ ☺",
+                                            fontSize = BerryEngine.scaleKeyFont(9.5f, keyTypo.subLabelScale, 7f, 13.5f).sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = subFg,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    "0" -> {
+                                        Text("0", fontSize = BerryEngine.scaleKeyFont(13f, keyTypo.fontScale, 10f, 19f).sp, fontWeight = FontWeight.Bold, color = fg, maxLines = 1)
+                                        if (keyTypo.showT9PrimaryLetters) {
+                                            Text("␣ (i)", fontSize = BerryEngine.scaleKeyFont(9.5f, keyTypo.subLabelScale, 7f, 13.5f).sp, fontWeight = FontWeight.Medium, color = subFg, maxLines = 1)
+                                        }
+                                    }
+                                    "caps" -> {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            BerryShiftIcon(shiftMode = shiftMode, tint = fg, modifier = Modifier.size(12.dp))
+                                            Text("CAPS", fontSize = BerryEngine.scaleKeyFont(9.5f, keyTypo.fontScale, 7.5f, 13.5f).sp, fontWeight = FontWeight.Bold, color = fg, maxLines = 1)
+                                        }
+                                        if (keyTypo.showT9PrimaryLetters) {
+                                            Text("#", fontSize = BerryEngine.scaleKeyFont(9.5f, keyTypo.subLabelScale, 7f, 13.5f).sp, fontWeight = FontWeight.SemiBold, color = subFg, maxLines = 1)
+                                        }
+                                    }
+                                    else -> {
+                                        if (!keyTypo.showT9PrimaryLetters && spec.digit != "1") {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(spec.digit, fontSize = BerryEngine.scaleKeyFont(16.5f, keyTypo.fontScale, 12f, 24f).sp, fontWeight = FontWeight.Bold, color = fg, maxLines = 1)
+                                                if (spec.digit == "5") {
+                                                    Text("•", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = tokens.primary, maxLines = 1)
+                                                }
+                                            }
+                                        } else {
+                                            val primaryLabel = if (settings.isRussian) {
+                                                val raw = nokiaRuLabels[spec.digit] ?: spec.letters
+                                                if (shiftMode == "off") raw else raw.uppercase()
+                                            } else {
+                                                if (spec.digit == "1") ".,?!:"
+                                                else if (shiftMode == "off") spec.letters.lowercase()
+                                                else spec.letters.uppercase()
+                                            }
+                                            val subLegend = if (settings.isRussian) {
+                                                nokiaLatinLegends[spec.digit] ?: ""
+                                            } else if (spec.digit == "1") "@" else ""
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                Text(
+                                                    spec.digit,
+                                                    fontSize = BerryEngine.scaleKeyFont(if (keyTypo.showT9SecondaryLegend) 12f else 13f, keyTypo.fontScale, 9.5f, 18.5f).sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = fg,
+                                                    maxLines = 1
+                                                )
+                                                Text(
+                                                    text = primaryLabel,
+                                                    fontSize = BerryEngine.scaleKeyFont(if (keyTypo.showT9SecondaryLegend) 10f else 11f, keyTypo.fontScale, 8f, 16f).sp,
+                                                    fontWeight = t9MainWeight,
+                                                    color = if (spec.digit == "1") tokens.primary else fg,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                                if (spec.digit == "5") {
+                                                    Text("•", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = tokens.primary, maxLines = 1)
+                                                }
+                                            }
+                                            if (subLegend.isNotEmpty() && keyTypo.showT9SecondaryLegend) {
+                                                Text(
+                                                    text = subLegend,
+                                                    fontSize = BerryEngine.scaleKeyFont(9f, keyTypo.subLabelScale, 7f, 13.5f).sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = subFg,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                // Column 3: Right-hand physical action key (⌫, ⇧ or 1/2, ?123 or АБВ/ABC, ↵)
+                // Column 4: Nokia N70 Right Action Rail (+T9 / 1/2, Буфер, C/Del, ↵ Ввод)
                 val actionId = "t9_act_$rowIdx"
                 val isActionPressed = pressedCellId == actionId
                 val isEnter = rowIdx == 3
-                val isShiftCaps = !isSymbols && rowIdx == 1 && shiftMode == "caps"
-                val isShiftOnce = !isSymbols && rowIdx == 1 && shiftMode == "once"
-                val isSymPageActive = isSymbols && rowIdx == 1 && symPage == 1
+                val isSymPageActive = isSymbols && rowIdx == 0 && symPage == 1
+                val isLearnActive = !isSymbols && rowIdx == 0 && t9InputMode == "t9" && hasActiveT9Word
+                val isMultitapActive = !isSymbols && rowIdx == 0 && t9InputMode != "t9"
+                val isClipActive = rowIdx == 1 && activeDrawer == "clipboard"
                 val actBg = when {
                     isEnter -> if (enterAction.isPrimaryAccent) tokens.primary else tokens.primaryContainer
-                    isShiftCaps -> tokens.primary
-                    isShiftOnce || isSymPageActive -> tokens.primaryContainer
+                    isMultitapActive -> tokens.primary
+                    isSymPageActive || isLearnActive || isClipActive -> tokens.primaryContainer
                     else -> tokens.actionKeyBg
                 }
                 val actFg = when {
                     isEnter -> if (enterAction.isPrimaryAccent) tokens.onPrimary else tokens.onPrimaryContainer
-                    isShiftCaps -> tokens.onPrimary
-                    isShiftOnce || isSymPageActive -> tokens.onPrimaryContainer
+                    isMultitapActive -> tokens.onPrimary
+                    isSymPageActive || isLearnActive || isClipActive -> tokens.onPrimaryContainer
                     else -> tokens.actionKeyText
                 }
-                val outerShape = RoundedCornerShape(if (settings.physicalEmulation) 8.dp else 14.dp)
-                val innerShape = RoundedCornerShape(if (settings.physicalEmulation) 7.dp else 14.dp)
 
                 Box(
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(0.76f)
                         .fillMaxHeight()
                         .offset(y = if (isActionPressed) 1.5.dp else 0.dp)
                         .then(
@@ -5889,7 +7456,7 @@ private fun BerryT9KeypadGrid(
                                 Modifier
                                     .clip(outerShape)
                                     .background(if (isActionPressed) tokens.keyBorder else tokens.keyShadow)
-                                    .padding(bottom = if (isActionPressed) 0.5.dp else 2.5.dp)
+                                    .padding(bottom = if (isActionPressed) 0.5.dp else 2.dp)
                                     .clip(innerShape)
                                     .background(actBg)
                                     .border(1.dp, tokens.keyBorder, innerShape)
@@ -5899,36 +7466,27 @@ private fun BerryT9KeypadGrid(
                                     .background(actBg)
                             }
                         )
-                        .pointerInput(rowIdx, isSymbols, swipeDeletePx, holdCancelPx) {
+                        .pointerInput(rowIdx, isSymbols, swipeDeletePx, holdCancelPx, settings.longPressDelayMs) {
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
-                                pressedCellId = "t9_act_$rowIdx"
+                                pressedCellId = actionId
                                 var dx = 0f
                                 var dy = 0f
                                 var prevPos = down.position
                                 var longTriggered = false
-                                val holdJob = when {
-                                    rowIdx == 0 -> scope.launch {
-                                        delay(BerryEngine.BACKSPACE_HOLD_INITIAL_DELAY_MS)
-                                        if (hypot(dx, dy) < holdCancelPx) {
-                                            longTriggered = true
-                                            var rep = 0
-                                            while (isActive) {
-                                                curOnBackspace()
-                                                delay(BerryEngine.computeBackspaceRepeatDelayMs(rep))
-                                                rep++
-                                            }
+                                val t9HoldMs = settings.longPressDelayMs.coerceIn(200, 700).toLong()
+                                val holdJob = if (rowIdx == 2) scope.launch {
+                                    delay(t9HoldMs)
+                                    if (hypot(dx, dy) < holdCancelPx) {
+                                        longTriggered = true
+                                        var rep = 0
+                                        while (isActive) {
+                                            curOnBackspace()
+                                            delay(BerryEngine.computeBackspaceRepeatDelayMs(rep))
+                                            rep++
                                         }
                                     }
-                                    !isSymbols && rowIdx == 1 -> scope.launch {
-                                        delay(420L)
-                                        if (hypot(dx, dy) < holdCancelPx) {
-                                            longTriggered = true
-                                            curOnCaps()
-                                        }
-                                    }
-                                    else -> null
-                                }
+                                } else null
                                 while (true) {
                                     val ev = awaitPointerEvent()
                                     val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
@@ -5936,9 +7494,8 @@ private fun BerryT9KeypadGrid(
                                         ch.consume()
                                         break
                                     }
-                                    val delta = ch.position - prevPos
-                                    dx += delta.x
-                                    dy += delta.y
+                                    dx += ch.position.x - prevPos.x
+                                    dy += ch.position.y - prevPos.y
                                     prevPos = ch.position
                                     if (!longTriggered && hypot(dx, dy) >= holdCancelPx) {
                                         holdJob?.cancel()
@@ -5949,17 +7506,19 @@ private fun BerryT9KeypadGrid(
                                 pressedCellId = null
                                 if (!longTriggered) {
                                     when (rowIdx) {
-                                        0 -> if (dx <= -swipeDeletePx && abs(dx) > abs(dy) * 1.2f) {
+                                        0 -> if (isSymbols) {
+                                            symPage = if (symPage == 0) 1 else 0
+                                        } else if (t9InputMode == "t9" && hasActiveT9Word) {
+                                            curOnLearnT9()
+                                        } else {
+                                            curOnToggleT9Mode()
+                                        }
+                                        1 -> curOnClipboard()
+                                        2 -> if (dx <= -swipeDeletePx && abs(dx) > abs(dy) * 1.2f) {
                                             curOnDeleteWord()
                                         } else {
                                             curOnBackspace()
                                         }
-                                        1 -> if (isSymbols) {
-                                            symPage = if (symPage == 0) 1 else 0
-                                        } else {
-                                            curOnShift()
-                                        }
-                                        2 -> curOnSymbols()
                                         else -> curOnEnter()
                                     }
                                 }
@@ -5967,37 +7526,73 @@ private fun BerryT9KeypadGrid(
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    when (rowIdx) {
-                        0 -> Icon(Icons.AutoMirrored.Rounded.Backspace, "Удалить", tint = actFg, modifier = Modifier.size(metrics.iconSize))
-                        1 -> if (isSymbols) {
-                            Text(
-                                text = if (symPage == 0) "1/2" else "2/2",
-                                fontSize = metrics.actionSp,
-                                fontWeight = FontWeight.Bold,
-                                color = actFg,
-                                maxLines = 1
-                            )
-                        } else {
-                            BerryShiftIcon(shiftMode = shiftMode, tint = actFg, modifier = Modifier.size((metrics.iconSize.value * 1.12f).dp))
-                        }
-                        2 -> Text(
-                            text = if (isSymbols) (if (settings.isRussian) "АБВ" else "ABC") else "?123",
-                            fontSize = metrics.actionSp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = actFg,
-                            maxLines = 1
-                        )
-                        else -> {
-                            val enterIcon = when (enterAction) {
-                                EnterAction.SEARCH -> Icons.Rounded.Search
-                                EnterAction.SEND -> Icons.AutoMirrored.Rounded.Send
-                                EnterAction.GO -> Icons.AutoMirrored.Rounded.ArrowForward
-                                EnterAction.NEXT -> Icons.Rounded.KeyboardTab
-                                EnterAction.PREVIOUS -> Icons.AutoMirrored.Rounded.ArrowBack
-                                EnterAction.DONE -> Icons.Rounded.Check
-                                EnterAction.ENTER -> Icons.AutoMirrored.Rounded.KeyboardReturn
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        when (rowIdx) {
+                            0 -> if (isSymbols) {
+                                Text(
+                                    text = if (symPage == 0) "1/2" else "2/2",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = actFg,
+                                    maxLines = 1
+                                )
+                            } else if (t9InputMode == "t9" && hasActiveT9Word) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("+", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = actFg)
+                                    Icon(Icons.Rounded.School, "Запомнить слово T9", tint = actFg, modifier = Modifier.size(13.dp))
+                                }
+                                Text("T9", fontSize = 8.5.sp, fontWeight = FontWeight.Bold, color = actFg, maxLines = 1)
+                            } else {
+                                val mtLabel = if (settings.isRussian) "АБВ" else "ABC"
+                                val topModeLabel = when (t9InputMode) {
+                                    "numpad" -> "123"
+                                    "multitap" -> mtLabel
+                                    else -> "T9"
+                                }
+                                val subModeLabel = when (t9InputMode) {
+                                    "numpad" -> "→ T9"
+                                    "multitap" -> "↔ 123"
+                                    else -> "↔ $mtLabel"
+                                }
+                                Text(
+                                    text = topModeLabel,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = actFg,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = subModeLabel,
+                                    fontSize = 7.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = actFg.copy(alpha = 0.85f),
+                                    maxLines = 1
+                                )
                             }
-                            Icon(enterIcon, enterAction.labelRu, tint = actFg, modifier = Modifier.size(metrics.iconSize))
+                            1 -> {
+                                Icon(Icons.Rounded.ContentPaste, "Буфер обмена", tint = actFg, modifier = Modifier.size(14.dp))
+                                Text("Буфер", fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold, color = actFg, maxLines = 1)
+                            }
+                            2 -> {
+                                Icon(Icons.AutoMirrored.Rounded.Backspace, "Удалить", tint = actFg, modifier = Modifier.size(14.dp))
+                                Text("C / Del", fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold, color = actFg, maxLines = 1)
+                            }
+                            else -> {
+                                val enterIcon = when (enterAction) {
+                                    EnterAction.SEARCH -> Icons.Rounded.Search
+                                    EnterAction.SEND -> Icons.AutoMirrored.Rounded.Send
+                                    EnterAction.GO -> Icons.AutoMirrored.Rounded.ArrowForward
+                                    EnterAction.NEXT -> Icons.Rounded.KeyboardTab
+                                    EnterAction.PREVIOUS -> Icons.AutoMirrored.Rounded.ArrowBack
+                                    EnterAction.DONE -> Icons.Rounded.Check
+                                    EnterAction.ENTER -> Icons.AutoMirrored.Rounded.KeyboardReturn
+                                }
+                                Icon(enterIcon, enterAction.labelRu, tint = actFg, modifier = Modifier.size(14.dp))
+                                Text("Ввод", fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold, color = actFg, maxLines = 1)
+                            }
                         }
                     }
                 }
@@ -6075,11 +7670,12 @@ private fun ToolbarIconButton(
     active: Boolean,
     tokens: BerryTokens,
     modifier: Modifier,
+    height: Dp = 30.dp,
     onClick: () -> Unit
 ) {
     Box(
         modifier = modifier
-            .height(30.dp)
+            .height(height)
             .clip(RoundedCornerShape(9.dp))
             .background(if (active) tokens.primaryContainer else Color.Transparent)
             .clickable(onClick = onClick),
@@ -6366,6 +7962,7 @@ class MainActivity : ComponentActivity() {
             var updateStatus by remember { mutableStateOf<String?>(null) }
             var latestTag by remember { mutableStateOf<String?>(null) }
             var latestApkUrl by remember { mutableStateOf<String?>(null) }
+            var latestReleaseNotes by remember { mutableStateOf<List<String>>(emptyList()) }
 
             fun update(next: BerrySettings) {
                 settings = next
@@ -6753,6 +8350,7 @@ class MainActivity : ComponentActivity() {
                 updateChecking = true
                 updateStatus = "Проверяем релизы GitHub…"
                 latestApkUrl = null
+                latestReleaseNotes = emptyList()
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {
                         var conn: HttpURLConnection? = null
@@ -6767,14 +8365,15 @@ class MainActivity : ComponentActivity() {
                             }
                             val code = conn.responseCode
                             if (code == 404) {
-                                return@withContext Triple(null, null, "Релизов пока нет — откройте GitHub Actions для скачивания APK")
+                                return@withContext Pair(Triple(null, null, "Релизов пока нет — откройте GitHub Actions для скачивания APK"), emptyList<String>())
                             }
                             if (code !in 200..299) {
-                                return@withContext Triple(null, null, "GitHub API вернул HTTP $code")
+                                return@withContext Pair(Triple(null, null, "GitHub API вернул HTTP $code"), emptyList<String>())
                             }
                             val body = conn.inputStream.bufferedReader().use { it.readText() }
                             val json = JSONObject(body)
                             val tag = json.optString("tag_name", "")
+                            val notes = BerryEngine.parseReleaseNotes(json.optString("body", ""), 8)
                             val assets = json.optJSONArray("assets")
                             var apkUrl: String? = null
                             if (assets != null) {
@@ -6795,16 +8394,17 @@ class MainActivity : ComponentActivity() {
                             } else {
                                 "Найден релиз $tag, но безопасный APK-файл не найден. Откройте Actions или Releases."
                             }
-                            Triple(tag.ifBlank { null }, apkUrl, msg)
+                            Pair(Triple(tag.ifBlank { null }, apkUrl, msg), notes)
                         } catch (e: Exception) {
-                            Triple(null, null, "Ошибка проверки: \${e.localizedMessage ?: "нет сети"}")
+                            Pair(Triple(null, null, "Ошибка проверки: \${e.localizedMessage ?: "нет сети"}"), emptyList<String>())
                         } finally {
                             conn?.disconnect()
                         }
                     }
-                    latestTag = result.first
-                    latestApkUrl = result.second
-                    updateStatus = result.third
+                    latestTag = result.first.first
+                    latestApkUrl = result.first.second
+                    updateStatus = result.first.third
+                    latestReleaseNotes = result.second
                     updateChecking = false
                 }
             }
@@ -7266,322 +8866,75 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
 
-                                    1 -> {
-                                        SettingSwitchRow(
-                                            "Вибросигнал",
-                                            "Тактильный щелчок при нажатии клавиш",
-                                            settings.hapticEnabled
-                                        ) {
-                                            val next = settings.copy(hapticEnabled = it)
-                                            update(next)
-                                            if (it) tactile.play(next, isFlick = false, view = hostView)
+                                    1 -> SettingsFeedbackTab(
+                                        settings = settings,
+                                        onUpdate = { update(it) },
+                                        onPlayTactile = { target ->
+                                            tactile.play(target, isFlick = false, view = hostView)
                                         }
+                                    )
 
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(start = 12.dp)
-                                                .alpha(if (settings.hapticEnabled) 1f else 0.45f),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            SettingSwitchRow(
-                                                "Haptic-вибросигнал",
-                                                "Короткий системный тактильный отклик",
-                                                settings.hapticFeedbackEnabled,
-                                                enabled = settings.hapticEnabled
-                                            ) {
-                                                val next = settings.copy(hapticFeedbackEnabled = it)
-                                                update(next)
-                                                tactile.play(next, isFlick = false, view = hostView)
-                                            }
-
-                                            Column {
-                                                Text("Продолжительность вибрации", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                    listOf(0 to "По умолч.", 10 to "10 мс", 20 to "20 мс", 35 to "35 мс").forEach { (ms, label) ->
-                                                        FilterChip(
-                                                            selected = settings.hapticDurationMs == ms,
-                                                            enabled = settings.hapticEnabled,
-                                                            onClick = {
-                                                                val next = settings.copy(hapticDurationMs = ms)
-                                                                update(next)
-                                                                tactile.play(next, isFlick = false, view = hostView)
-                                                            },
-                                                            label = { Text(label, fontSize = 11.sp) }
-                                                        )
+                                    2 -> SettingsExtensionsTab(
+                                        settings = settings,
+                                        textShortcuts = textShortcuts,
+                                        newShortcutTrigger = newShortcutTrigger,
+                                        newShortcutReplacement = newShortcutReplacement,
+                                        shortcutError = shortcutError,
+                                        onUpdate = { update(it) },
+                                        onTriggerChange = {
+                                            newShortcutTrigger = it
+                                            shortcutError = null
+                                        },
+                                        onReplacementChange = {
+                                            newShortcutReplacement = it
+                                            shortcutError = null
+                                        },
+                                        onAddShortcut = {
+                                            val trig = BerryPrefs.normalizeShortcutTrigger(newShortcutTrigger)
+                                            val rep = newShortcutReplacement.trim().take(500)
+                                            if (trig.isEmpty()) {
+                                                shortcutError = "Введите короткий триггер без пробелов"
+                                            } else if (rep.isEmpty()) {
+                                                shortcutError = "Введите текст подстановки"
+                                            } else {
+                                                val idx = textShortcuts.indexOfFirst { it.trigger == trig }
+                                                val next = if (idx >= 0) {
+                                                    textShortcuts.toMutableList().apply {
+                                                        this[idx] = this[idx].copy(trigger = trig, replacement = rep)
                                                     }
-                                                }
-                                            }
-                                        }
-
-                                        SettingSwitchRow(
-                                            "Звук",
-                                            "Акустический клик клавиш BlackBerry",
-                                            settings.soundEnabled
-                                        ) {
-                                            val next = settings.copy(soundEnabled = it)
-                                            update(next)
-                                            if (it) tactile.play(next, isFlick = false, view = hostView)
-                                        }
-
-                                        Column(modifier = Modifier.alpha(if (settings.soundEnabled) 1f else 0.45f)) {
-                                            Text("Громкость звука: \${settings.soundVolume}", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                            Slider(
-                                                value = settings.soundVolume.toFloat(),
-                                                enabled = settings.soundEnabled,
-                                                onValueChange = {
-                                                    update(settings.copy(soundVolume = it.roundToInt().coerceIn(1, 10)))
-                                                },
-                                                onValueChangeFinished = {
-                                                    tactile.play(settings, isFlick = false, view = hostView)
-                                                },
-                                                valueRange = 1f..10f,
-                                                steps = 8
-                                            )
-                                        }
-
-                                        SettingSwitchRow(
-                                            "Увеличение клавиш",
-                                            null,
-                                            settings.keyMagnification
-                                        ) { update(settings.copy(keyMagnification = it)) }
-
-                                        Column(modifier = Modifier.alpha(if (settings.keyMagnification) 1f else 0.45f)) {
-                                            Text("Задержка закрытия", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                listOf(0 to "По умолч.", 60 to "60 мс", 120 to "120 мс", 200 to "200 мс").forEach { (ms, label) ->
-                                                    FilterChip(
-                                                        selected = settings.popupDismissDelayMs == ms,
-                                                        enabled = settings.keyMagnification,
-                                                        onClick = { update(settings.copy(popupDismissDelayMs = ms)) },
-                                                        label = { Text(label, fontSize = 11.sp) }
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    2 -> {
-                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text("Режим раскладки", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                listOf("qwerty" to "QWERTY", "t9" to "T9 (3×4)").forEach { (id, label) ->
-                                                    FilterChip(
-                                                        selected = settings.keyboardLayoutMode == id,
-                                                        onClick = { update(settings.copy(keyboardLayoutMode = id)) },
-                                                        label = { Text(label, fontSize = 11.sp) }
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        SettingSwitchRow(
-                                            "Постоянный верхний ряд цифр (1–0)",
-                                            "Закрепить компактный ряд цифр над буквами без свайпа вниз",
-                                            settings.numberRowEnabled
-                                        ) { update(settings.copy(numberRowEnabled = it)) }
-
-                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text("Режим одной рукой", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                listOf("off" to "Выкл", "left" to "Слева", "right" to "Справа").forEach { (id, label) ->
-                                                    FilterChip(
-                                                        selected = settings.oneHandedMode == id,
-                                                        onClick = { update(settings.copy(oneHandedMode = id)) },
-                                                        label = { Text(label, fontSize = 11.sp) }
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Text("Чувствительность свайпов", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                listOf("low" to "Низкая", "medium" to "Средняя", "high" to "Высокая").forEach { (id, label) ->
-                                                    FilterChip(
-                                                        selected = settings.swipeSensitivity == id,
-                                                        onClick = { update(settings.copy(swipeSensitivity = id)) },
-                                                        label = { Text(label, fontSize = 11.sp) }
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        SettingSwitchRow(
-                                            "Отображать быстрые режимы над клавиатурой",
-                                            "Быстрый доступ к эмодзи, режиму диктовки, выбору текста и буферу обмена",
-                                            settings.showQuickModesBar
-                                        ) { update(settings.copy(showQuickModesBar = it)) }
-                                        SettingSwitchRow(
-                                            "Проведите пальцем по клавиатуре, чтобы использовать..",
-                                            "Передвиньте виртуальную клавиатуру влево или вправо, чтобы получить доступ к цифровой панели и быстрым фразам.",
-                                            settings.swipeExtensionsEnabled
-                                        ) { update(settings.copy(swipeExtensionsEnabled = it)) }
-
-                                        SettingSwitchRow(
-                                            "Непрерывный ввод свайпом (Glide Typing)",
-                                            "Ввод слов скольжением пальца по буквам поверх XT9 (удаление слова свайпом влево — с Backspace)",
-                                            settings.glideTypingEnabled
-                                        ) { update(settings.copy(glideTypingEnabled = it)) }
-
-                                        HorizontalDivider()
-
-                                        SettingSwitchRow(
-                                            "Текстовые сокращения (автозамена)",
-                                            "Подстановка текста по триггеру и пробелу (например: почт → e-mail, тел → номер)",
-                                            settings.textShortcutsEnabled
-                                        ) { update(settings.copy(textShortcutsEnabled = it)) }
-
-                                        if (settings.textShortcutsEnabled) {
-                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    OutlinedTextField(
-                                                        value = newShortcutTrigger,
-                                                        onValueChange = {
-                                                            newShortcutTrigger = it
-                                                            shortcutError = null
-                                                        },
-                                                        label = { Text("Триггер", fontSize = 11.sp) },
-                                                        singleLine = true,
-                                                        modifier = Modifier.weight(0.38f)
-                                                    )
-                                                    OutlinedTextField(
-                                                        value = newShortcutReplacement,
-                                                        onValueChange = {
-                                                            newShortcutReplacement = it
-                                                            shortcutError = null
-                                                        },
-                                                        label = { Text("Замена", fontSize = 11.sp) },
-                                                        singleLine = true,
-                                                        modifier = Modifier.weight(0.62f)
-                                                    )
-                                                }
-                                                if (shortcutError != null) {
-                                                    Text(
-                                                        text = shortcutError ?: "",
-                                                        fontSize = 11.sp,
-                                                        color = MaterialTheme.colorScheme.error
-                                                    )
-                                                }
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Button(
-                                                        onClick = {
-                                                            val trig = BerryPrefs.normalizeShortcutTrigger(newShortcutTrigger)
-                                                            val rep = newShortcutReplacement.trim().take(500)
-                                                            if (trig.isEmpty()) {
-                                                                shortcutError = "Введите короткий триггер без пробелов"
-                                                            } else if (rep.isEmpty()) {
-                                                                shortcutError = "Введите текст подстановки"
-                                                            } else {
-                                                                val idx = textShortcuts.indexOfFirst { it.trigger == trig }
-                                                                val next = if (idx >= 0) {
-                                                                    textShortcuts.toMutableList().apply {
-                                                                        this[idx] = this[idx].copy(trigger = trig, replacement = rep)
-                                                                    }
-                                                                } else {
-                                                                    listOf(
-                                                                        TextShortcut(
-                                                                            id = "sc-\${System.currentTimeMillis()}",
-                                                                            trigger = trig,
-                                                                            replacement = rep
-                                                                        )
-                                                                    ) + textShortcuts
-                                                                }
-                                                                textShortcuts = next
-                                                                BerryPrefs.saveTextShortcuts(context, next)
-                                                                newShortcutTrigger = ""
-                                                                newShortcutReplacement = ""
-                                                                shortcutError = null
-                                                            }
-                                                        }
-                                                    ) {
-                                                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                        Spacer(Modifier.width(4.dp))
-                                                        Text("Добавить", fontSize = 12.sp)
-                                                    }
-                                                    TextButton(
-                                                        onClick = {
-                                                            val defaults = BerryPrefs.DEFAULT_TEXT_SHORTCUTS
-                                                            textShortcuts = defaults
-                                                            BerryPrefs.saveTextShortcuts(context, defaults)
-                                                            shortcutError = null
-                                                        }
-                                                    ) {
-                                                        Text("Сбросить примеры", fontSize = 11.sp)
-                                                    }
-                                                }
-                                                if (textShortcuts.isEmpty()) {
-                                                    Text(
-                                                        text = "Список сокращений пуст. Добавьте первое правило выше.",
-                                                        fontSize = 11.sp,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
                                                 } else {
-                                                    textShortcuts.forEach { rule ->
-                                                        Surface(
-                                                            shape = RoundedCornerShape(10.dp),
-                                                            tonalElevation = 1.dp,
-                                                            modifier = Modifier.fillMaxWidth()
-                                                        ) {
-                                                            Row(
-                                                                modifier = Modifier
-                                                                    .fillMaxWidth()
-                                                                    .clickable {
-                                                                        newShortcutTrigger = rule.trigger
-                                                                        newShortcutReplacement = rule.replacement
-                                                                        shortcutError = null
-                                                                    }
-                                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                                                verticalAlignment = Alignment.CenterVertically,
-                                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                            ) {
-                                                                Text(
-                                                                    text = rule.trigger,
-                                                                    fontSize = 12.sp,
-                                                                    fontWeight = FontWeight.SemiBold
-                                                                )
-                                                                Text(
-                                                                    text = "→",
-                                                                    fontSize = 12.sp,
-                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                                )
-                                                                Text(
-                                                                    text = rule.replacement,
-                                                                    fontSize = 12.sp,
-                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                                    maxLines = 1,
-                                                                    overflow = TextOverflow.Ellipsis,
-                                                                    modifier = Modifier.weight(1f)
-                                                                )
-                                                                IconButton(
-                                                                    onClick = {
-                                                                        val next = textShortcuts.filterNot { it.id == rule.id }
-                                                                        textShortcuts = next
-                                                                        BerryPrefs.saveTextShortcuts(context, next)
-                                                                    },
-                                                                    modifier = Modifier.size(28.dp)
-                                                                ) {
-                                                                    Icon(
-                                                                        Icons.Rounded.Delete,
-                                                                        contentDescription = "Удалить",
-                                                                        modifier = Modifier.size(16.dp)
-                                                                    )
-                                                                }
-                                                            }
-                                                        }
-                                                    }
+                                                    listOf(
+                                                        TextShortcut(
+                                                            id = "sc-\${System.currentTimeMillis()}",
+                                                            trigger = trig,
+                                                            replacement = rep
+                                                        )
+                                                    ) + textShortcuts
                                                 }
+                                                textShortcuts = next
+                                                BerryPrefs.saveTextShortcuts(context, next)
+                                                newShortcutTrigger = ""
+                                                newShortcutReplacement = ""
+                                                shortcutError = null
                                             }
+                                        },
+                                        onResetShortcuts = {
+                                            val defaults = BerryPrefs.DEFAULT_TEXT_SHORTCUTS
+                                            textShortcuts = defaults
+                                            BerryPrefs.saveTextShortcuts(context, defaults)
+                                            shortcutError = null
+                                        },
+                                        onEditShortcut = { rule ->
+                                            newShortcutTrigger = rule.trigger
+                                            newShortcutReplacement = rule.replacement
+                                            shortcutError = null
+                                        },
+                                        onDeleteShortcut = { ruleId ->
+                                            val next = textShortcuts.filterNot { it.id == ruleId }
+                                            textShortcuts = next
+                                            BerryPrefs.saveTextShortcuts(context, next)
                                         }
-                                    }
+                                    )
 
                                     3 -> {
                                         // Dictionary Management (Personal + External)
@@ -8033,309 +9386,12 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
 
-                                    4 -> {
-                                        Text(
-                                            text = "Динамическая тема Material You",
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = "Палитра Monet синхронизирует клавиши, лады и подсказки с обоями Android",
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-
-                                        // Light / Dark / AMOLED / System
-                                        Row(
-                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            ThemeMode.entries.forEach { mode ->
-                                                FilterChip(
-                                                    selected = settings.themeMode == mode,
-                                                    onClick = { update(settings.copy(themeMode = mode)) },
-                                                    label = { Text(mode.titleRu, fontSize = 11.sp, maxLines = 1) }
-                                                )
-                                            }
-                                        }
-
-                                        // Monet palette chips
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            listOf(
-                                                MonetSeed.SAGE to Color(0xFF2D6A4F),
-                                                MonetSeed.COBALT to Color(0xFF1D4ED8),
-                                                MonetSeed.TERRACOTTA to Color(0xFFB4431E),
-                                                MonetSeed.AMETHYST to Color(0xFF6D28D9),
-                                                MonetSeed.GRAPHITE to Color(0xFF3F3F46),
-                                                MonetSeed.SYSTEM to MaterialTheme.colorScheme.primary
-                                            ).forEach { (seed, swatch) ->
-                                                val selected = settings.monetSeed == seed
-                                                Column(
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .border(
-                                                            width = if (selected) 2.dp else 1.dp,
-                                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                                            shape = RoundedCornerShape(10.dp)
-                                                        )
-                                                        .clickable { update(settings.copy(monetSeed = seed)) }
-                                                        .padding(vertical = 8.dp),
-                                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(16.dp)
-                                                            .clip(CircleShape)
-                                                            .background(swatch)
-                                                    )
-                                                    Text(text = seed.titleRu, fontSize = 9.sp, maxLines = 1)
-                                                }
-                                            }
-                                        }
-
-                                        HorizontalDivider()
-
-                                        SettingSwitchRow(
-                                            title = "Физическая эмуляция клавиш",
-                                            subtitle = "Металлические лады (frets) и объёмные клавиши BlackBerry",
-                                            checked = settings.physicalEmulation
-                                        ) { update(settings.copy(physicalEmulation = it)) }
-
-                                        Column {
-                                            Text(
-                                                text = "Высота клавиатуры: \${settings.keyboardHeightPercent}%",
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.Medium
-                                            )
-                                            Slider(
-                                                value = settings.keyboardHeightPercent.toFloat(),
-                                                onValueChange = {
-                                                    val stepped = ((it / 5f).roundToInt() * 5).coerceIn(80, 130)
-                                                    update(settings.copy(keyboardHeightPercent = stepped))
-                                                },
-                                                valueRange = 80f..130f,
-                                                steps = 9
-                                            )
-                                        }
-
-                                        HorizontalDivider()
-
-                                        val previewTokens = resolveBerryTokens(context, settings.monetSeed, isDark, isAmoled)
-                                        val autoMetrics = computeBerryMetrics(settings.keyboardHeightPercent)
-                                        val previewFontSp = if (settings.flickChipFontSize > 0) settings.flickChipFontSize.coerceIn(10, 26).sp else autoMetrics.flickSp
-                                        val previewWidthDp = if (settings.flickChipWidthPx > 0) settings.flickChipWidthPx.coerceIn(36, 180).dp else null
-                                        val previewHeightDp = if (settings.flickChipHeightPx > 0) settings.flickChipHeightPx.coerceIn(16, 48).dp else null
-                                        val previewShape = RoundedCornerShape(6.dp)
-                                        val hasCustomChip = settings.flickChipFontSize > 0 ||
-                                            settings.flickChipWidthPx > 0 ||
-                                            settings.flickChipHeightPx > 0 ||
-                                            settings.flickChipOutlined
-
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                                Text(
-                                                    text = "Карточка предиктивного ввода",
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.SemiBold
-                                                )
-                                                Text(
-                                                    text = "Шрифт, длина, высота и рамка",
-                                                    fontSize = 11.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            if (hasCustomChip) {
-                                                TextButton(
-                                                    onClick = {
-                                                        update(
-                                                            settings.copy(
-                                                                flickChipFontSize = 0,
-                                                                flickChipWidthPx = 0,
-                                                                flickChipHeightPx = 0,
-                                                                flickChipOutlined = false
-                                                            )
-                                                        )
-                                                    },
-                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                                ) {
-                                                    Text("Сбросить", fontSize = 11.sp)
-                                                }
-                                            }
-                                        }
-
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(previewTokens.keyboardBg)
-                                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-                                                .padding(vertical = 10.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .then(if (previewWidthDp != null) Modifier.width(previewWidthDp) else Modifier)
-                                                    .then(if (previewHeightDp != null) Modifier.height(previewHeightDp) else Modifier)
-                                                    .then(
-                                                        if (settings.flickChipOutlined) {
-                                                            Modifier
-                                                                .clip(previewShape)
-                                                                .border(1.5.dp, previewTokens.flickBg, previewShape)
-                                                        } else {
-                                                            Modifier
-                                                                .clip(previewShape)
-                                                                .background(previewTokens.flickBg)
-                                                        }
-                                                    )
-                                                    .padding(
-                                                        horizontal = if (previewWidthDp != null) 4.dp else 8.dp,
-                                                        vertical = if (previewHeightDp != null) 0.dp else 2.dp
-                                                    ),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(
-                                                    text = "Привет",
-                                                    fontSize = previewFontSp,
-                                                    lineHeight = previewFontSp,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = if (settings.flickChipOutlined) previewTokens.flickBg else previewTokens.flickText,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-
-                                        SettingSwitchRow(
-                                            title = "Прозрачная карточка (только рамка)",
-                                            subtitle = "Без заливки и тени, только контур и текст",
-                                            checked = settings.flickChipOutlined
-                                        ) { update(settings.copy(flickChipOutlined = it)) }
-
-                                        Column {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    text = if (settings.flickChipFontSize > 0) {
-                                                        "Размер шрифта: \${settings.flickChipFontSize} sp"
-                                                    } else {
-                                                        "Размер шрифта: Авто (\${autoMetrics.flickSp.value.roundToInt()} sp)"
-                                                    },
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Medium
-                                                )
-                                                if (settings.flickChipFontSize > 0) {
-                                                    Text(
-                                                        text = "Авто",
-                                                        fontSize = 11.sp,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.clickable { update(settings.copy(flickChipFontSize = 0)) }
-                                                    )
-                                                }
-                                            }
-                                            Slider(
-                                                value = (if (settings.flickChipFontSize > 0) settings.flickChipFontSize else autoMetrics.flickSp.value.roundToInt()).toFloat(),
-                                                onValueChange = {
-                                                    update(settings.copy(flickChipFontSize = it.roundToInt().coerceIn(10, 26)))
-                                                },
-                                                valueRange = 10f..26f,
-                                                steps = 15
-                                            )
-                                        }
-
-                                        Column {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    text = if (settings.flickChipWidthPx > 0) {
-                                                        "Длина карточки: \${settings.flickChipWidthPx} dp"
-                                                    } else {
-                                                        "Длина карточки: Авто"
-                                                    },
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Medium
-                                                )
-                                                if (settings.flickChipWidthPx > 0) {
-                                                    Text(
-                                                        text = "Авто",
-                                                        fontSize = 11.sp,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.clickable { update(settings.copy(flickChipWidthPx = 0)) }
-                                                    )
-                                                }
-                                            }
-                                            Slider(
-                                                value = (if (settings.flickChipWidthPx > 0) settings.flickChipWidthPx else 84).toFloat(),
-                                                onValueChange = {
-                                                    val stepped = ((it / 4f).roundToInt() * 4).coerceIn(36, 180)
-                                                    update(settings.copy(flickChipWidthPx = stepped))
-                                                },
-                                                valueRange = 36f..180f
-                                            )
-                                        }
-
-                                        Column {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    text = if (settings.flickChipHeightPx > 0) {
-                                                        "Высота карточки: \${settings.flickChipHeightPx} dp"
-                                                    } else {
-                                                        "Высота карточки: Авто"
-                                                    },
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Medium
-                                                )
-                                                if (settings.flickChipHeightPx > 0) {
-                                                    Text(
-                                                        text = "Авто",
-                                                        fontSize = 11.sp,
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.clickable { update(settings.copy(flickChipHeightPx = 0)) }
-                                                    )
-                                                }
-                                            }
-                                            Slider(
-                                                value = (if (settings.flickChipHeightPx > 0) settings.flickChipHeightPx else 22).toFloat(),
-                                                onValueChange = {
-                                                    val stepped = ((it / 2f).roundToInt() * 2).coerceIn(16, 48)
-                                                    update(settings.copy(flickChipHeightPx = stepped))
-                                                },
-                                                valueRange = 16f..48f
-                                            )
-                                        }
-
-                                        HorizontalDivider()
-
-                                        Text("Переключение языка (RU / EN)", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            LangSwitchMode.entries.forEach { mode ->
-                                                FilterChip(
-                                                    selected = settings.langSwitchMode == mode,
-                                                    onClick = { update(settings.copy(langSwitchMode = mode)) },
-                                                    label = { Text(mode.titleRu, fontSize = 11.sp) }
-                                                )
-                                            }
-                                        }
-                                    }
+                                    4 -> SettingsThemesTab(
+                                        settings = settings,
+                                        isDark = isDark,
+                                        isAmoled = isAmoled,
+                                        onUpdate = { update(it) }
+                                    )
 
                                     5 -> {
                                         Text(
@@ -8573,6 +9629,33 @@ class MainActivity : ComponentActivity() {
                                                 color = MaterialTheme.colorScheme.primary
                                             )
                                         }
+                                        if (latestReleaseNotes.isNotEmpty()) {
+                                            Surface(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Что нового в \${latestTag ?: "релизе"}:",
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                    )
+                                                    latestReleaseNotes.forEach { note ->
+                                                        Text(
+                                                            text = "• $note",
+                                                            fontSize = 11.sp,
+                                                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                            lineHeight = 14.sp
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
 
                                         HorizontalDivider()
 
@@ -8710,6 +9793,927 @@ private fun SettingSwitchRow(
             }
         }
         Switch(checked = checked, enabled = enabled, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun SettingsFeedbackTab(
+    settings: BerrySettings,
+    onUpdate: (BerrySettings) -> Unit,
+    onPlayTactile: (BerrySettings) -> Unit
+) {
+    SettingSwitchRow(
+        "Вибросигнал",
+        "Тактильный щелчок при нажатии клавиш",
+        settings.hapticEnabled
+    ) {
+        val next = settings.copy(hapticEnabled = it)
+        onUpdate(next)
+        if (it) onPlayTactile(next)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp)
+            .alpha(if (settings.hapticEnabled) 1f else 0.45f),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        SettingSwitchRow(
+            "Haptic-вибросигнал",
+            "Короткий системный тактильный отклик",
+            settings.hapticFeedbackEnabled,
+            enabled = settings.hapticEnabled
+        ) {
+            val next = settings.copy(hapticFeedbackEnabled = it)
+            onUpdate(next)
+            onPlayTactile(next)
+        }
+
+        Column {
+            Text("Продолжительность вибрации", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(0 to "По умолч.", 10 to "10 мс", 20 to "20 мс", 35 to "35 мс").forEach { (ms, label) ->
+                    FilterChip(
+                        selected = settings.hapticDurationMs == ms,
+                        enabled = settings.hapticEnabled,
+                        onClick = {
+                            val next = settings.copy(hapticDurationMs = ms)
+                            onUpdate(next)
+                            onPlayTactile(next)
+                        },
+                        label = { Text(label, fontSize = 11.sp) }
+                    )
+                }
+            }
+        }
+    }
+
+    SettingSwitchRow(
+        "Звук",
+        "Акустический клик клавиш BlackBerry",
+        settings.soundEnabled
+    ) {
+        val next = settings.copy(soundEnabled = it)
+        onUpdate(next)
+        if (it) onPlayTactile(next)
+    }
+
+    Column(modifier = Modifier.alpha(if (settings.soundEnabled) 1f else 0.45f)) {
+        Text("Громкость звука: \${settings.soundVolume}", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Slider(
+            value = settings.soundVolume.toFloat(),
+            enabled = settings.soundEnabled,
+            onValueChange = {
+                onUpdate(settings.copy(soundVolume = it.roundToInt().coerceIn(1, 10)))
+            },
+            onValueChangeFinished = {
+                onPlayTactile(settings)
+            },
+            valueRange = 1f..10f,
+            steps = 8
+        )
+    }
+
+    SettingSwitchRow(
+        "Увеличение клавиш",
+        null,
+        settings.keyMagnification
+    ) { onUpdate(settings.copy(keyMagnification = it)) }
+
+    Column(modifier = Modifier.alpha(if (settings.keyMagnification) 1f else 0.45f)) {
+        Text("Задержка закрытия", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(0 to "По умолч.", 60 to "60 мс", 120 to "120 мс", 200 to "200 мс").forEach { (ms, label) ->
+                FilterChip(
+                    selected = settings.popupDismissDelayMs == ms,
+                    enabled = settings.keyMagnification,
+                    onClick = { onUpdate(settings.copy(popupDismissDelayMs = ms)) },
+                    label = { Text(label, fontSize = 11.sp) }
+                )
+            }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Задержка долгого нажатия", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text(
+                "\${settings.longPressDelayMs} мс",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(250, 320, 380, 480, 600).forEach { ms ->
+                FilterChip(
+                    selected = settings.longPressDelayMs == ms,
+                    onClick = { onUpdate(settings.copy(longPressDelayMs = ms)) },
+                    label = { Text("$ms", fontSize = 11.sp) }
+                )
+            }
+        }
+        Slider(
+            value = settings.longPressDelayMs.toFloat(),
+            onValueChange = {
+                val snapped = (it / 10f).toInt() * 10
+                onUpdate(settings.copy(longPressDelayMs = snapped.coerceIn(200, 700)))
+            },
+            valueRange = 200f..700f
+        )
+    }
+}
+
+@Composable
+private fun SettingsExtensionsTab(
+    settings: BerrySettings,
+    textShortcuts: List<TextShortcut>,
+    newShortcutTrigger: String,
+    newShortcutReplacement: String,
+    shortcutError: String?,
+    onUpdate: (BerrySettings) -> Unit,
+    onTriggerChange: (String) -> Unit,
+    onReplacementChange: (String) -> Unit,
+    onAddShortcut: () -> Unit,
+    onResetShortcuts: () -> Unit,
+    onEditShortcut: (TextShortcut) -> Unit,
+    onDeleteShortcut: (String) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Режим раскладки", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("qwerty" to "QWERTY", "t9" to "T9 (3×4)").forEach { (id, label) ->
+                FilterChip(
+                    selected = settings.keyboardLayoutMode == id,
+                    onClick = { onUpdate(settings.copy(keyboardLayoutMode = id)) },
+                    label = { Text(label, fontSize = 11.sp) }
+                )
+            }
+        }
+    }
+
+    SettingSwitchRow(
+        "Постоянный верхний ряд цифр (1–0)",
+        "Закрепить компактный ряд цифр над буквами без свайпа вниз",
+        settings.numberRowEnabled
+    ) { onUpdate(settings.copy(numberRowEnabled = it)) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Режим одной рукой", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("off" to "Выкл", "left" to "Слева", "right" to "Справа").forEach { (id, label) ->
+                FilterChip(
+                    selected = settings.oneHandedMode == id,
+                    onClick = { onUpdate(settings.copy(oneHandedMode = id)) },
+                    label = { Text(label, fontSize = 11.sp) }
+                )
+            }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("Чувствительность свайпов", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("low" to "Низкая", "medium" to "Средняя", "high" to "Высокая").forEach { (id, label) ->
+                FilterChip(
+                    selected = settings.swipeSensitivity == id,
+                    onClick = { onUpdate(settings.copy(swipeSensitivity = id)) },
+                    label = { Text(label, fontSize = 11.sp) }
+                )
+            }
+        }
+    }
+
+    SettingSwitchRow(
+        "Отображать быстрые режимы над клавиатурой",
+        "Быстрый доступ к эмодзи, режиму диктовки, выбору текста и буферу обмена",
+        settings.showQuickModesBar
+    ) { onUpdate(settings.copy(showQuickModesBar = it)) }
+    SettingSwitchRow(
+        "Проведите пальцем по клавиатуре, чтобы использовать..",
+        "Передвиньте виртуальную клавиатуру влево или вправо, чтобы получить доступ к цифровой панели и быстрым фразам.",
+        settings.swipeExtensionsEnabled
+    ) { onUpdate(settings.copy(swipeExtensionsEnabled = it)) }
+
+    SettingSwitchRow(
+        "Непрерывный ввод свайпом (Glide Typing)",
+        "Ввод слов скольжением пальца по буквам поверх XT9 (удаление слова свайпом влево — с Backspace)",
+        settings.glideTypingEnabled
+    ) { onUpdate(settings.copy(glideTypingEnabled = it)) }
+
+    SettingSwitchRow(
+        "Переводчик RU ↔ EN в панели инструментов",
+        "Показывать кнопку быстрого перевода текста через Gemini прямо над клавиатурой",
+        settings.translatorEnabled
+    ) { onUpdate(settings.copy(translatorEnabled = it)) }
+
+    HorizontalDivider()
+
+    SettingSwitchRow(
+        "Текстовые сокращения (автозамена)",
+        "Подстановка текста по триггеру и пробелу (например: почт → e-mail, тел → номер)",
+        settings.textShortcutsEnabled
+    ) { onUpdate(settings.copy(textShortcutsEnabled = it)) }
+
+    if (settings.textShortcutsEnabled) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = newShortcutTrigger,
+                    onValueChange = onTriggerChange,
+                    label = { Text("Триггер", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.weight(0.38f)
+                )
+                OutlinedTextField(
+                    value = newShortcutReplacement,
+                    onValueChange = onReplacementChange,
+                    label = { Text("Замена", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.weight(0.62f)
+                )
+            }
+            if (shortcutError != null) {
+                Text(
+                    text = shortcutError,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(onClick = onAddShortcut) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Добавить", fontSize = 12.sp)
+                }
+                TextButton(onClick = onResetShortcuts) {
+                    Text("Сбросить примеры", fontSize = 11.sp)
+                }
+            }
+            if (textShortcuts.isEmpty()) {
+                Text(
+                    text = "Список сокращений пуст. Добавьте первое правило выше.",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                textShortcuts.forEach { rule ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        tonalElevation = 1.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onEditShortcut(rule) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = rule.trigger,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "→",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = rule.replacement,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { onDeleteShortcut(rule.id) },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Delete,
+                                    contentDescription = "Удалить",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsThemesTab(
+    settings: BerrySettings,
+    isDark: Boolean,
+    isAmoled: Boolean,
+    onUpdate: (BerrySettings) -> Unit
+) {
+    val context = LocalContext.current
+
+    Text(
+        text = "Динамическая тема Material You",
+        fontSize = 14.sp,
+        fontWeight = FontWeight.SemiBold
+    )
+    Text(
+        text = "Палитра Monet синхронизирует клавиши, лады и подсказки с обоями Android",
+        fontSize = 11.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        ThemeMode.entries.forEach { mode ->
+            FilterChip(
+                selected = settings.themeMode == mode,
+                onClick = { onUpdate(settings.copy(themeMode = mode)) },
+                label = { Text(mode.titleRu, fontSize = 11.sp, maxLines = 1) }
+            )
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        listOf(
+            MonetSeed.SAGE to Color(0xFF2D6A4F),
+            MonetSeed.COBALT to Color(0xFF1D4ED8),
+            MonetSeed.TERRACOTTA to Color(0xFFB4431E),
+            MonetSeed.AMETHYST to Color(0xFF6D28D9),
+            MonetSeed.GRAPHITE to Color(0xFF3F3F46),
+            MonetSeed.SYSTEM to MaterialTheme.colorScheme.primary
+        ).forEach { (seed, swatch) ->
+            val selected = settings.monetSeed == seed
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .border(
+                        width = if (selected) 2.dp else 1.dp,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    .clickable { onUpdate(settings.copy(monetSeed = seed)) }
+                    .padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(swatch)
+                )
+                Text(text = seed.titleRu, fontSize = 9.sp, maxLines = 1)
+            }
+        }
+    }
+
+    HorizontalDivider()
+
+    SettingSwitchRow(
+        title = "Физическая эмуляция клавиш",
+        subtitle = "Металлические лады (frets) и объёмные клавиши BlackBerry",
+        checked = settings.physicalEmulation
+    ) { onUpdate(settings.copy(physicalEmulation = it)) }
+
+    Column {
+        Text(
+            text = "Высота клавиатуры: \${settings.keyboardHeightPercent}%",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Slider(
+            value = settings.keyboardHeightPercent.toFloat(),
+            onValueChange = {
+                val stepped = ((it / 5f).roundToInt() * 5).coerceIn(80, 130)
+                onUpdate(settings.copy(keyboardHeightPercent = stepped))
+            },
+            valueRange = 80f..130f,
+            steps = 9
+        )
+    }
+
+    HorizontalDivider()
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "Альбомная ориентация и Split-раскладка",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            text = "Компактная высота в landscape и разделение клавиш для планшетов и больших экранов",
+            fontSize = 11.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "Компактный режим (альбомная)",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("auto" to "Авто", "on" to "Вкл", "off" to "Выкл").forEach { (id, label) ->
+                    FilterChip(
+                        selected = settings.landscapeCompactMode == id,
+                        onClick = { onUpdate(settings.copy(landscapeCompactMode = id)) },
+                        label = { Text(label, fontSize = 11.sp, maxLines = 1) }
+                    )
+                }
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "Split-раскладка (планшет / альбом)",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("off" to "Выкл", "auto" to "Авто", "on" to "Вкл").forEach { (id, label) ->
+                    FilterChip(
+                        selected = settings.splitLayoutMode == id,
+                        onClick = {
+                            onUpdate(
+                                settings.copy(
+                                    splitLayoutMode = id,
+                                    oneHandedMode = if (id == "on") "off" else settings.oneHandedMode
+                                )
+                            )
+                        },
+                        label = { Text(label, fontSize = 11.sp, maxLines = 1) }
+                    )
+                }
+            }
+        }
+        if (settings.splitLayoutMode != "off") {
+            Column {
+                Text(
+                    text = "Зазор Split: \${settings.splitGapPx} dp",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Slider(
+                    value = settings.splitGapPx.toFloat(),
+                    onValueChange = {
+                        val stepped = ((it / 4f).roundToInt() * 4).coerceIn(24, 140)
+                        onUpdate(settings.copy(splitGapPx = stepped))
+                    },
+                    valueRange = 24f..140f,
+                    steps = 28
+                )
+            }
+        }
+    }
+
+    HorizontalDivider()
+
+    val previewTokens = resolveBerryTokens(context, settings.monetSeed, isDark, isAmoled)
+    val autoMetrics = computeBerryMetrics(settings.keyboardHeightPercent)
+    val previewFontSp = if (settings.flickChipFontSize > 0) settings.flickChipFontSize.coerceIn(10, 26).sp else autoMetrics.flickSp
+    val previewWidthDp = if (settings.flickChipWidthPx > 0) settings.flickChipWidthPx.coerceIn(36, 180).dp else null
+    val previewHeightDp = if (settings.flickChipHeightPx > 0) settings.flickChipHeightPx.coerceIn(16, 48).dp else null
+    val previewShape = RoundedCornerShape(6.dp)
+    val hasCustomChip = settings.flickChipFontSize > 0 ||
+        settings.flickChipWidthPx > 0 ||
+        settings.flickChipHeightPx > 0 ||
+        settings.flickChipOutlined
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(
+                text = "Карточка предиктивного ввода",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "Шрифт, длина, высота и рамка",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (hasCustomChip) {
+            TextButton(
+                onClick = {
+                    onUpdate(
+                        settings.copy(
+                            flickChipFontSize = 0,
+                            flickChipWidthPx = 0,
+                            flickChipHeightPx = 0,
+                            flickChipOutlined = false
+                        )
+                    )
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Text("Сбросить", fontSize = 11.sp)
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(previewTokens.keyboardBg)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+            .padding(vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .then(if (previewWidthDp != null) Modifier.width(previewWidthDp) else Modifier)
+                .then(if (previewHeightDp != null) Modifier.height(previewHeightDp) else Modifier)
+                .then(
+                    if (settings.flickChipOutlined) {
+                        Modifier
+                            .clip(previewShape)
+                            .border(1.5.dp, previewTokens.flickBg, previewShape)
+                    } else {
+                        Modifier
+                            .clip(previewShape)
+                            .background(previewTokens.flickBg)
+                    }
+                )
+                .padding(
+                    horizontal = if (previewWidthDp != null) 4.dp else 8.dp,
+                    vertical = if (previewHeightDp != null) 0.dp else 2.dp
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "Привет",
+                fontSize = previewFontSp,
+                lineHeight = previewFontSp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (settings.flickChipOutlined) previewTokens.flickBg else previewTokens.flickText,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+
+    SettingSwitchRow(
+        title = "Прозрачная карточка (только рамка)",
+        subtitle = "Без заливки и тени, только контур и текст",
+        checked = settings.flickChipOutlined
+    ) { onUpdate(settings.copy(flickChipOutlined = it)) }
+
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (settings.flickChipFontSize > 0) {
+                    "Размер шрифта: \${settings.flickChipFontSize} sp"
+                } else {
+                    "Размер шрифта: Авто (\${autoMetrics.flickSp.value.roundToInt()} sp)"
+                },
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+            if (settings.flickChipFontSize > 0) {
+                Text(
+                    text = "Авто",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.clickable { onUpdate(settings.copy(flickChipFontSize = 0)) }
+                )
+            }
+        }
+        Slider(
+            value = (if (settings.flickChipFontSize > 0) settings.flickChipFontSize else autoMetrics.flickSp.value.roundToInt()).toFloat(),
+            onValueChange = {
+                onUpdate(settings.copy(flickChipFontSize = it.roundToInt().coerceIn(10, 26)))
+            },
+            valueRange = 10f..26f,
+            steps = 15
+        )
+    }
+
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (settings.flickChipWidthPx > 0) {
+                    "Длина карточки: \${settings.flickChipWidthPx} dp"
+                } else {
+                    "Длина карточки: Авто"
+                },
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+            if (settings.flickChipWidthPx > 0) {
+                Text(
+                    text = "Авто",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.clickable { onUpdate(settings.copy(flickChipWidthPx = 0)) }
+                )
+            }
+        }
+        Slider(
+            value = (if (settings.flickChipWidthPx > 0) settings.flickChipWidthPx else 84).toFloat(),
+            onValueChange = {
+                val stepped = ((it / 4f).roundToInt() * 4).coerceIn(36, 180)
+                onUpdate(settings.copy(flickChipWidthPx = stepped))
+            },
+            valueRange = 36f..180f
+        )
+    }
+
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (settings.flickChipHeightPx > 0) {
+                    "Высота карточки: \${settings.flickChipHeightPx} dp"
+                } else {
+                    "Высота карточки: Авто"
+                },
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+            if (settings.flickChipHeightPx > 0) {
+                Text(
+                    text = "Авто",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.clickable { onUpdate(settings.copy(flickChipHeightPx = 0)) }
+                )
+            }
+        }
+        Slider(
+            value = (if (settings.flickChipHeightPx > 0) settings.flickChipHeightPx else 22).toFloat(),
+            onValueChange = {
+                val stepped = ((it / 2f).roundToInt() * 2).coerceIn(16, 48)
+                onUpdate(settings.copy(flickChipHeightPx = stepped))
+            },
+            valueRange = 16f..48f
+        )
+    }
+
+    HorizontalDivider()
+
+    val keyTypoPreview = BerryEngine.resolveKeyTypography(settings)
+    val hasCustomKeyTypo = keyTypoPreview.fontScalePercent != 100 ||
+        keyTypoPreview.subLabelFontPercent != 100 ||
+        keyTypoPreview.subLabelMode != "both" ||
+        keyTypoPreview.bold
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(
+                text = "Шрифт и подписи клавиш",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                text = "Отдельно от карточки предикта — удобно для T9 (RU + EN)",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (hasCustomKeyTypo) {
+            TextButton(
+                onClick = {
+                    onUpdate(
+                        settings.copy(
+                            keyFontSizePercent = 100,
+                            keySubLabelFontPercent = 100,
+                            keySubLabelMode = "both",
+                            keyFontBold = false
+                        )
+                    )
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Text("Сбросить", fontSize = 11.sp)
+            }
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(previewTokens.keyboardBg)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+            .padding(vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(previewTokens.keyBg)
+                .border(1.dp, previewTokens.keyBorder, RoundedCornerShape(9.dp))
+        ) {
+            if (keyTypoPreview.showQwertyAltLabels) {
+                Text(
+                    text = "@",
+                    fontSize = BerryEngine.scaleKeyFont(autoMetrics.altSp.value, keyTypoPreview.subLabelScale, 6.5f, 13f).sp,
+                    color = previewTokens.keySubText,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(top = 2.dp, end = 4.dp)
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 4.dp, end = 5.dp)
+                        .size(3.5.dp)
+                        .clip(CircleShape)
+                        .background(previewTokens.keySubText.copy(alpha = 0.6f))
+                )
+            }
+            Text(
+                text = "А",
+                fontSize = BerryEngine.scaleKeyFont(autoMetrics.letterSp.value, keyTypoPreview.fontScale, 11f, 23f).sp,
+                fontWeight = if (keyTypoPreview.bold) FontWeight.Bold else FontWeight.Medium,
+                color = previewTokens.keyText,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+        Box(
+            modifier = Modifier
+                .width(74.dp)
+                .height(44.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(previewTokens.keyBg)
+                .border(1.dp, previewTokens.keyBorder, RoundedCornerShape(9.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (!keyTypoPreview.showT9PrimaryLetters) {
+                Text(
+                    text = "2",
+                    fontSize = BerryEngine.scaleKeyFont(16.5f, keyTypoPreview.fontScale, 12f, 23f).sp,
+                    fontWeight = FontWeight.Bold,
+                    color = previewTokens.keyText
+                )
+            } else {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "2",
+                            fontSize = BerryEngine.scaleKeyFont(if (keyTypoPreview.showT9SecondaryLegend) 12f else 13f, keyTypoPreview.fontScale, 9.5f, 18f).sp,
+                            fontWeight = FontWeight.Bold,
+                            color = previewTokens.keyText
+                        )
+                        Text(
+                            text = "АБВГ",
+                            fontSize = BerryEngine.scaleKeyFont(if (keyTypoPreview.showT9SecondaryLegend) 10f else 11f, keyTypoPreview.fontScale, 8f, 15.5f).sp,
+                            fontWeight = if (keyTypoPreview.bold) FontWeight.Bold else FontWeight.SemiBold,
+                            color = previewTokens.keyText,
+                            maxLines = 1
+                        )
+                    }
+                    if (keyTypoPreview.showT9SecondaryLegend) {
+                        Text(
+                            text = "abc",
+                            fontSize = BerryEngine.scaleKeyFont(9f, keyTypoPreview.subLabelScale, 7f, 13f).sp,
+                            color = previewTokens.keySubText,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    Text("Подписи и гравировка", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        listOf(
+            "both" to "Все (RU+EN)",
+            "primary" to "Только язык",
+            "digits" to "Минимум"
+        ).forEach { (id, label) ->
+            FilterChip(
+                selected = keyTypoPreview.subLabelMode == id,
+                onClick = { onUpdate(settings.copy(keySubLabelMode = id)) },
+                label = { Text(label, fontSize = 11.sp) }
+            )
+        }
+    }
+
+    SettingSwitchRow(
+        title = "Жирный шрифт клавиш",
+        subtitle = "Повышает читаемость букв и цифр на компактных экранах",
+        checked = keyTypoPreview.bold
+    ) { onUpdate(settings.copy(keyFontBold = it)) }
+
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Размер шрифта клавиш: \${keyTypoPreview.fontScalePercent}%",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+            if (keyTypoPreview.fontScalePercent != 100) {
+                Text(
+                    text = "100%",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.clickable { onUpdate(settings.copy(keyFontSizePercent = 100)) }
+                )
+            }
+        }
+        Slider(
+            value = keyTypoPreview.fontScalePercent.toFloat(),
+            onValueChange = {
+                val stepped = ((it / 5f).roundToInt() * 5).coerceIn(75, 135)
+                onUpdate(settings.copy(keyFontSizePercent = stepped))
+            },
+            valueRange = 75f..135f
+        )
+    }
+
+    Column {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Размер доп. подписей: \${keyTypoPreview.subLabelFontPercent}%",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium
+            )
+            if (keyTypoPreview.subLabelFontPercent != 100) {
+                Text(
+                    text = "100%",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.clickable { onUpdate(settings.copy(keySubLabelFontPercent = 100)) }
+                )
+            }
+        }
+        Slider(
+            value = keyTypoPreview.subLabelFontPercent.toFloat(),
+            onValueChange = {
+                val stepped = ((it / 5f).roundToInt() * 5).coerceIn(70, 140)
+                onUpdate(settings.copy(keySubLabelFontPercent = stepped))
+            },
+            valueRange = 70f..140f
+        )
+    }
+
+    HorizontalDivider()
+
+    Text("Переключение языка (RU / EN)", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        LangSwitchMode.entries.forEach { mode ->
+            FilterChip(
+                selected = settings.langSwitchMode == mode,
+                onClick = { onUpdate(settings.copy(langSwitchMode = mode)) },
+                label = { Text(mode.titleRu, fontSize = 11.sp) }
+            )
+        }
     }
 }
 `;

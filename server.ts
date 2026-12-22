@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createZipArchive, type ZipEntryInput } from './src/utils/zipBuilder.ts';
 import { getAndroidGitHubTemplateFiles } from './src/data/androidProjectTemplate.ts';
+import { resolveTranslatePair, type TranslateSourceLang } from './src/engine/releaseNotes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -60,6 +61,12 @@ interface RewriteBody {
   text?: string;
   language?: 'ru' | 'en';
   tone?: 'casual' | 'work' | 'concise';
+}
+
+interface TranslateBody {
+  text?: string;
+  sourceLang?: TranslateSourceLang;
+  targetLang?: 'ru' | 'en';
 }
 
 interface VoiceDictateBody {
@@ -213,6 +220,7 @@ async function createApp() {
   const audioJson = express.json({ limit: '4mb' });
   const predictLimiter = createRateLimiter(60, 60_000);
   const rewriteLimiter = createRateLimiter(20, 60_000);
+  const translateLimiter = createRateLimiter(30, 60_000);
   const voiceLimiter = createRateLimiter(20, 60_000);
   const exportLimiter = createRateLimiter(6, 60_000);
 
@@ -398,6 +406,76 @@ async function createApp() {
     }
   });
 
+  app.post('/api/translate', translateLimiter, smallJson, async (req, res) => {
+    const body = (req.body ?? {}) as TranslateBody;
+    const text = String(body.text ?? '').trim().slice(0, 800);
+    if (!text) {
+      res.status(400).json({ error: 'Введите текст для перевода.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'GEMINI_API_KEY не настроен. Настройте ключ в Settings > Secrets.',
+        code: 'AI_NOT_CONFIGURED',
+      });
+      return;
+    }
+
+    const rawSource: TranslateSourceLang =
+      body.sourceLang === 'ru' || body.sourceLang === 'en' ? body.sourceLang : 'auto';
+    const rawTarget = body.targetLang === 'ru' || body.targetLang === 'en' ? body.targetLang : undefined;
+    const pair = resolveTranslatePair(text, rawSource, rawTarget);
+    const srcName = pair.source === 'ru' ? 'Russian' : 'English';
+    const dstName = pair.target === 'ru' ? 'Russian' : 'English';
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        system_instruction:
+          'You are a fast, accurate mobile keyboard translator for Russian and English. Translate naturally preserving tone, punctuation, numbers, emojis, and proper names. Return strict JSON with translatedText only.',
+        input: `Translate from ${srcName} to ${dstName}:\n\n${text}`,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              translatedText: { type: 'string' },
+            },
+            required: ['translatedText'],
+          },
+        },
+        generation_config: {
+          thinking_level: 'minimal',
+        },
+        store: false,
+      });
+
+      const parsed = JSON.parse((interaction.output_text ?? '{}').trim()) as {
+        translatedText?: string;
+      };
+      const translatedText = parsed.translatedText?.trim();
+      if (!translatedText) {
+        res.status(502).json({ error: 'Пустой ответ от переводчика ИИ.' });
+        return;
+      }
+
+      res.json({
+        translatedText,
+        detectedSourceLang: pair.source,
+        targetLang: pair.target,
+      });
+    } catch (err: unknown) {
+      const formatted = formatGeminiError(err);
+      res.status(formatted.status).json({
+        error: formatted.message,
+        code: 'AI_UPSTREAM_ERROR',
+      });
+    }
+  });
+
   app.post('/api/voice-dictate', voiceLimiter, audioJson, async (req, res) => {
     const body = (req.body ?? {}) as VoiceDictateBody;
     const rawTranscriptInput = String(body.rawTranscript ?? '').trim().slice(0, 1200);
@@ -578,7 +656,7 @@ async function createApp() {
       res.setHeader('Expires', '0');
       res.setHeader(
         'Content-Disposition',
-        'attachment; filename="berrytype-github-project-v0.0.27.zip"'
+        'attachment; filename="berrytype-github-project-v0.0.29.zip"'
       );
       res.send(Buffer.from(zipBytes));
     } catch {

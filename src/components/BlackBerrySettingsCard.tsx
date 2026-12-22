@@ -28,9 +28,23 @@ import {
   FLICK_CHIP_HEIGHT_MIN,
   FLICK_CHIP_WIDTH_MAX,
   FLICK_CHIP_WIDTH_MIN,
+  KEY_FONT_SCALE_MAX,
+  KEY_FONT_SCALE_MIN,
+  KEY_SUB_FONT_SCALE_MAX,
+  KEY_SUB_FONT_SCALE_MIN,
+  LONG_PRESS_DELAY_MAX,
+  LONG_PRESS_DELAY_MIN,
+  SPLIT_GAP_MAX,
+  SPLIT_GAP_MIN,
   resolveFlickChipMetrics,
+  resolveFormFactorLayout,
+  resolveKeyTypography,
+  resolveLongPressDelayMs,
+  scaleKeyFont,
+  type KeySubLabelMode,
   type KeyboardSettings,
 } from '../engine/keyboardSettings';
+import { parseReleaseNotes } from '../engine/releaseNotes';
 import type { ExternalDictionary } from '../engine/userDictionary';
 import {
   computeKeyboardMetrics,
@@ -118,6 +132,8 @@ interface BlackBerrySettingsCardProps {
     rawJson: string,
     mode: BackupImportMode
   ) => { ok: true; counts: BackupCounts } | { ok: false; error: string };
+  previewOrientation?: 'portrait' | 'landscape';
+  onChangePreviewOrientation?: (orientation: 'portrait' | 'landscape') => void;
 }
 
 interface ToggleRowProps {
@@ -222,6 +238,8 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
   backupSummary,
   onExportBackup,
   onImportBackup,
+  previewOrientation = 'portrait',
+  onChangePreviewOrientation,
 }) => {
   const [tab, setTab] = useState<SettingsTab>('prediction');
   const [backupMode, setBackupMode] = useState<BackupImportMode>('merge');
@@ -244,6 +262,7 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
     releaseUrl?: string;
     apkUrl?: string;
     tag?: string;
+    notes?: string[];
   }>({ kind: 'idle', message: '' });
 
   const handleRepoChange = (value: string) => {
@@ -289,9 +308,11 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
       const data = (await res.json()) as {
         tag_name?: string;
         html_url?: string;
+        body?: string;
         assets?: Array<{ name?: string; browser_download_url?: string }>;
       };
       const tag = data.tag_name?.trim() || '';
+      const notes = parseReleaseNotes(typeof data.body === 'string' ? data.body : '', 8);
       const apkAsset = data.assets?.find((a) =>
         typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk')
       );
@@ -312,6 +333,7 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
           releaseUrl: safeReleaseUrl,
           apkUrl: safeApkUrl,
           tag,
+          notes,
         });
       } else {
         setUpdateStatus({
@@ -322,6 +344,7 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
           releaseUrl: safeReleaseUrl,
           apkUrl: safeApkUrl,
           tag: tag || undefined,
+          notes,
         });
       }
     } catch {
@@ -637,6 +660,65 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
               ))}
             </div>
           </div>
+
+          <div
+            data-testid="settings-long-press-delay"
+            className="py-2.5 space-y-2"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                  Задержка долгого нажатия
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  Сейчас: {resolveLongPressDelayMs(settings.longPressDelayMs)} мс · для доп. символов, Caps Lock и удаления
+                </div>
+              </div>
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 self-start sm:self-auto flex-wrap">
+                {[250, 320, 380, 480, 600].map((ms) => {
+                  const active = resolveLongPressDelayMs(settings.longPressDelayMs) === ms;
+                  return (
+                    <button
+                      key={ms}
+                      type="button"
+                      data-testid={`settings-long-press-${ms}`}
+                      aria-pressed={active}
+                      onClick={() => onUpdateSetting('longPressDelayMs', ms)}
+                      className={`px-2 py-1 rounded-lg text-xs font-medium tabular-nums transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-50 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {ms} мс
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                {LONG_PRESS_DELAY_MIN}
+              </span>
+              <input
+                type="range"
+                data-testid="settings-long-press-slider"
+                min={LONG_PRESS_DELAY_MIN}
+                max={LONG_PRESS_DELAY_MAX}
+                step={10}
+                value={resolveLongPressDelayMs(settings.longPressDelayMs)}
+                onChange={(e) =>
+                  onUpdateSetting('longPressDelayMs', Number(e.target.value))
+                }
+                aria-label="Задержка долгого нажатия (мс)"
+                className="flex-1 h-2 rounded-lg appearance-none cursor-pointer bg-slate-200 dark:bg-slate-700"
+                style={{ accentColor: activeTokens.primary }}
+              />
+              <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                {LONG_PRESS_DELAY_MAX} мс
+              </span>
+            </div>
+          </div>
         </div>
       )}
 
@@ -687,6 +769,16 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
             checked={settings.glideTypingEnabled}
             onToggle={() =>
               onUpdateSetting('glideTypingEnabled', !settings.glideTypingEnabled)
+            }
+            accentColor={activeTokens.primary}
+            darkMode={darkMode}
+          />
+          <SettingsToggleRow
+            label="Переводчик RU ↔ EN в панели инструментов"
+            description="Показывать кнопку быстрого перевода текста через Gemini прямо над клавиатурой"
+            checked={settings.translatorEnabled}
+            onToggle={() =>
+              onUpdateSetting('translatorEnabled', !settings.translatorEnabled)
             }
             accentColor={activeTokens.primary}
             darkMode={darkMode}
@@ -1078,6 +1170,171 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
               </div>
             </div>
 
+            {/* Landscape Compact & Split Layout Controls */}
+            {(() => {
+              const ff = resolveFormFactorLayout(settings, {
+                isLandscape: previewOrientation === 'landscape',
+                isWideScreen: previewOrientation === 'landscape',
+              });
+              return (
+                <div
+                  data-testid="form-factor-settings"
+                  className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                        Альбомная ориентация и Split-раскладка
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">
+                        {ff.compactLandscape && ff.splitActive
+                          ? `Сейчас: компактная + split (зазор ${ff.splitGapPx} px)`
+                          : ff.compactLandscape
+                            ? 'Сейчас: компактный режим для альбомной ориентации'
+                            : ff.splitActive
+                              ? `Сейчас: split-раскладка (зазор ${ff.splitGapPx} px)`
+                              : 'Сейчас: стандартная портретная раскладка'}
+                      </div>
+                    </div>
+                    {onChangePreviewOrientation && (
+                      <div
+                        role="group"
+                        aria-label="Ориентация предпросмотра"
+                        className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 shrink-0 self-start sm:self-auto"
+                      >
+                        {(
+                          [
+                            { id: 'portrait', label: 'Портрет' },
+                            { id: 'landscape', label: 'Альбом' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            data-testid={`settings-preview-orient-${opt.id}`}
+                            aria-pressed={previewOrientation === opt.id}
+                            onClick={() => onChangePreviewOrientation(opt.id)}
+                            className={`px-2.5 py-1 min-h-[30px] text-xs font-medium rounded-lg transition-colors whitespace-nowrap ${
+                              previewOrientation === opt.id
+                                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-50 shadow-sm'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                        Компактный режим (альбомная)
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Снижает высоту клавиш и панелей, освобождая экран в landscape
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 shrink-0 self-start sm:self-auto">
+                      {(
+                        [
+                          { id: 'auto', label: 'Авто' },
+                          { id: 'on', label: 'Вкл' },
+                          { id: 'off', label: 'Выкл' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`settings-landscape-compact-${opt.id}`}
+                          aria-pressed={settings.landscapeCompactMode === opt.id}
+                          onClick={() => onUpdateSetting('landscapeCompactMode', opt.id)}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                            settings.landscapeCompactMode === opt.id
+                              ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-50 shadow-sm'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                        Split-раскладка (планшет / альбом)
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {settings.keyboardLayoutMode === 't9'
+                          ? 'Не применяется к сетке T9 (3×4)'
+                          : 'Разделяет клавиши на две половины под большие пальцы (включая пробел)'}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 shrink-0 self-start sm:self-auto">
+                      {(
+                        [
+                          { id: 'off', label: 'Выкл' },
+                          { id: 'auto', label: 'Авто' },
+                          { id: 'on', label: 'Вкл' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`settings-split-layout-${opt.id}`}
+                          aria-pressed={settings.splitLayoutMode === opt.id}
+                          onClick={() => {
+                            onUpdateSetting('splitLayoutMode', opt.id);
+                            if (opt.id === 'on' && settings.oneHandedMode !== 'off') {
+                              onUpdateSetting('oneHandedMode', 'off');
+                            }
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                            settings.splitLayoutMode === opt.id
+                              ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-50 shadow-sm'
+                              : 'text-slate-600 dark:text-slate-400'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {settings.splitLayoutMode !== 'off' && (
+                    <div className="flex items-center gap-3 pt-0.5">
+                      <span className="text-xs text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                        Зазор Split
+                      </span>
+                      <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                        {SPLIT_GAP_MIN}
+                      </span>
+                      <input
+                        type="range"
+                        data-testid="settings-split-gap-slider"
+                        min={SPLIT_GAP_MIN}
+                        max={SPLIT_GAP_MAX}
+                        step={4}
+                        value={settings.splitGapPx}
+                        onChange={(e) =>
+                          onUpdateSetting('splitGapPx', Number(e.target.value))
+                        }
+                        aria-label="Зазор между половинами split-раскладки"
+                        className="w-full h-2 rounded-lg appearance-none cursor-pointer bg-slate-200 dark:bg-slate-700"
+                        style={{ accentColor: activeTokens.primary }}
+                      />
+                      <span className="text-xs font-mono tabular-nums font-semibold text-slate-800 dark:text-slate-200 min-w-[46px] text-right">
+                        {settings.splitGapPx} px
+                      </span>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
             {/* Floating Prediction Card Appearance & Size Controls */}
             {(() => {
               const previewChip = resolveFlickChipMetrics(
@@ -1269,6 +1526,280 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                           onUpdateSetting('flickChipHeightPx', Number(e.target.value))
                         }
                         aria-label="Высота карточки предиктивного ввода"
+                        className="w-full h-2 rounded-lg appearance-none cursor-pointer bg-slate-200 dark:bg-slate-700"
+                        style={{ accentColor: activeTokens.primary }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Key Font & Engraving Labels (Separate from Prediction Card) */}
+            {(() => {
+              const keyTypo = resolveKeyTypography(settings);
+              const hasCustomKeyTypo =
+                keyTypo.fontScalePercent !== 100 ||
+                keyTypo.subLabelFontPercent !== 100 ||
+                keyTypo.subLabelMode !== 'both' ||
+                keyTypo.bold;
+              const subModeOptions: ReadonlyArray<{ id: KeySubLabelMode; label: string }> = [
+                { id: 'both', label: 'Все (RU+EN)' },
+                { id: 'primary', label: 'Только язык' },
+                { id: 'digits', label: 'Минимум' },
+              ];
+              return (
+                <div
+                  data-testid="key-typography-settings"
+                  className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                        Шрифт и подписи клавиш
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">
+                        Отдельно от карточки предикта — удобно для двойной гравировки T9 (RU + EN)
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div
+                        data-testid="key-typography-preview"
+                        className="flex items-center gap-1.5 px-2 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700"
+                        style={{ backgroundColor: activeTokens.keyboardBg }}
+                      >
+                        {/* QWERTY preview key */}
+                        <div
+                          className="relative w-10 h-10 rounded-lg border flex items-center justify-center overflow-hidden"
+                          style={{
+                            backgroundColor: activeTokens.keyBg,
+                            borderColor: activeTokens.keyBorder,
+                            color: activeTokens.keyText,
+                          }}
+                        >
+                          {keyTypo.showQwertyAltLabels ? (
+                            <span
+                              className="absolute top-[2px] right-[3px] font-medium leading-none"
+                              style={{
+                                color: activeTokens.keySubText,
+                                fontSize: `${scaleKeyFont(
+                                  heightMetrics.altFontPx,
+                                  keyTypo.subLabelScale,
+                                  6.5,
+                                  13
+                                )}px`,
+                              }}
+                            >
+                              @
+                            </span>
+                          ) : (
+                            <span
+                              aria-hidden="true"
+                              className="absolute top-[3px] right-[4px] w-[3px] h-[3px] rounded-full opacity-60"
+                              style={{ backgroundColor: activeTokens.keySubText }}
+                            />
+                          )}
+                          <span
+                            className={`${keyTypo.bold ? 'font-bold' : 'font-medium'} leading-none`}
+                            style={{
+                              fontSize: `${scaleKeyFont(
+                                heightMetrics.letterFontPx,
+                                keyTypo.fontScale,
+                                11,
+                                23
+                              )}px`,
+                            }}
+                          >
+                            А
+                          </span>
+                        </div>
+
+                        {/* T9 preview key */}
+                        <div
+                          className="min-w-[66px] h-10 px-1.5 rounded-lg border flex flex-col items-center justify-center overflow-hidden"
+                          style={{
+                            backgroundColor: activeTokens.keyBg,
+                            borderColor: activeTokens.keyBorder,
+                            color: activeTokens.keyText,
+                          }}
+                        >
+                          {!keyTypo.showT9PrimaryLetters ? (
+                            <span
+                              className="font-bold font-mono tabular-nums leading-none"
+                              style={{
+                                fontSize: `${scaleKeyFont(16.5, keyTypo.fontScale, 12, 23)}px`,
+                              }}
+                            >
+                              2
+                            </span>
+                          ) : (
+                            <>
+                              <div className="flex items-baseline gap-1 leading-none whitespace-nowrap">
+                                <span
+                                  className="font-bold font-mono tabular-nums"
+                                  style={{
+                                    fontSize: `${scaleKeyFont(
+                                      keyTypo.showT9SecondaryLegend ? 12.5 : 13.5,
+                                      keyTypo.fontScale,
+                                      9.5,
+                                      18
+                                    )}px`,
+                                  }}
+                                >
+                                  2
+                                </span>
+                                <span
+                                  className={`${keyTypo.bold ? 'font-bold' : 'font-semibold'} tracking-tight`}
+                                  style={{
+                                    fontSize: `${scaleKeyFont(
+                                      keyTypo.showT9SecondaryLegend ? 10.5 : 11.5,
+                                      keyTypo.fontScale,
+                                      8,
+                                      15.5
+                                    )}px`,
+                                  }}
+                                >
+                                  АБВГ
+                                </span>
+                              </div>
+                              {keyTypo.showT9SecondaryLegend && (
+                                <span
+                                  className="mt-[2px] font-medium leading-none opacity-80"
+                                  style={{
+                                    color: activeTokens.keySubText,
+                                    fontSize: `${scaleKeyFont(9.5, keyTypo.subLabelScale, 7, 13)}px`,
+                                  }}
+                                >
+                                  abc
+                                </span>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      {hasCustomKeyTypo && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onUpdateSetting('keyFontSizePercent', 100);
+                            onUpdateSetting('keySubLabelFontPercent', 100);
+                            onUpdateSetting('keySubLabelMode', 'both');
+                            onUpdateSetting('keyFontBold', false);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                        >
+                          Сбросить
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Sub-label mode */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="text-xs font-medium text-slate-800 dark:text-slate-200">
+                      Подписи и гравировка
+                    </div>
+                    <div
+                      role="group"
+                      aria-label="Режим подписей клавиш"
+                      className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 self-start sm:self-auto"
+                    >
+                      {subModeOptions.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`key-sublabel-mode-${opt.id}`}
+                          aria-pressed={keyTypo.subLabelMode === opt.id}
+                          onClick={() => onUpdateSetting('keySubLabelMode', opt.id)}
+                          className={`px-2.5 py-1.5 min-h-[32px] text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                            keyTypo.subLabelMode === opt.id
+                              ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-50 shadow-sm'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <SettingsToggleRow
+                    label="Жирный шрифт клавиш"
+                    description="Повышает читаемость букв и цифр на компактных экранах"
+                    checked={keyTypo.bold}
+                    onToggle={() => onUpdateSetting('keyFontBold', !keyTypo.bold)}
+                    accentColor={activeTokens.primary}
+                    darkMode={darkMode}
+                  />
+
+                  <div className="space-y-2.5">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-slate-800 dark:text-slate-200">
+                          Размер шрифта клавиш
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                            {keyTypo.fontScalePercent}%
+                          </span>
+                          {keyTypo.fontScalePercent !== 100 && (
+                            <button
+                              type="button"
+                              onClick={() => onUpdateSetting('keyFontSizePercent', 100)}
+                              className="px-1.5 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                            >
+                              100%
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        min={KEY_FONT_SCALE_MIN}
+                        max={KEY_FONT_SCALE_MAX}
+                        step={5}
+                        value={keyTypo.fontScalePercent}
+                        onChange={(e) =>
+                          onUpdateSetting('keyFontSizePercent', Number(e.target.value))
+                        }
+                        aria-label="Размер шрифта клавиш"
+                        className="w-full h-2 rounded-lg appearance-none cursor-pointer bg-slate-200 dark:bg-slate-700"
+                        style={{ accentColor: activeTokens.primary }}
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-medium text-slate-800 dark:text-slate-200">
+                          Размер доп. подписей и гравировки
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                            {keyTypo.subLabelFontPercent}%
+                          </span>
+                          {keyTypo.subLabelFontPercent !== 100 && (
+                            <button
+                              type="button"
+                              onClick={() => onUpdateSetting('keySubLabelFontPercent', 100)}
+                              className="px-1.5 py-0.5 rounded-md text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                            >
+                              100%
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        min={KEY_SUB_FONT_SCALE_MIN}
+                        max={KEY_SUB_FONT_SCALE_MAX}
+                        step={5}
+                        value={keyTypo.subLabelFontPercent}
+                        onChange={(e) =>
+                          onUpdateSetting('keySubLabelFontPercent', Number(e.target.value))
+                        }
+                        aria-label="Размер дополнительных подписей и гравировки"
                         className="w-full h-2 rounded-lg appearance-none cursor-pointer bg-slate-200 dark:bg-slate-700"
                         style={{ accentColor: activeTokens.primary }}
                       />
@@ -1524,6 +2055,29 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                 />
                 <span>{updateStatus.message}</span>
               </div>
+              {updateStatus.notes && updateStatus.notes.length > 0 && (
+                <div
+                  data-testid="about-release-notes"
+                  className="ml-6 rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-white/80 dark:bg-slate-900/60 p-2.5 space-y-1.5"
+                >
+                  <div
+                    className="text-[11px] font-semibold"
+                    style={{
+                      color:
+                        updateStatus.kind === 'update'
+                          ? activeTokens.primary
+                          : undefined,
+                    }}
+                  >
+                    Что нового{updateStatus.tag ? ` в ${updateStatus.tag}` : ''}:
+                  </div>
+                  <ul className="list-disc list-inside space-y-0.5 text-[11px] text-slate-700 dark:text-slate-200 leading-snug">
+                    {updateStatus.notes.map((line, idx) => (
+                      <li key={idx}>{line}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               {(updateStatus.apkUrl || updateStatus.releaseUrl) && (
                 <div className="flex flex-wrap gap-2 pl-6">
                   {updateStatus.apkUrl && (

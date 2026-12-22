@@ -75,6 +75,14 @@ data class T9KeySpec(
     val letters: String
 )
 
+data class T9NumpadKeySpec(
+    val id: String,
+    val primary: String,
+    val secondary: String,
+    val longChar: String,
+    val isSpaceLong: Boolean = false
+)
+
 data class T9SymbolSpec(
     val id: String,
     val label: String,
@@ -113,7 +121,9 @@ data class VoiceInsertionDelta(
 )
 
 data class InputPolicy(
+    val fieldKind: String = "standard",
     val allowSuggestions: Boolean = true,
+    val allowT9Decoding: Boolean = true,
     val allowAutocorrect: Boolean = true,
     val allowLearning: Boolean = true,
     val allowUserDictionary: Boolean = true,
@@ -585,8 +595,56 @@ object BerryEngine {
 
     val T9_PUNCT_CYCLE = listOf(".", ",", "?", "!")
 
+    val T9_NUMPAD_KEYS = listOf(
+        T9NumpadKeySpec("1", "1", "-", "-"),
+        T9NumpadKeySpec("2", "2", "(", "("),
+        T9NumpadKeySpec("3", "3", ")", ")"),
+        T9NumpadKeySpec("4", "4", "/", "/"),
+        T9NumpadKeySpec("5", "5", ":", ":"),
+        T9NumpadKeySpec("6", "6", ".", "."),
+        T9NumpadKeySpec("7", "7", ",", ","),
+        T9NumpadKeySpec("8", "8", "=", "="),
+        T9NumpadKeySpec("9", "9", "%", "%"),
+        T9NumpadKeySpec("plus", "+", "*", "*"),
+        T9NumpadKeySpec("0", "0", "␣", " ", isSpaceLong = true),
+        T9NumpadKeySpec("dot", ".", "#", "#")
+    )
+
+    val T9_NUMPAD_QUICK_SYMBOLS = listOf("+", "-", "(", ")", ".", "/", ":", " ", ",", "#", "*", "@")
+
+    fun nextT9InputMode(mode: String): String = when (mode) {
+        "t9" -> "multitap"
+        "multitap" -> "numpad"
+        else -> "t9"
+    }
+
     fun getT9Keypad(isRussian: Boolean): List<T9KeySpec> =
         if (isRussian) T9_KEYPAD_RU else T9_KEYPAD_EN
+
+    const val MULTITAP_COMMIT_DELAY_MS: Long = 850L
+
+    fun getMultitapChars(digit: String, isRussian: Boolean, shiftMode: String = "off"): List<String> {
+        if (digit.length != 1 || digit[0] !in '2'..'9') return emptyList()
+        val raw = if (isRussian) {
+            when (digit) {
+                "2" -> "абвг"
+                "3" -> "деёжз"
+                "4" -> "ийкл"
+                "5" -> "мноп"
+                "6" -> "рсту"
+                "7" -> "фхцч"
+                "8" -> "шщъы"
+                "9" -> "ьэюя"
+                else -> ""
+            }
+        } else {
+            getT9Keypad(false).find { it.digit == digit }?.letters ?: ""
+        }
+        if (raw.isEmpty()) return emptyList()
+        val upper = shiftMode == "once" || shiftMode == "caps"
+        val letters = raw.map { ch -> if (upper) ch.uppercase() else ch.lowercase() }
+        return letters + digit
+    }
 
     val T9_SYMBOL_PAGES_RU = listOf(
         listOf(
@@ -1850,7 +1908,9 @@ object BerryEngine {
 
         if (isPassword) {
             return InputPolicy(
+                fieldKind = "password",
                 allowSuggestions = false,
+                allowT9Decoding = false,
                 allowAutocorrect = false,
                 allowLearning = false,
                 allowUserDictionary = false,
@@ -1879,7 +1939,9 @@ object BerryEngine {
 
         if (isNumericOrPhone || isOtpHint) {
             return InputPolicy(
+                fieldKind = if (isOtpHint) "otp" else "numeric",
                 allowSuggestions = false,
+                allowT9Decoding = false,
                 allowAutocorrect = false,
                 allowLearning = false,
                 allowUserDictionary = false,
@@ -1902,15 +1964,24 @@ object BerryEngine {
 
         val noSuggestions = typeClass == InputType.TYPE_CLASS_TEXT &&
             (flags and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0
-        val isUriOrEmail = typeClass == InputType.TYPE_CLASS_TEXT && (
-            variation == InputType.TYPE_TEXT_VARIATION_URI ||
-                variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
+        val isUrl = typeClass == InputType.TYPE_CLASS_TEXT &&
+            variation == InputType.TYPE_TEXT_VARIATION_URI
+        val isEmail = typeClass == InputType.TYPE_CLASS_TEXT && (
+            variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
                 variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
             )
+        val isUriOrEmail = isUrl || isEmail
+        val resolvedKind = when {
+            isEmail -> "email"
+            isUrl -> "url"
+            else -> "standard"
+        }
 
         if (noSuggestions) {
             return InputPolicy(
+                fieldKind = resolvedKind,
                 allowSuggestions = false,
+                allowT9Decoding = true,
                 allowAutocorrect = false,
                 allowLearning = false,
                 allowUserDictionary = false,
@@ -1932,6 +2003,7 @@ object BerryEngine {
 
         if (isIncognito) {
             return InputPolicy(
+                fieldKind = resolvedKind,
                 allowSuggestions = true,
                 allowAutocorrect = !isUriOrEmail,
                 allowLearning = false,
@@ -1950,6 +2022,7 @@ object BerryEngine {
 
         if (isUriOrEmail) {
             return InputPolicy(
+                fieldKind = resolvedKind,
                 allowSuggestions = true,
                 allowAutocorrect = false,
                 allowLearning = false,
@@ -1962,7 +2035,7 @@ object BerryEngine {
                 allowClipboardRecord = true,
                 preferNumpad = false,
                 isIncognito = false,
-                stripNotice = if (variation == InputType.TYPE_TEXT_VARIATION_URI) {
+                stripNotice = if (isUrl) {
                     "Адресная строка · автокоррект отключён"
                 } else {
                     "Поле email · автокоррект отключён"
@@ -1971,6 +2044,239 @@ object BerryEngine {
         }
 
         return InputPolicy()
+    }
+
+    private val CONTEXTUAL_EMAIL_DOMAINS_RU = listOf(
+        ".ru", "@gmail.com", "@yandex.ru", "@mail.ru",
+        "@vk.com", "@ya.ru", "@bk.ru", "@inbox.ru",
+        "@list.ru", "@rambler.ru", "@icloud.com", "@outlook.com"
+    )
+    private val CONTEXTUAL_EMAIL_DOMAINS_EN = listOf(
+        ".com", "@gmail.com", "@outlook.com", "@yahoo.com",
+        "@icloud.com", "@hotmail.com", "@proton.me", "@live.com",
+        "@me.com", "@yandex.ru", "@mail.ru", ".org"
+    )
+    private val CONTEXTUAL_URL_DOMAINS_RU = listOf(
+        ".ru", ".com", ".рф", ".org",
+        ".net", ".io", ".su", ".dev",
+        ".info", ".me", ".app", "www."
+    )
+    private val CONTEXTUAL_URL_DOMAINS_EN = listOf(
+        ".com", ".org", ".net", ".io",
+        ".dev", ".ai", ".app", ".co",
+        ".ru", ".edu", ".uk", "www."
+    )
+
+    fun getContextualDotPopupChars(fieldKind: String, isRussian: Boolean): List<String> =
+        when (fieldKind) {
+            "email" -> if (isRussian) CONTEXTUAL_EMAIL_DOMAINS_RU else CONTEXTUAL_EMAIL_DOMAINS_EN
+            "url" -> if (isRussian) CONTEXTUAL_URL_DOMAINS_RU else CONTEXTUAL_URL_DOMAINS_EN
+            else -> emptyList()
+        }
+
+    fun applyContextualDomainInsert(beforeCursor: String, picked: String): String {
+        if (picked.isEmpty()) return picked
+        if (picked.startsWith("@") && beforeCursor.endsWith("@")) return picked.drop(1)
+        if (picked.startsWith(".") && beforeCursor.endsWith(".")) return picked.drop(1)
+        return picked
+    }
+
+    private val CLIPBOARD_TEMPLATE_VAR_REGEX = Regex("\\{(date|time|datetime|year|weekday)\\}", RegexOption.IGNORE_CASE)
+    private val RU_WEEKDAYS_SHORT = arrayOf("вс", "пн", "вт", "ср", "чт", "пт", "сб")
+    private val EN_WEEKDAYS_SHORT = arrayOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+
+    fun hasTemplateVariables(text: String): Boolean =
+        CLIPBOARD_TEMPLATE_VAR_REGEX.containsMatchIn(text)
+
+    fun expandClipboardTemplate(
+        text: String,
+        nowMs: Long = System.currentTimeMillis(),
+        isRussian: Boolean = true
+    ): String {
+        if (!hasTemplateVariables(text)) return text
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = nowMs }
+        val day = cal.get(java.util.Calendar.DAY_OF_MONTH)
+        val month = cal.get(java.util.Calendar.MONTH) + 1
+        val year = cal.get(java.util.Calendar.YEAR)
+        val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        val minute = cal.get(java.util.Calendar.MINUTE)
+        val dowIdx = (cal.get(java.util.Calendar.DAY_OF_WEEK) - java.util.Calendar.SUNDAY).coerceIn(0, 6)
+        val dateStr = String.format(java.util.Locale.US, "%02d.%02d.%04d", day, month, year)
+        val timeStr = String.format(java.util.Locale.US, "%02d:%02d", hour, minute)
+        val yearStr = year.toString()
+        val weekday = if (isRussian) RU_WEEKDAYS_SHORT[dowIdx] else EN_WEEKDAYS_SHORT[dowIdx]
+        return CLIPBOARD_TEMPLATE_VAR_REGEX.replace(text) { m ->
+            when (m.groupValues[1].lowercase(java.util.Locale.ROOT)) {
+                "date" -> dateStr
+                "time" -> timeStr
+                "datetime" -> "$dateStr $timeStr"
+                "year" -> yearStr
+                "weekday" -> weekday
+                else -> m.value
+            }
+        }
+    }
+
+    private val SELECTION_WRAP_PAIRS = mapOf(
+        "«" to Pair("«", "»"),
+        "»" to Pair("«", "»"),
+        "\"" to Pair("\"", "\""),
+        "'" to Pair("'", "'"),
+        "“" to Pair("“", "”"),
+        "”" to Pair("“", "”"),
+        "(" to Pair("(", ")"),
+        ")" to Pair("(", ")"),
+        "[" to Pair("[", "]"),
+        "]" to Pair("[", "]"),
+        "{" to Pair("{", "}"),
+        "}" to Pair("{", "}")
+    )
+
+    fun wrapSelectionWithPair(selected: String, ch: String): String? {
+        if (selected.isEmpty() || ch.length != 1) return null
+        val pair = SELECTION_WRAP_PAIRS[ch] ?: return null
+        return pair.first + selected + pair.second
+    }
+
+    fun cycleSelectionCase(selected: String): String {
+        if (selected.isEmpty()) return selected
+        val lower = selected.lowercase()
+        val upper = selected.uppercase()
+        if (lower == upper) return selected
+        val chars = lower.toCharArray()
+        for (i in chars.indices) {
+            val c = chars[i]
+            if (c.lowercaseChar() != c.uppercaseChar()) {
+                chars[i] = c.uppercaseChar()
+                break
+            }
+        }
+        val title = String(chars)
+        return when {
+            selected == upper -> lower
+            selected == title -> upper
+            selected == lower -> if (title != lower) title else upper
+            else -> title
+        }
+    }
+
+    data class SplitRow(
+        val left: List<KeyDef>,
+        val right: List<KeyDef>,
+        val leftWeight: Float,
+        val rightWeight: Float
+    )
+
+    data class KeyTypography(
+        val fontScalePercent: Int,
+        val subLabelFontPercent: Int,
+        val fontScale: Float,
+        val subLabelScale: Float,
+        val subLabelMode: String,
+        val showQwertyAltLabels: Boolean,
+        val showT9PrimaryLetters: Boolean,
+        val showT9SecondaryLegend: Boolean,
+        val bold: Boolean
+    )
+
+    fun resolveKeyTypography(settings: BerrySettings): KeyTypography {
+        val mainPct = settings.keyFontSizePercent.coerceIn(75, 135)
+        val subPct = settings.keySubLabelFontPercent.coerceIn(70, 140)
+        val mode = when (settings.keySubLabelMode) {
+            "primary", "digits" -> settings.keySubLabelMode
+            else -> "both"
+        }
+        return KeyTypography(
+            fontScalePercent = mainPct,
+            subLabelFontPercent = subPct,
+            fontScale = mainPct / 100f,
+            subLabelScale = subPct / 100f,
+            subLabelMode = mode,
+            showQwertyAltLabels = mode != "digits",
+            showT9PrimaryLetters = mode != "digits",
+            showT9SecondaryLegend = mode == "both",
+            bold = settings.keyFontBold
+        )
+    }
+
+    fun scaleKeyFont(baseSize: Float, scale: Float, minSize: Float, maxSize: Float): Float {
+        val rounded = Math.round(baseSize * scale * 2f) / 2f
+        return rounded.coerceIn(minSize, maxSize)
+    }
+
+    data class FormFactorLayout(
+        val compactLandscape: Boolean,
+        val splitActive: Boolean,
+        val effectiveOneHandedMode: String,
+        val splitGapDp: Int
+    )
+
+    fun resolveFormFactorLayout(
+        settings: BerrySettings,
+        isLandscape: Boolean,
+        isWideScreen: Boolean
+    ): FormFactorLayout {
+        val compactLandscape = settings.landscapeCompactMode == "on" ||
+            (settings.landscapeCompactMode == "auto" && isLandscape)
+        val clampedGap = settings.splitGapPx.coerceIn(24, 140)
+        val canSplit = settings.keyboardLayoutMode != "t9"
+        val wantsSplit = canSplit && (
+            settings.splitLayoutMode == "on" ||
+                (settings.splitLayoutMode == "auto" && (isLandscape || isWideScreen))
+            )
+        val splitActive = if (settings.splitLayoutMode == "on") {
+            canSplit
+        } else {
+            wantsSplit && settings.oneHandedMode == "off"
+        }
+        val effectiveOneHandedMode = if (splitActive) "off" else settings.oneHandedMode
+        return FormFactorLayout(
+            compactLandscape = compactLandscape,
+            splitActive = splitActive,
+            effectiveOneHandedMode = effectiveOneHandedMode,
+            splitGapDp = clampedGap
+        )
+    }
+
+    fun splitRow(row: List<KeyDef>): SplitRow {
+        if (row.size <= 1) {
+            return SplitRow(
+                left = row,
+                right = emptyList(),
+                leftWeight = row.sumOf { it.weight.toDouble() }.toFloat(),
+                rightWeight = 1f
+            )
+        }
+        val spaceIdx = row.indexOfFirst { it.type == KeyType.SPACE }
+        if (spaceIdx != -1) {
+            val spaceKey = row[spaceIdx]
+            val before = row.subList(0, spaceIdx)
+            val after = row.subList(spaceIdx + 1, row.size)
+            val leftSpaceW = spaceKey.weight * 0.48f
+            val rightSpaceW = spaceKey.weight * 0.52f
+            val left = before + spaceKey.copy(id = "${spaceKey.id}-left", weight = leftSpaceW)
+            val right = listOf(spaceKey.copy(id = "${spaceKey.id}-right", weight = rightSpaceW)) + after
+            return SplitRow(
+                left = left,
+                right = right,
+                leftWeight = left.sumOf { it.weight.toDouble() }.toFloat(),
+                rightWeight = right.sumOf { it.weight.toDouble() }.toFloat()
+            )
+        }
+        val splitIdx = when {
+            row.all { it.isNumberRow } && row.size == 10 -> 5
+            row.first().type == KeyType.SHIFT && row.last().type == KeyType.BACKSPACE -> 5
+            row.size == 11 || row.size == 10 || row.size == 9 -> 5
+            else -> (row.size + 1) / 2
+        }
+        val left = row.subList(0, splitIdx)
+        val right = row.subList(splitIdx, row.size)
+        return SplitRow(
+            left = left,
+            right = right,
+            leftWeight = left.sumOf { it.weight.toDouble() }.toFloat(),
+            rightWeight = right.sumOf { it.weight.toDouble() }.toFloat()
+        )
     }
 
     fun resolveEnterAction(imeOptions: Int, inputType: Int): EnterAction {
@@ -3011,7 +3317,60 @@ object BerryEngine {
 
         return candidates.sortedBy { it.second }.take(maxResults).map { it.first }
     }
+
+    fun detectTranslateLanguage(text: String): String {
+        val cyr = Regex("[А-Яа-яЁё]").findAll(text).count()
+        val lat = Regex("[A-Za-z]").findAll(text).count()
+        return if (cyr >= lat && cyr > 0) "ru" else "en"
+    }
+
+    fun resolveTranslatePair(text: String, source: String): Pair<String, String> {
+        return when (source) {
+            "ru" -> "ru" to "en"
+            "en" -> "en" to "ru"
+            else -> {
+                val detected = detectTranslateLanguage(text)
+                if (detected == "ru") "ru" to "en" else "en" to "ru"
+            }
+        }
+    }
+
+    fun parseReleaseNotes(rawBody: String, maxItems: Int = 8): List<String> {
+        if (rawBody.isBlank()) return emptyList()
+        val result = mutableListOf<String>()
+        val seen = mutableSetOf<String>()
+        val cleanHtml = rawBody.replace(Regex("<!--[\\s\\S]*?-->"), "")
+        for (rawLine in cleanHtml.split('\n')) {
+            if (result.size >= maxItems) break
+            var line = rawLine.trim()
+            if (line.isEmpty()) continue
+            if (Regex("^#{1,6}\\s+").containsMatchIn(line)) continue
+            if (Regex("^(-{3,}|\\*{3,}|_{3,})$").matches(line)) continue
+            if (Regex("^(full changelog|sha256|checksums?)[:\\s]", RegexOption.IGNORE_CASE).containsMatchIn(line)) continue
+            if (line.startsWith(">")) continue
+            line = line
+                .replace(Regex("^[-*+•]\\s+"), "")
+                .replace(Regex("^\\d+[.)]\\s+"), "")
+                .replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
+                .replace(Regex("[*_`~]+"), "")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (line.length < 4) continue
+            val key = line.lowercase()
+            if (seen.add(key)) {
+                result.add(if (line.length > 160) line.take(157).trimEnd() + "…" else line)
+            }
+        }
+        return result
+    }
 }
+
+data class AiTranslateResult(
+    val translatedText: String? = null,
+    val sourceLang: String = "ru",
+    val targetLang: String = "en",
+    val error: String? = null
+)
 
 data class AiPredictionResponse(
     val nextWords: List<String> = emptyList(),
@@ -3172,6 +3531,67 @@ object BerryAiClient {
             if (refined.isNotEmpty()) refined to null else null to "Речь не распознана"
         } catch (e: Exception) {
             null to (e.localizedMessage ?: "Ошибка Gemini Audio")
+        }
+    }
+
+    suspend fun translateText(
+        apiKey: String,
+        text: String,
+        sourceLang: String = "auto"
+    ): AiTranslateResult = withContext(Dispatchers.IO) {
+        val cleanKey = apiKey.trim()
+        val trimmed = text.trim()
+        val (resolvedSource, resolvedTarget) = BerryEngine.resolveTranslatePair(trimmed, sourceLang)
+        if (cleanKey.isEmpty()) {
+            return@withContext AiTranslateResult(
+                sourceLang = resolvedSource,
+                targetLang = resolvedTarget,
+                error = "Укажите API-ключ Gemini в разделе «ИИ и XT9»"
+            )
+        }
+        if (trimmed.isEmpty()) {
+            return@withContext AiTranslateResult(
+                sourceLang = resolvedSource,
+                targetLang = resolvedTarget,
+                error = "Введите текст для перевода"
+            )
+        }
+        val fromName = if (resolvedSource == "ru") "Russian" else "English"
+        val toName = if (resolvedTarget == "ru") "Russian" else "English"
+        val prompt = buildString {
+            appendLine("Translate the user text from $fromName to $toName.")
+            appendLine("Preserve tone, punctuation, emojis, names, and line breaks.")
+            appendLine("Return strict JSON only: {\"translatedText\": \"...\"}")
+            appendLine("Text:")
+            append(trimmed.take(1500))
+        }
+        try {
+            val raw = callGeminiJson(cleanKey, prompt)
+                ?: return@withContext AiTranslateResult(
+                    sourceLang = resolvedSource,
+                    targetLang = resolvedTarget,
+                    error = "Нет ответа от Gemini"
+                )
+            val translated = JSONObject(raw).optString("translatedText", "").trim()
+            if (translated.isNotEmpty()) {
+                AiTranslateResult(
+                    translatedText = translated,
+                    sourceLang = resolvedSource,
+                    targetLang = resolvedTarget
+                )
+            } else {
+                AiTranslateResult(
+                    sourceLang = resolvedSource,
+                    targetLang = resolvedTarget,
+                    error = "Gemini вернул пустой перевод"
+                )
+            }
+        } catch (e: Exception) {
+            AiTranslateResult(
+                sourceLang = resolvedSource,
+                targetLang = resolvedTarget,
+                error = e.localizedMessage ?: "Ошибка перевода Gemini"
+            )
         }
     }
 

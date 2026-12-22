@@ -4,17 +4,22 @@ import {
   ArrowRight,
   ArrowRightToLine,
   Check,
+  ClipboardList,
   CornerDownLeft,
   Delete,
   Globe,
+  GraduationCap,
+  LayoutGrid,
+  Pencil,
   Search,
   Send,
+  Settings,
+  Smile,
 } from 'lucide-react';
 import type { EnterActionType, LangSwitchMode, LanguageCode } from '../engine/keyboardLayouts';
 import type { ShiftMode } from '../engine/predictor';
 import type { MonetTokens } from '../theme/materialYou';
 import {
-  BACKSPACE_HOLD_INITIAL_DELAY_MS,
   KEY_HOLD_POPUP_DELAY_MS,
   buildAltPopupDisplayChars,
   computeBackspaceRepeatDelayMs,
@@ -24,7 +29,19 @@ import {
   resolveGestureConfig,
   type AltPopupAlign,
 } from '../engine/gestures';
-import { getT9Keypad, getT9SymbolPages, type T9SymbolKeySpec } from '../engine/xt9';
+import {
+  resolveKeyTypography,
+  resolveLongPressDelayMs,
+  scaleKeyFont,
+  type ResolvedKeyTypography,
+} from '../engine/keyboardSettings';
+import {
+  T9_NUMPAD_KEYS,
+  getT9Keypad,
+  getT9SymbolPages,
+  type T9InputMode,
+  type T9SymbolKeySpec,
+} from '../engine/xt9';
 import type { TactileSoundKind } from '../utils/tactileAudio';
 
 interface T9KeypadGridProps {
@@ -37,23 +54,34 @@ interface T9KeypadGridProps {
   darkMode: boolean;
   keyMagnification: boolean;
   swipeSensitivity: 'low' | 'medium' | 'high';
+  longPressDelayMs?: number;
   t9Digits: string;
+  t9InputMode?: T9InputMode;
+  keyTypography?: ResolvedKeyTypography;
   tokens: MonetTokens['light'];
   fretHeightPx: number;
   allowSuggestions: boolean;
   isSymbols: boolean;
+  activeDrawer?: string;
   onDigitPress: (digit: string) => void;
   onLongDigit: (ch: string) => void;
   onChar: (ch: string) => void;
   onPunctuationTap: () => void;
   onCycleCandidate: () => void;
+  onToggleT9InputMode?: () => void;
   onToggleLang: () => void;
   onSpace: () => void;
   onBackspace: () => void;
   onDeleteWord: () => void;
   onChangeShiftMode: React.Dispatch<React.SetStateAction<ShiftMode>>;
+  onShiftSelection?: () => string | null;
   onOpenSymbols: () => void;
   onCloseSymbols: () => void;
+  onOpenSettings?: () => void;
+  onOpenEditor?: () => void;
+  onOpenClipboard?: () => void;
+  onOpenEmoji?: () => void;
+  onLearnT9Word?: () => void;
   onEnter: () => void;
   onCursorMove: (delta: number) => void;
   emitFeedback: (kind: TactileSoundKind) => void;
@@ -67,7 +95,31 @@ interface SymAltPopupState {
   selectedIndex: number;
 }
 
-const ShiftIcon: React.FC<{ mode: ShiftMode; sizePx?: number }> = ({ mode, sizePx = 18 }) => {
+const NOKIA_LATIN_LEGEND: Record<string, string> = {
+  '1': '@',
+  '2': 'abc',
+  '3': 'def',
+  '4': 'ghi',
+  '5': 'jkl',
+  '6': 'mno',
+  '7': 'pqrs',
+  '8': 'tuv',
+  '9': 'wxyz',
+};
+
+const NOKIA_RU_KEY_LABEL: Record<string, string> = {
+  '1': '.,?!:',
+  '2': 'АБВГ',
+  '3': 'ДЕЖЗ',
+  '4': 'ИЙКЛ',
+  '5': 'МНОП',
+  '6': 'РСТУ',
+  '7': 'ФХЦЧ',
+  '8': 'ШЩЪЫ',
+  '9': 'ЬЭЮЯ',
+};
+
+const ShiftGlyph: React.FC<{ mode: ShiftMode; sizePx?: number }> = ({ mode, sizePx = 12 }) => {
   if (mode === 'caps') {
     return (
       <svg width={sizePx} height={sizePx} viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -88,7 +140,7 @@ const ShiftIcon: React.FC<{ mode: ShiftMode; sizePx?: number }> = ({ mode, sizeP
       <path
         d="M12 4L20 12.5H15.3V19.5H8.7V12.5H4L12 4Z"
         stroke="currentColor"
-        strokeWidth="2.0"
+        strokeWidth="2.2"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
@@ -107,26 +159,40 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
   keyMagnification,
   swipeSensitivity,
   t9Digits,
+  t9InputMode = 't9',
   tokens,
   fretHeightPx,
   allowSuggestions,
   isSymbols,
+  activeDrawer = 'none',
   onDigitPress,
   onLongDigit,
   onChar,
   onPunctuationTap,
   onCycleCandidate,
+  onToggleT9InputMode,
   onToggleLang,
   onSpace,
   onBackspace,
   onDeleteWord,
   onChangeShiftMode,
+  onShiftSelection,
   onOpenSymbols,
   onCloseSymbols,
+  onOpenSettings,
+  onOpenEditor,
+  onOpenClipboard,
+  onOpenEmoji,
+  onLearnT9Word,
   onEnter,
   onCursorMove,
   emitFeedback,
+  longPressDelayMs = KEY_HOLD_POPUP_DELAY_MS,
+  keyTypography,
 }) => {
+  const effectiveHoldMs = resolveLongPressDelayMs(longPressDelayMs);
+  const typo = keyTypography ?? resolveKeyTypography({});
+  const weightMainClass = typo.bold ? 'font-bold' : 'font-semibold';
   const [symPage, setSymPage] = useState<0 | 1>(0);
   const [pressedKey, setPressedKey] = useState<string | null>(null);
   const [holdPopupChar, setHoldPopupChar] = useState<{ key: string; label: string } | null>(null);
@@ -154,7 +220,9 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
   const thresholds = resolveGestureConfig(swipeSensitivity);
   const keypad = getT9Keypad(lang);
   const symbolPages = getT9SymbolPages(lang);
-  const hasActiveT9 = t9Digits.length > 0 && allowSuggestions;
+  const isMultitap = t9InputMode === 'multitap';
+  const isNumpad = t9InputMode === 'numpad';
+  const hasActiveT9 = !isMultitap && !isNumpad && t9Digits.length > 0 && allowSuggestions;
 
   useEffect(() => {
     if (!isSymbols) {
@@ -190,29 +258,37 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
     };
   }, [clearBsTimers, clearHoldTimer]);
 
-  const handleDigitDown = (keyId: string, holdChar: string) => (e: React.PointerEvent<HTMLButtonElement>) => {
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    clearHoldTimer();
-    holdTriggeredRef.current = false;
-    pointerStateRef.current = {
-      id: keyId,
-      startX: e.clientX,
-      startY: e.clientY,
-      lastX: e.clientX,
-      remainder: 0,
-      scrubbed: false,
+  const handleDigitDown =
+    (keyId: string, holdChar: string, customHoldAction?: () => void) =>
+    (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+      clearHoldTimer();
+      holdTriggeredRef.current = false;
+      pointerStateRef.current = {
+        id: keyId,
+        startX: e.clientX,
+        startY: e.clientY,
+        lastX: e.clientX,
+        remainder: 0,
+        scrubbed: false,
+      };
+      setPressedKey(keyId);
+      if (keyMagnification && !customHoldAction) {
+        setHoldPopupChar({ key: keyId, label: holdChar });
+      }
+      holdTimerRef.current = window.setTimeout(() => {
+        holdTriggeredRef.current = true;
+        if (!customHoldAction) {
+          setHoldPopupChar({ key: keyId, label: holdChar });
+        }
+        emitFeedback('flick');
+        if (customHoldAction) {
+          customHoldAction();
+        } else {
+          onLongDigit(holdChar);
+        }
+      }, effectiveHoldMs);
     };
-    setPressedKey(keyId);
-    if (keyMagnification) {
-      setHoldPopupChar({ key: keyId, label: holdChar });
-    }
-    holdTimerRef.current = window.setTimeout(() => {
-      holdTriggeredRef.current = true;
-      setHoldPopupChar({ key: keyId, label: holdChar });
-      emitFeedback('flick');
-      onLongDigit(holdChar);
-    }, 380);
-  };
 
   const handleDigitUp = (onTap: () => void) => () => {
     clearHoldTimer();
@@ -271,7 +347,7 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
           symAltPopupRef.current = nextPopup;
           setSymAltPopup(nextPopup);
           emitFeedback('flick');
-        }, KEY_HOLD_POPUP_DELAY_MS);
+        }, effectiveHoldMs);
       }
     };
 
@@ -354,7 +430,7 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
       setHoldPopupChar({ key: '0', label: '0' });
       emitFeedback('flick');
       onLongDigit('0');
-    }, 420);
+    }, effectiveHoldMs);
   };
 
   const handleZeroMove = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -443,7 +519,7 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
       emitFeedback('delete');
       onBackspace();
       scheduleTick();
-    }, BACKSPACE_HOLD_INITIAL_DELAY_MS);
+    }, effectiveHoldMs);
   };
 
   const handleBackspaceUp = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -478,10 +554,15 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
   };
 
   const handleShiftTap = () => {
+    emitFeedback('tap');
+    const transformed = onShiftSelection?.();
+    if (transformed) {
+      lastShiftTapRef.current = 0;
+      return;
+    }
     const now = Date.now();
     const isDouble = now - lastShiftTapRef.current <= 340;
     lastShiftTapRef.current = now;
-    emitFeedback('tap');
     if (shiftMode === 'caps') {
       onChangeShiftMode('off');
     } else if (isDouble) {
@@ -520,22 +601,26 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
       boxShadow: physicalEmulation
         ? pressed
           ? 'inset 0 2px 4px rgba(0,0,0,0.22)'
-          : `0 3px 0 ${tokens.keyShadow}, inset 0 1px 0 rgba(255,255,255,${darkMode ? '0.09' : '0.8'})`
+          : `0 2px 0 ${tokens.keyShadow}, inset 0 1px 0 rgba(255,255,255,${darkMode ? '0.09' : '0.82'})`
         : pressed
           ? 'inset 0 1px 2px rgba(0,0,0,0.12)'
           : '0 1px 2px rgba(0,0,0,0.06)',
-      transform: pressed ? 'translateY(2px) scale(0.97)' : 'translateY(0) scale(1)',
+      transform: pressed ? 'translateY(1.5px) scale(0.97)' : 'translateY(0) scale(1)',
     };
   };
 
   const keyCls = physicalEmulation
-    ? 'relative h-full w-full rounded-[10px] border flex flex-col items-center justify-center px-1 transition-all duration-100 select-none'
-    : 'relative h-full w-full rounded-2xl border border-transparent flex flex-col items-center justify-center px-1 transition-all duration-100 select-none';
+    ? 'relative h-full w-full rounded-[10px] border flex flex-col items-center justify-center px-0.5 transition-all duration-100 select-none overflow-hidden'
+    : 'relative h-full w-full rounded-xl border border-transparent flex flex-col items-center justify-center px-0.5 transition-all duration-100 select-none overflow-hidden';
+
+  const railKeyCls = physicalEmulation
+    ? 'relative h-full w-full rounded-[10px] border flex flex-col items-center justify-center gap-0.5 px-0.5 transition-all duration-100 select-none overflow-hidden'
+    : 'relative h-full w-full rounded-xl border border-transparent flex flex-col items-center justify-center gap-0.5 px-0.5 transition-all duration-100 select-none overflow-hidden';
 
   const renderEnterIcon = () => {
-    const cls = 'w-[18px] h-[18px]';
+    const cls = 'w-3.5 h-3.5';
     if (enterAction === 'search') return <Search className={cls} aria-hidden="true" />;
-    if (enterAction === 'send') return <Send className="w-[17px] h-[17px]" aria-hidden="true" />;
+    if (enterAction === 'send') return <Send className={cls} aria-hidden="true" />;
     if (enterAction === 'go') return <ArrowRight className={cls} aria-hidden="true" />;
     if (enterAction === 'next') return <ArrowRightToLine className={cls} aria-hidden="true" />;
     if (enterAction === 'previous') return <ArrowLeft className={cls} aria-hidden="true" />;
@@ -543,66 +628,41 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
     return <CornerDownLeft className={cls} aria-hidden="true" />;
   };
 
-  const renderRightColumnButton = (rIdx: number) => {
+  const enterLabel =
+    enterAction === 'send'
+      ? 'Отпр'
+      : enterAction === 'search'
+        ? 'Поиск'
+        : enterAction === 'done'
+          ? 'Готово'
+          : enterAction === 'go'
+            ? 'Перейти'
+            : enterAction === 'next'
+              ? 'Далее'
+              : 'Ввод';
+
+  // Left utility rail (Nokia N70: Настр / Меню / Правка / RU-EN)
+  const renderLeftRailButton = (rIdx: number) => {
     if (rIdx === 0) {
       return (
         <button
           type="button"
-          data-testid="t9-key-backspace"
-          onPointerDown={handleBackspaceDown}
-          onPointerUp={handleBackspaceUp}
-          onPointerCancel={handleCancelPointer}
-          aria-label="Удалить цифру или символ"
-          className={keyCls}
-          style={keyStyle('bs', 'action')}
+          data-testid="t9-rail-settings"
+          onClick={() => {
+            emitFeedback('tap');
+            onOpenSettings?.();
+          }}
+          aria-label="Настройки клавиатуры"
+          className={railKeyCls}
+          style={keyStyle('rail-settings', activeDrawer === 'settings' ? 'shift-once' : 'action')}
         >
-          <Delete className="w-[18px] h-[18px]" aria-hidden="true" />
+          <Settings className="w-3.5 h-3.5" aria-hidden="true" />
+          <span className="text-[8.5px] font-semibold leading-none tracking-tight">Настр</span>
         </button>
       );
     }
 
     if (rIdx === 1) {
-      if (isSymbols) {
-        return (
-          <button
-            type="button"
-            data-testid="t9-key-sym-page"
-            onClick={() => {
-              emitFeedback('tap');
-              setSymPage((p) => (p === 0 ? 1 : 0));
-            }}
-            aria-label={`Страница символов ${symPage + 1} из 2`}
-            className={keyCls}
-            style={keyStyle('sympage', symPage === 1 ? 'shift-once' : 'action')}
-          >
-            <span className="text-[13px] font-bold leading-none font-mono tabular-nums">
-              {symPage === 0 ? '1/2' : '2/2'}
-            </span>
-          </button>
-        );
-      }
-      return (
-        <button
-          type="button"
-          data-testid="t9-key-shift"
-          onClick={handleShiftTap}
-          aria-label="Переключить регистр T9"
-          className={keyCls}
-          style={keyStyle(
-            'shift',
-            shiftMode === 'caps'
-              ? 'shift-caps'
-              : shiftMode === 'once'
-                ? 'shift-once'
-                : 'action'
-          )}
-        >
-          <ShiftIcon mode={shiftMode} />
-        </button>
-      );
-    }
-
-    if (rIdx === 2) {
       if (isSymbols) {
         return (
           <button
@@ -613,10 +673,10 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
               onCloseSymbols();
             }}
             aria-label="Вернуться к буквам T9"
-            className={keyCls}
-            style={keyStyle('alpha', 'action')}
+            className={railKeyCls}
+            style={keyStyle('alpha', 'shift-once')}
           >
-            <span className="text-[12px] font-bold leading-none">
+            <span className="text-[11px] font-bold leading-none">
               {lang === 'ru' ? 'АБВ' : 'ABC'}
             </span>
           </button>
@@ -630,11 +690,198 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
             emitFeedback('tap');
             onOpenSymbols();
           }}
-          aria-label="Символы T9"
-          className={keyCls}
+          aria-label="Меню символов T9"
+          className={railKeyCls}
           style={keyStyle('sym', 'action')}
         >
-          <span className="text-[12px] font-semibold leading-none">?123</span>
+          <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
+          <span className="text-[8.5px] font-semibold leading-none tracking-tight">Меню</span>
+        </button>
+      );
+    }
+
+    if (rIdx === 2) {
+      return (
+        <button
+          type="button"
+          data-testid="t9-rail-editor"
+          onClick={() => {
+            emitFeedback('tap');
+            onOpenEditor?.();
+          }}
+          aria-label="Правка и курсор"
+          className={railKeyCls}
+          style={keyStyle('rail-editor', activeDrawer === 'editor' ? 'shift-once' : 'action')}
+        >
+          <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+          <span className="text-[8.5px] font-semibold leading-none tracking-tight">Правка</span>
+        </button>
+      );
+    }
+
+    // Row 3: RU / EN switch (hold inserts #)
+    return (
+      <div className="relative h-full">
+        {holdPopupChar?.key === '#' && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-[40px] left-1/2 -translate-x-1/2 z-30 w-10 h-10 rounded-xl border shadow-md flex items-center justify-center font-bold text-lg"
+            style={{
+              backgroundColor: tokens.primaryContainer,
+              color: tokens.onPrimaryContainer,
+              borderColor: tokens.primary,
+            }}
+          >
+            #
+          </div>
+        )}
+        <button
+          type="button"
+          data-testid="t9-key-hash"
+          onPointerDown={handleDigitDown('#', '#')}
+          onPointerUp={handleDigitUp(() => {
+            emitFeedback('tap');
+            onToggleLang();
+          })}
+          onPointerCancel={handleCancelPointer}
+          aria-label="Переключить язык RU/EN (удержание — #)"
+          className={railKeyCls}
+          style={keyStyle('#', 'action')}
+        >
+          <Globe className="w-3 h-3 opacity-85" aria-hidden="true" />
+          <span
+            className="px-1.5 py-[1px] rounded text-[8.5px] font-bold uppercase leading-tight"
+            style={{
+              backgroundColor: tokens.primary,
+              color: tokens.onPrimary,
+            }}
+          >
+            {lang}
+          </span>
+        </button>
+      </div>
+    );
+  };
+
+  // Right action rail (Nokia N70: +T9 / Буфер / C Del / ↵ Ввод)
+  const renderRightRailButton = (rIdx: number) => {
+    if (rIdx === 0) {
+      if (isSymbols) {
+        return (
+          <button
+            type="button"
+            data-testid="t9-key-sym-page"
+            onClick={() => {
+              emitFeedback('tap');
+              setSymPage((p) => (p === 0 ? 1 : 0));
+            }}
+            aria-label={`Страница символов ${symPage + 1} из 2`}
+            className={railKeyCls}
+            style={keyStyle('sympage', symPage === 1 ? 'shift-once' : 'action')}
+          >
+            <span className="text-[11px] font-bold leading-none font-mono tabular-nums">
+              {symPage === 0 ? '1/2' : '2/2'}
+            </span>
+          </button>
+        );
+      }
+      if (hasActiveT9) {
+        return (
+          <button
+            type="button"
+            data-testid="t9-rail-learn"
+            onClick={() => {
+              emitFeedback('flick');
+              if (onLearnT9Word) {
+                onLearnT9Word();
+              } else {
+                onCycleCandidate();
+              }
+            }}
+            aria-label="Запомнить слово в словарь T9"
+            title="Добавить текущее слово в словарь T9"
+            className={railKeyCls}
+            style={keyStyle('rail-t9', 'shift-once')}
+          >
+            <div className="flex items-center gap-0.5 leading-none">
+              <span className="text-[9px] font-bold">+</span>
+              <GraduationCap className="w-3.5 h-3.5" aria-hidden="true" />
+            </div>
+            <span className="text-[8.5px] font-bold leading-none">T9</span>
+          </button>
+        );
+      }
+
+      const multitapLabel = lang === 'ru' ? 'АБВ' : 'ABC';
+      const topLabel = isNumpad ? '123' : isMultitap ? multitapLabel : 'T9';
+      const subLabel = isNumpad ? '→ T9' : isMultitap ? '↔ 123' : `↔ ${multitapLabel}`;
+      const ariaLabel = isNumpad
+        ? 'Вернуться в предиктивный режим T9'
+        : isMultitap
+          ? 'Переключить на цифровую панель 123 / NumPad'
+          : `Переключить на посимвольный ввод ${multitapLabel}`;
+      const titleLabel = isNumpad
+        ? 'Вернуться в режим T9'
+        : isMultitap
+          ? 'Открыть экран 123 / NumPad'
+          : `Включить посимвольный перебор (${multitapLabel})`;
+      return (
+        <button
+          type="button"
+          data-testid="t9-rail-learn"
+          data-t9-mode={t9InputMode}
+          onClick={() => {
+            emitFeedback('flick');
+            onToggleT9InputMode?.();
+          }}
+          aria-label={ariaLabel}
+          title={titleLabel}
+          className={railKeyCls}
+          style={keyStyle('rail-t9', isNumpad || isMultitap ? 'shift-caps' : 'action')}
+        >
+          <span className="text-[10px] font-bold leading-none font-mono tabular-nums">
+            {topLabel}
+          </span>
+          <span className="text-[7.5px] font-semibold leading-none opacity-80">
+            {subLabel}
+          </span>
+        </button>
+      );
+    }
+
+    if (rIdx === 1) {
+      return (
+        <button
+          type="button"
+          data-testid="t9-rail-clipboard"
+          onClick={() => {
+            emitFeedback('tap');
+            onOpenClipboard?.();
+          }}
+          aria-label="Буфер обмена"
+          className={railKeyCls}
+          style={keyStyle('rail-clip', activeDrawer === 'clipboard' ? 'shift-once' : 'action')}
+        >
+          <ClipboardList className="w-3.5 h-3.5" aria-hidden="true" />
+          <span className="text-[8.5px] font-semibold leading-none tracking-tight">Буфер</span>
+        </button>
+      );
+    }
+
+    if (rIdx === 2) {
+      return (
+        <button
+          type="button"
+          data-testid="t9-key-backspace"
+          onPointerDown={handleBackspaceDown}
+          onPointerUp={handleBackspaceUp}
+          onPointerCancel={handleCancelPointer}
+          aria-label="Удалить цифру или символ"
+          className={railKeyCls}
+          style={keyStyle('bs', 'action')}
+        >
+          <Delete className="w-3.5 h-3.5" aria-hidden="true" />
+          <span className="text-[8.5px] font-semibold leading-none">C / Del</span>
         </button>
       );
     }
@@ -648,10 +895,11 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
           onEnter();
         }}
         aria-label="Отправка или ввод"
-        className={keyCls}
+        className={railKeyCls}
         style={keyStyle('enter', 'enter')}
       >
         {renderEnterIcon()}
+        <span className="text-[8.5px] font-semibold leading-none">{enterLabel}</span>
       </button>
     );
   };
@@ -669,11 +917,14 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
       <div
         data-testid="t9-keypad-grid"
         data-mode="symbols"
-        className="flex-1 min-h-0 flex flex-col gap-[5px] pt-1 px-0.5"
+        data-layout="nokia-n70"
+        className="flex-1 min-h-0 flex flex-col gap-[4px] pt-1 px-0.5"
       >
         {symRows.map((rowSpecs, rIdx) => (
           <React.Fragment key={`t9-sym-row-${rIdx}`}>
-            <div className="flex-1 min-h-0 grid grid-cols-[1fr_1fr_1fr_0.82fr] gap-1.5">
+            <div className="flex-1 min-h-0 grid grid-cols-[0.76fr_1fr_1fr_1fr_0.76fr] gap-1">
+              {renderLeftRailButton(rIdx)}
+
               {rowSpecs.map((spec, colIdx) => {
                 const flatIdx = rIdx * 3 + colIdx;
                 if (spec.isSpace) {
@@ -703,13 +954,19 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
                         className={keyCls}
                         style={keyStyle('0', 'digit')}
                       >
-                        <div className="flex items-baseline gap-1 leading-none">
-                          <span className="text-[15px] font-bold font-mono tabular-nums">
-                            0
-                          </span>
+                        <span
+                          className="font-bold font-mono tabular-nums leading-none"
+                          style={{
+                            fontSize: `${scaleKeyFont(13, typo.fontScale, 10, 19)}px`,
+                          }}
+                        >
+                          0
+                        </span>
+                        {typo.showT9PrimaryLetters && (
                           <span
-                            className="text-[11px] font-semibold"
+                            className="font-semibold leading-tight"
                             style={{
+                              fontSize: `${scaleKeyFont(9.5, typo.subLabelScale, 7, 13.5)}px`,
                               color:
                                 zeroLangPrimed || zeroScrubbing
                                   ? tokens.primary
@@ -722,9 +979,9 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
                                 : '→RU'
                               : zeroScrubbing
                                 ? '◀▶'
-                                : '␣'}
+                                : '␣ (i)'}
                           </span>
-                        </div>
+                        )}
                       </button>
                     </div>
                   );
@@ -797,15 +1054,23 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
                       className={keyCls}
                       style={keyStyle(spec.id, 'digit')}
                     >
-                      {spec.alt && (
+                      {spec.alt && typo.showQwertyAltLabels && (
                         <span
-                          className="absolute top-[3px] right-[5px] text-[9.5px] font-semibold leading-none opacity-75"
-                          style={{ color: tokens.keySubText }}
+                          className="absolute top-[2px] right-[4px] font-semibold leading-none opacity-75"
+                          style={{
+                            color: tokens.keySubText,
+                            fontSize: `${scaleKeyFont(8.5, typo.subLabelScale, 6.5, 12.5)}px`,
+                          }}
                         >
                           {spec.alt}
                         </span>
                       )}
-                      <span className="text-[17px] font-semibold leading-none">
+                      <span
+                        className={`${weightMainClass} leading-none`}
+                        style={{
+                          fontSize: `${scaleKeyFont(16, typo.fontScale, 12, 23)}px`,
+                        }}
+                      >
                         {spec.label}
                       </span>
                     </button>
@@ -813,13 +1078,116 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
                 );
               })}
 
-              {renderRightColumnButton(rIdx)}
+              {renderRightRailButton(rIdx)}
             </div>
 
             {physicalEmulation && rIdx < 3 && (
               <div
                 aria-hidden="true"
-                className="mx-1 rounded-full opacity-90 shrink-0"
+                className="mx-1 rounded-full opacity-85 shrink-0"
+                style={{
+                  background: tokens.fretBar,
+                  height: `${fretHeightPx}px`,
+                }}
+              />
+            )}
+          </React.Fragment>
+        ))}
+      </div>
+    );
+  }
+
+  if (isNumpad) {
+    const numRows = [
+      T9_NUMPAD_KEYS.slice(0, 3),
+      T9_NUMPAD_KEYS.slice(3, 6),
+      T9_NUMPAD_KEYS.slice(6, 9),
+      T9_NUMPAD_KEYS.slice(9, 12),
+    ];
+
+    return (
+      <div
+        data-testid="t9-keypad-grid"
+        data-mode="numpad"
+        data-t9-mode="numpad"
+        data-layout="nokia-n70"
+        className="flex-1 min-h-0 flex flex-col gap-[4px] pt-1 px-0.5"
+      >
+        {numRows.map((rowSpecs, rIdx) => (
+          <React.Fragment key={`t9-num-row-${rIdx}`}>
+            <div className="flex-1 min-h-0 grid grid-cols-[0.76fr_1fr_1fr_1fr_0.76fr] gap-1">
+              {renderLeftRailButton(rIdx)}
+
+              {rowSpecs.map((spec) => (
+                <div key={spec.id} className="relative h-full">
+                  {holdPopupChar?.key === `num_${spec.id}` && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute -top-[40px] left-1/2 -translate-x-1/2 z-30 w-10 h-10 rounded-xl border shadow-md flex items-center justify-center font-bold text-lg"
+                      style={{
+                        backgroundColor: tokens.primaryContainer,
+                        color: tokens.onPrimaryContainer,
+                        borderColor: tokens.primary,
+                      }}
+                    >
+                      {spec.isSpaceLong ? '␣' : spec.longChar}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    data-testid={`t9-num-${spec.id}`}
+                    onPointerDown={handleDigitDown(
+                      `num_${spec.id}`,
+                      spec.isSpaceLong ? '␣' : spec.longChar,
+                      () => {
+                        if (spec.isSpaceLong) {
+                          onSpace();
+                        } else {
+                          onChar(spec.longChar);
+                        }
+                      }
+                    )}
+                    onPointerUp={handleDigitUp(() => {
+                      emitFeedback('tap');
+                      onChar(spec.primary);
+                    })}
+                    onPointerCancel={handleCancelPointer}
+                    aria-label={
+                      spec.isSpaceLong
+                        ? '0 (удержание — пробел)'
+                        : `${spec.primary} (удержание — ${spec.secondary})`
+                    }
+                    className={keyCls}
+                    style={keyStyle(`num_${spec.id}`, 'digit')}
+                  >
+                    <span
+                      className="font-bold font-mono tabular-nums leading-none"
+                      style={{
+                        fontSize: `${scaleKeyFont(17, typo.fontScale, 12, 24)}px`,
+                      }}
+                    >
+                      {spec.primary}
+                    </span>
+                    <span
+                      className="mt-[2px] font-semibold leading-none opacity-75"
+                      style={{
+                        color: tokens.keySubText,
+                        fontSize: `${scaleKeyFont(9.5, typo.subLabelScale, 7, 13.5)}px`,
+                      }}
+                    >
+                      {spec.secondary}
+                    </span>
+                  </button>
+                </div>
+              ))}
+
+              {renderRightRailButton(rIdx)}
+            </div>
+
+            {physicalEmulation && rIdx < 3 && (
+              <div
+                aria-hidden="true"
+                className="mx-1 rounded-full opacity-85 shrink-0"
                 style={{
                   background: tokens.fretBar,
                   height: `${fretHeightPx}px`,
@@ -842,15 +1210,34 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
     <div
       data-testid="t9-keypad-grid"
       data-mode="alpha"
-      className="flex-1 min-h-0 flex flex-col gap-[5px] pt-1 px-0.5"
+      data-t9-mode={t9InputMode}
+      data-layout="nokia-n70"
+      className="flex-1 min-h-0 flex flex-col gap-[4px] pt-1 px-0.5"
     >
       {digitRows.map((rowSpecs, rIdx) => (
         <React.Fragment key={`t9-row-${rIdx}`}>
-          <div className="flex-1 min-h-0 grid grid-cols-[1fr_1fr_1fr_0.82fr] gap-1.5">
+          <div className="flex-1 min-h-0 grid grid-cols-[0.76fr_1fr_1fr_1fr_0.76fr] gap-1">
+            {renderLeftRailButton(rIdx)}
+
             {rowSpecs.map((spec) => {
-              const letters =
-                shiftMode !== 'off' ? spec.letters.toUpperCase() : spec.letters;
               const isOne = spec.digit === '1';
+              const isFive = spec.digit === '5';
+              const ruLabel = NOKIA_RU_KEY_LABEL[spec.digit] ?? spec.letters;
+              const primaryLetters =
+                lang === 'ru'
+                  ? shiftMode === 'off'
+                    ? ruLabel
+                    : ruLabel.toUpperCase()
+                  : shiftMode === 'off'
+                    ? spec.letters.toLowerCase()
+                    : spec.letters.toUpperCase();
+              const subLegend =
+                lang === 'ru'
+                  ? NOKIA_LATIN_LEGEND[spec.digit] ?? ''
+                  : isOne
+                    ? '@'
+                    : '';
+
               return (
                 <div key={spec.digit} className="relative h-full">
                   {holdPopupChar?.key === spec.digit && (
@@ -883,36 +1270,96 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
                     aria-label={
                       isOne
                         ? 'Знаки препинания (удержание — 1)'
-                        : `Клавиша ${spec.digit} ${letters}`
+                        : `Клавиша ${spec.digit} ${primaryLetters}`
                     }
                     className={keyCls}
                     style={keyStyle(spec.digit, 'digit')}
                   >
-                    <div className="flex items-baseline gap-1.5 leading-none">
-                      <span className="text-[16px] font-bold font-mono tabular-nums">
-                        {spec.digit}
-                      </span>
-                      <span
-                        className="text-[11px] font-semibold tracking-wide"
-                        style={{
-                          color: isOne ? tokens.primary : tokens.keySubText,
-                        }}
-                      >
-                        {letters}
-                      </span>
-                    </div>
+                    {!typo.showT9PrimaryLetters && !isOne ? (
+                      <div className="flex items-center justify-center gap-0.5 leading-none">
+                        <span
+                          className="font-bold font-mono tabular-nums"
+                          style={{
+                            fontSize: `${scaleKeyFont(16.5, typo.fontScale, 12, 24)}px`,
+                          }}
+                        >
+                          {spec.digit}
+                        </span>
+                        {isFive && (
+                          <span
+                            aria-hidden="true"
+                            className="text-[10px] leading-none"
+                            style={{ color: tokens.primary }}
+                          >
+                            •
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-baseline gap-1 leading-none whitespace-nowrap">
+                          <span
+                            className="font-bold font-mono tabular-nums"
+                            style={{
+                              fontSize: `${scaleKeyFont(
+                                typo.showT9SecondaryLegend ? 12.5 : 13.5,
+                                typo.fontScale,
+                                9.5,
+                                18.5
+                              )}px`,
+                            }}
+                          >
+                            {spec.digit}
+                          </span>
+                          <span
+                            className={`${weightMainClass} tracking-tight`}
+                            style={{
+                              fontSize: `${scaleKeyFont(
+                                typo.showT9SecondaryLegend ? 10.5 : 11.5,
+                                typo.fontScale,
+                                8,
+                                16
+                              )}px`,
+                              color: isOne ? tokens.primary : tokens.keyText,
+                            }}
+                          >
+                            {primaryLetters}
+                          </span>
+                          {isFive && (
+                            <span
+                              aria-hidden="true"
+                              className="text-[10px] leading-none"
+                              style={{ color: tokens.primary }}
+                            >
+                              •
+                            </span>
+                          )}
+                        </div>
+                        {subLegend && typo.showT9SecondaryLegend && (
+                          <span
+                            className="mt-[2px] font-medium leading-none opacity-80"
+                            style={{
+                              color: tokens.keySubText,
+                              fontSize: `${scaleKeyFont(9.5, typo.subLabelScale, 7, 13.5)}px`,
+                            }}
+                          >
+                            {subLegend}
+                          </span>
+                        )}
+                      </>
+                    )}
                   </button>
                 </div>
               );
             })}
 
-            {renderRightColumnButton(rIdx)}
+            {renderRightRailButton(rIdx)}
           </div>
 
           {physicalEmulation && (
             <div
               aria-hidden="true"
-              className="mx-1 rounded-full opacity-90 shrink-0"
+              className="mx-1 rounded-full opacity-85 shrink-0"
               style={{
                 background: tokens.fretBar,
                 height: `${fretHeightPx}px`,
@@ -922,8 +1369,11 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
         </React.Fragment>
       ))}
 
-      {/* Bottom 4th Row: * / 0 Space / # RU-EN / Enter */}
-      <div className="flex-1 min-h-0 grid grid-cols-[1fr_1fr_1fr_0.82fr] gap-1.5">
+      {/* Bottom 4th Row: RU/EN | * +☺ | 0 ␣(i) | ⇧ CAPS # | ↵ Ввод */}
+      <div className="flex-1 min-h-0 grid grid-cols-[0.76fr_1fr_1fr_1fr_0.76fr] gap-1">
+        {renderLeftRailButton(3)}
+
+        {/* * / + Emoji */}
         <div className="relative h-full">
           {holdPopupChar?.key === '*' && (
             <div
@@ -941,7 +1391,7 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
           <button
             type="button"
             data-testid="t9-key-star"
-            onPointerDown={handleDigitDown('*', '*')}
+            onPointerDown={handleDigitDown('*', '*', onOpenEmoji)}
             onPointerUp={handleDigitUp(() => {
               emitFeedback('flick');
               onCycleCandidate();
@@ -949,21 +1399,40 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
             onPointerCancel={handleCancelPointer}
             aria-label={
               hasActiveT9
-                ? 'Следующий вариант слова T9 (удержание — *)'
-                : 'Запятая (удержание — *)'
+                ? 'Следующий вариант слова T9 (удержание — смайлики)'
+                : 'Запятая (удержание — смайлики)'
             }
             className={keyCls}
-            style={keyStyle('*', hasActiveT9 ? 'shift-once' : 'action')}
+            style={keyStyle('*', hasActiveT9 ? 'shift-once' : 'digit')}
           >
-            <div className="flex items-center gap-1 leading-none">
-              <span className="text-[16px] font-bold">*</span>
-              <span className="text-[10px] font-semibold opacity-85">
-                {hasActiveT9 ? 'След.' : ','}
-              </span>
-            </div>
+            <span
+              className="font-bold leading-none"
+              style={{
+                fontSize: `${scaleKeyFont(14, typo.fontScale, 11, 21)}px`,
+              }}
+            >
+              *
+            </span>
+            <span
+              className="mt-[2px] flex items-center gap-0.5 font-semibold leading-none"
+              style={{
+                fontSize: `${scaleKeyFont(9.5, typo.subLabelScale, 7, 13.5)}px`,
+                color: hasActiveT9 ? tokens.onPrimaryContainer : tokens.keySubText,
+              }}
+            >
+              {hasActiveT9 ? (
+                'след.'
+              ) : (
+                <>
+                  <span>+</span>
+                  <Smile className="w-2.5 h-2.5" aria-hidden="true" />
+                </>
+              )}
+            </span>
           </button>
         </div>
 
+        {/* 0 / ␣ (i) */}
         <div className="relative h-full">
           {holdPopupChar?.key === '0' && (
             <div
@@ -989,11 +1458,19 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
             className={keyCls}
             style={keyStyle('0', 'digit')}
           >
-            <div className="flex items-baseline gap-1 leading-none">
-              <span className="text-[15px] font-bold font-mono tabular-nums">0</span>
+            <span
+              className="font-bold font-mono tabular-nums leading-none"
+              style={{
+                fontSize: `${scaleKeyFont(13, typo.fontScale, 10, 19)}px`,
+              }}
+            >
+              0
+            </span>
+            {(typo.showT9PrimaryLetters || zeroLangPrimed || zeroScrubbing) && (
               <span
-                className="text-[11px] font-semibold"
+                className="mt-[2px] font-semibold leading-none"
                 style={{
+                  fontSize: `${scaleKeyFont(9.5, typo.subLabelScale, 7, 13.5)}px`,
                   color: zeroLangPrimed || zeroScrubbing ? tokens.primary : tokens.keySubText,
                 }}
               >
@@ -1003,47 +1480,62 @@ export const T9KeypadGrid: React.FC<T9KeypadGridProps> = ({
                     : '→RU'
                   : zeroScrubbing
                     ? '◀▶'
-                    : '␣'}
+                    : '␣ (i)'}
               </span>
-            </div>
+            )}
           </button>
         </div>
 
-        <div className="relative h-full">
-          {holdPopupChar?.key === '#' && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute -top-[40px] left-1/2 -translate-x-1/2 z-30 w-10 h-10 rounded-xl border shadow-md flex items-center justify-center font-bold text-lg"
+        {/* ⇧ CAPS / # */}
+        <button
+          type="button"
+          data-testid="t9-key-shift"
+          onPointerDown={handleDigitDown('shift', '#', () => {
+            onChangeShiftMode((prev) => (prev === 'caps' ? 'off' : 'caps'));
+          })}
+          onPointerUp={handleDigitUp(handleShiftTap)}
+          onPointerCancel={handleCancelPointer}
+          aria-label="Регистр и Caps Lock (удержание — Caps Lock)"
+          className={keyCls}
+          style={keyStyle(
+            'shift',
+            shiftMode === 'caps'
+              ? 'shift-caps'
+              : shiftMode === 'once'
+                ? 'shift-once'
+                : 'digit'
+          )}
+        >
+          <div className="flex items-center gap-0.5 leading-none whitespace-nowrap">
+            <ShiftGlyph mode={shiftMode} sizePx={11} />
+            <span
+              className="font-bold tracking-tight"
               style={{
-                backgroundColor: tokens.primaryContainer,
-                color: tokens.onPrimaryContainer,
-                borderColor: tokens.primary,
+                fontSize: `${scaleKeyFont(9.5, typo.fontScale, 7.5, 13.5)}px`,
+              }}
+            >
+              CAPS
+            </span>
+          </div>
+          {typo.showT9PrimaryLetters && (
+            <span
+              className="mt-[2px] font-semibold leading-none opacity-80"
+              style={{
+                fontSize: `${scaleKeyFont(9.5, typo.subLabelScale, 7, 13.5)}px`,
+                color:
+                  shiftMode === 'caps'
+                    ? tokens.onPrimary
+                    : shiftMode === 'once'
+                      ? tokens.onPrimaryContainer
+                      : tokens.keySubText,
               }}
             >
               #
-            </div>
+            </span>
           )}
-          <button
-            type="button"
-            data-testid="t9-key-hash"
-            onPointerDown={handleDigitDown('#', '#')}
-            onPointerUp={handleDigitUp(() => {
-              emitFeedback('tap');
-              onToggleLang();
-            })}
-            onPointerCancel={handleCancelPointer}
-            aria-label="Переключить язык RU/EN (удержание — #)"
-            className={keyCls}
-            style={keyStyle('#', 'action')}
-          >
-            <div className="flex items-center gap-1 leading-none">
-              <Globe className="w-3.5 h-3.5 opacity-80" aria-hidden="true" />
-              <span className="text-[11px] font-bold uppercase">{lang}</span>
-            </div>
-          </button>
-        </div>
+        </button>
 
-        {renderRightColumnButton(3)}
+        {renderRightRailButton(3)}
       </div>
     </div>
   );

@@ -81,6 +81,8 @@ interface StudioControlsProps {
     rawJson: string,
     mode: BackupImportMode
   ) => { ok: true; counts: BackupCounts } | { ok: false; error: string };
+  previewOrientation?: 'portrait' | 'landscape';
+  onChangePreviewOrientation?: (orientation: 'portrait' | 'landscape') => void;
 }
 
 export const StudioControls: React.FC<StudioControlsProps> = ({
@@ -127,6 +129,8 @@ export const StudioControls: React.FC<StudioControlsProps> = ({
   backupSummary,
   onExportBackup,
   onImportBackup,
+  previewOrientation,
+  onChangePreviewOrientation,
 }) => {
   const activeTokens = resolveMonetTokens(monetSeed, themeMode);
 
@@ -222,6 +226,8 @@ export const StudioControls: React.FC<StudioControlsProps> = ({
         backupSummary={backupSummary}
         onExportBackup={onExportBackup}
         onImportBackup={onImportBackup}
+        previewOrientation={previewOrientation}
+        onChangePreviewOrientation={onChangePreviewOrientation}
       />
 
       {/* Iconic Gestures & Instant Autocorrect Tests */}

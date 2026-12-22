@@ -8,9 +8,20 @@ import {
   FLICK_CHIP_HEIGHT_MIN,
   FLICK_CHIP_WIDTH_MAX,
   FLICK_CHIP_WIDTH_MIN,
+  KEY_FONT_SCALE_MAX,
+  KEY_FONT_SCALE_MIN,
+  KEY_SUB_FONT_SCALE_MAX,
+  KEY_SUB_FONT_SCALE_MIN,
+  LONG_PRESS_DELAY_MAX,
+  LONG_PRESS_DELAY_MIN,
+  SPLIT_GAP_MAX,
+  SPLIT_GAP_MIN,
+  type KeySubLabelMode,
   type KeyboardLayoutMode,
   type KeyboardSettings,
+  type LandscapeCompactMode,
   type OneHandedMode,
+  type SplitLayoutMode,
   type SwipeSensitivity,
 } from './keyboardSettings';
 import { sanitizeTextShortcuts, type TextShortcut } from './textShortcuts';
@@ -30,8 +41,11 @@ export type BackupAiTone = 'casual' | 'work' | 'concise';
 export type BackupVoiceMode = 'smart' | 'gemini_audio';
 
 const VALID_ONE_HANDED = new Set<OneHandedMode>(['off', 'left', 'right']);
+const VALID_LANDSCAPE_COMPACT = new Set<LandscapeCompactMode>(['auto', 'on', 'off']);
+const VALID_SPLIT_MODE = new Set<SplitLayoutMode>(['off', 'auto', 'on']);
 const VALID_SENSITIVITY = new Set<SwipeSensitivity>(['low', 'medium', 'high']);
 const VALID_LAYOUT = new Set<KeyboardLayoutMode>(['qwerty', 't9']);
+const VALID_SUB_LABEL_MODE = new Set<KeySubLabelMode>(['both', 'primary', 'digits']);
 const VALID_LANG_SWITCH = new Set<LangSwitchMode>(['button', 'swipe', 'both']);
 const VALID_THEME_MODE = new Set<BackupThemeMode>(['light', 'dark', 'amoled', 'system']);
 const VALID_MONET_SEED = new Set<MonetSeedId>([
@@ -284,7 +298,9 @@ function sanitizeSettingsPayload(raw: unknown): BackupSettingsPayload {
     'numberRowEnabled',
     'textShortcutsEnabled',
     'glideTypingEnabled',
+    'translatorEnabled',
     'flickChipOutlined',
+    'keyFontBold',
     'physicalEmulation',
     'isRussian',
     'aiEnabled',
@@ -303,6 +319,13 @@ function sanitizeSettingsPayload(raw: unknown): BackupSettingsPayload {
 
   const popupDelay = clampInt(raw.popupDismissDelayMs, 0, 500);
   if (popupDelay !== undefined) out.popupDismissDelayMs = popupDelay;
+
+  const longPressDelay = clampInt(
+    raw.longPressDelayMs,
+    LONG_PRESS_DELAY_MIN,
+    LONG_PRESS_DELAY_MAX
+  );
+  if (longPressDelay !== undefined) out.longPressDelayMs = longPressDelay;
 
   const heightPct = clampInt(raw.keyboardHeightPercent, 80, 130);
   if (heightPct !== undefined) out.keyboardHeightPercent = heightPct;
@@ -333,6 +356,38 @@ function sanitizeSettingsPayload(raw: unknown): BackupSettingsPayload {
     VALID_ONE_HANDED.has(raw.oneHandedMode as OneHandedMode)
   ) {
     out.oneHandedMode = raw.oneHandedMode as OneHandedMode;
+  }
+  if (
+    typeof raw.landscapeCompactMode === 'string' &&
+    VALID_LANDSCAPE_COMPACT.has(raw.landscapeCompactMode as LandscapeCompactMode)
+  ) {
+    out.landscapeCompactMode = raw.landscapeCompactMode as LandscapeCompactMode;
+  }
+  if (
+    typeof raw.splitLayoutMode === 'string' &&
+    VALID_SPLIT_MODE.has(raw.splitLayoutMode as SplitLayoutMode)
+  ) {
+    out.splitLayoutMode = raw.splitLayoutMode as SplitLayoutMode;
+  }
+  const splitGap = clampInt(raw.splitGapPx, SPLIT_GAP_MIN, SPLIT_GAP_MAX);
+  if (splitGap !== undefined) out.splitGapPx = splitGap;
+  const keyFontPct = clampInt(
+    raw.keyFontSizePercent,
+    KEY_FONT_SCALE_MIN,
+    KEY_FONT_SCALE_MAX
+  );
+  if (keyFontPct !== undefined) out.keyFontSizePercent = keyFontPct;
+  const keySubFontPct = clampInt(
+    raw.keySubLabelFontPercent,
+    KEY_SUB_FONT_SCALE_MIN,
+    KEY_SUB_FONT_SCALE_MAX
+  );
+  if (keySubFontPct !== undefined) out.keySubLabelFontPercent = keySubFontPct;
+  if (
+    typeof raw.keySubLabelMode === 'string' &&
+    VALID_SUB_LABEL_MODE.has(raw.keySubLabelMode as KeySubLabelMode)
+  ) {
+    out.keySubLabelMode = raw.keySubLabelMode as KeySubLabelMode;
   }
   if (
     typeof raw.swipeSensitivity === 'string' &&
@@ -404,6 +459,7 @@ export function buildBackupPayload(input: BackupSnapshotInput): BerryTypeBackupV
     soundVolume: s.soundVolume,
     keyMagnification: s.keyMagnification,
     popupDismissDelayMs: s.popupDismissDelayMs,
+    longPressDelayMs: s.longPressDelayMs,
     showQuickModesBar: s.showQuickModesBar,
     swipeExtensionsEnabled: s.swipeExtensionsEnabled,
     numberRowEnabled: s.numberRowEnabled,
@@ -412,10 +468,18 @@ export function buildBackupPayload(input: BackupSnapshotInput): BerryTypeBackupV
     keyboardLayoutMode: s.keyboardLayoutMode,
     textShortcutsEnabled: s.textShortcutsEnabled,
     glideTypingEnabled: s.glideTypingEnabled,
+    translatorEnabled: s.translatorEnabled,
     flickChipFontSize: s.flickChipFontSize,
     flickChipWidthPx: s.flickChipWidthPx,
     flickChipHeightPx: s.flickChipHeightPx,
     flickChipOutlined: s.flickChipOutlined,
+    landscapeCompactMode: s.landscapeCompactMode,
+    splitLayoutMode: s.splitLayoutMode,
+    splitGapPx: s.splitGapPx,
+    keyFontSizePercent: s.keyFontSizePercent,
+    keySubLabelFontPercent: s.keySubLabelFontPercent,
+    keySubLabelMode: s.keySubLabelMode,
+    keyFontBold: s.keyFontBold,
     physicalEmulation: input.physicalEmulation,
     keyboardHeightPercent: input.keyboardHeight,
     langSwitchMode: input.langSwitchMode,
@@ -632,6 +696,7 @@ export function applyBackupToState(
     'soundVolume',
     'keyMagnification',
     'popupDismissDelayMs',
+    'longPressDelayMs',
     'showQuickModesBar',
     'swipeExtensionsEnabled',
     'numberRowEnabled',
@@ -640,10 +705,18 @@ export function applyBackupToState(
     'keyboardLayoutMode',
     'textShortcutsEnabled',
     'glideTypingEnabled',
+    'translatorEnabled',
     'flickChipFontSize',
     'flickChipWidthPx',
     'flickChipHeightPx',
     'flickChipOutlined',
+    'landscapeCompactMode',
+    'splitLayoutMode',
+    'splitGapPx',
+    'keyFontSizePercent',
+    'keySubLabelFontPercent',
+    'keySubLabelMode',
+    'keyFontBold',
   ];
   for (const key of ksKeys) {
     if (bs[key] !== undefined) {

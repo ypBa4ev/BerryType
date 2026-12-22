@@ -2,8 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getFlickPredictions } from './predictor';
 import {
+  MULTITAP_COMMIT_DELAY_MS,
+  T9_NUMPAD_KEYS,
+  T9_NUMPAD_QUICK_SYMBOLS,
+  applyMultitapKeyPress,
   getLearnedNextWords,
+  getMultitapChars,
   getXt9SloppyPredictions,
+  isT9InputMode,
+  nextT9InputMode,
   normalizeLearnedBigrams,
   queryT9Digits,
   recordBigramTransition,
@@ -152,5 +159,129 @@ test('getT9SymbolPages provides 2-page 3x4 symbol grids for RU and EN without dr
       assert.ok(spec.label.length > 0);
       assert.ok(spec.popupChars.length >= 1);
     }
+  }
+});
+
+test('getMultitapChars and applyMultitapKeyPress implement classic Nokia S60 cycling, wrap-to-digit, timeout, and Shift', () => {
+  assert.deepEqual(getMultitapChars('2', 'ru', 'off'), ['а', 'б', 'в', 'г', '2']);
+  assert.deepEqual(getMultitapChars('2', 'ru', 'once'), ['А', 'Б', 'В', 'Г', '2']);
+  assert.deepEqual(getMultitapChars('3', 'ru', 'off'), ['д', 'е', 'ё', 'ж', 'з', '3']);
+  assert.deepEqual(getMultitapChars('2', 'en', 'off'), ['a', 'b', 'c', '2']);
+  assert.deepEqual(getMultitapChars('9', 'en', 'caps'), ['W', 'X', 'Y', 'Z', '9']);
+  assert.deepEqual(getMultitapChars('1', 'ru', 'off'), []);
+
+  // Type "Б" (2x key 2) with Shift=once -> uppercase stays while cycling same key
+  let res = applyMultitapKeyPress({
+    draft: '',
+    cursorPos: 0,
+    digit: '2',
+    lang: 'ru',
+    shiftMode: 'once',
+    session: null,
+    nowMs: 1000,
+  });
+  assert.equal(res.nextText, 'А');
+  assert.equal(res.nextCursor, 1);
+  assert.equal(res.nextShiftMode, 'once');
+
+  res = applyMultitapKeyPress({
+    draft: res.nextText,
+    cursorPos: res.nextCursor,
+    digit: '2',
+    lang: 'ru',
+    shiftMode: res.nextShiftMode,
+    session: res.nextSession,
+    nowMs: 1200,
+  });
+  assert.equal(res.nextText, 'Б');
+  assert.equal(res.activeCharIdx, 1);
+  assert.equal(res.nextShiftMode, 'once');
+
+  // Press different digit "2" -> wait timeout elapsed -> commits "Б", consumes once shift, inserts lowercase "а"
+  res = applyMultitapKeyPress({
+    draft: res.nextText,
+    cursorPos: res.nextCursor,
+    digit: '2',
+    lang: 'ru',
+    shiftMode: res.nextShiftMode,
+    session: res.nextSession,
+    nowMs: 1200 + MULTITAP_COMMIT_DELAY_MS + 50,
+  });
+  assert.equal(res.nextText, 'Ба');
+  assert.equal(res.committedPrevious, true);
+  assert.equal(res.nextShiftMode, 'off');
+
+  // Cycle past last letter to reach digit "2", then wrap back to "а"
+  for (const expected of ['Бб', 'Бв', 'Бг', 'Б2', 'Ба']) {
+    res = applyMultitapKeyPress({
+      draft: res.nextText,
+      cursorPos: res.nextCursor,
+      digit: '2',
+      lang: 'ru',
+      shiftMode: res.nextShiftMode,
+      session: res.nextSession,
+      nowMs: res.nextSession!.lastTapTs + 200,
+    });
+    assert.equal(res.nextText, expected);
+  }
+
+  // Different key immediately commits previous pending letter and starts new one
+  const diffRes = applyMultitapKeyPress({
+    draft: 'Ба',
+    cursorPos: 2,
+    digit: '5',
+    lang: 'ru',
+    shiftMode: 'off',
+    session: res.nextSession,
+    nowMs: res.nextSession!.lastTapTs + 150,
+  });
+  assert.equal(diffRes.nextText, 'Бам');
+  assert.equal(diffRes.committedPrevious, true);
+  assert.equal(diffRes.nextSession?.digit, '5');
+
+  // EN Caps Lock keeps every letter uppercase
+  const en1 = applyMultitapKeyPress({
+    draft: '',
+    cursorPos: 0,
+    digit: '2',
+    lang: 'en',
+    shiftMode: 'caps',
+    session: null,
+    nowMs: 100,
+  });
+  assert.equal(en1.nextText, 'A');
+  const en2 = applyMultitapKeyPress({
+    draft: en1.nextText,
+    cursorPos: en1.nextCursor,
+    digit: '3',
+    lang: 'en',
+    shiftMode: en1.nextShiftMode,
+    session: en1.nextSession,
+    nowMs: 250,
+  });
+  assert.equal(en2.nextText, 'AD');
+  assert.equal(en2.nextShiftMode, 'caps');
+});
+
+test('T9 123 NumPad mode cycles T9 -> Multitap -> NumPad -> T9 and provides full phone/date keypad', () => {
+  assert.equal(isT9InputMode('t9'), true);
+  assert.equal(isT9InputMode('multitap'), true);
+  assert.equal(isT9InputMode('numpad'), true);
+  assert.equal(isT9InputMode('other'), false);
+  assert.equal(nextT9InputMode('t9'), 'multitap');
+  assert.equal(nextT9InputMode('multitap'), 'numpad');
+  assert.equal(nextT9InputMode('numpad'), 't9');
+
+  assert.equal(T9_NUMPAD_KEYS.length, 12);
+  const primaries = T9_NUMPAD_KEYS.map((k) => k.primary);
+  for (const ch of ['1', '2', '3', '4', '5', '6', '7', '8', '9', '+', '0', '.']) {
+    assert.ok(primaries.includes(ch), `Missing NumPad primary key "${ch}"`);
+  }
+  const zeroKey = T9_NUMPAD_KEYS.find((k) => k.id === '0');
+  assert.equal(zeroKey?.isSpaceLong, true);
+  assert.equal(zeroKey?.longChar, ' ');
+
+  for (const sep of ['+', '-', '(', ')', '.', '/', ':', ' ', ',', '#', '*', '@']) {
+    assert.ok(T9_NUMPAD_QUICK_SYMBOLS.includes(sep), `Missing quick separator "${sep}"`);
   }
 });

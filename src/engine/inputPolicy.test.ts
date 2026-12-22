@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveInputPolicy } from './inputPolicy';
+import {
+  applyContextualDomainInsert,
+  getContextualDotPopupChars,
+  resolveInputPolicy,
+} from './inputPolicy';
 
 test('password fields disable suggestions, autocorrect, AI, auto-cap, and dictionary learning', () => {
   const policy = resolveInputPolicy({
@@ -63,4 +67,41 @@ test('email and url fields disable autocorrect and auto-capitalization', () => {
   assert.equal(urlPolicy.fieldKind, 'url');
   assert.equal(urlPolicy.allowAutocorrect, false);
   assert.equal(urlPolicy.allowAutoCapitalize, false);
+});
+
+test('getContextualDotPopupChars returns RU/EN domain sets only for email and url fields', () => {
+  assert.equal(getContextualDotPopupChars('standard', 'ru'), null);
+  assert.equal(getContextualDotPopupChars('password', 'en'), null);
+  assert.equal(getContextualDotPopupChars('search', 'ru'), null);
+
+  const ruEmail = getContextualDotPopupChars('email', 'ru')!;
+  assert.ok(ruEmail.includes('.ru'));
+  assert.ok(ruEmail.includes('@gmail.com'));
+  assert.ok(ruEmail.includes('@yandex.ru'));
+  assert.ok(ruEmail.includes('@mail.ru'));
+  assert.ok(ruEmail.includes('@vk.com'));
+
+  const enEmail = getContextualDotPopupChars('email', 'en')!;
+  assert.ok(enEmail.includes('.com'));
+  assert.ok(enEmail.includes('@gmail.com'));
+  assert.ok(enEmail.includes('@outlook.com'));
+  assert.ok(enEmail.includes('@proton.me'));
+
+  const ruUrl = getContextualDotPopupChars('url', 'ru')!;
+  assert.ok(ruUrl.includes('.ru'));
+  assert.ok(ruUrl.includes('.рф'));
+  assert.ok(ruUrl.includes('www.'));
+
+  const enUrl = getContextualDotPopupChars('url', 'en')!;
+  assert.ok(enUrl.includes('.com'));
+  assert.ok(enUrl.includes('.io'));
+  assert.ok(enUrl.includes('.ai'));
+});
+
+test('applyContextualDomainInsert avoids duplicate @ and . prefixes', () => {
+  assert.equal(applyContextualDomainInsert('ivan@', '@gmail.com'), 'gmail.com');
+  assert.equal(applyContextualDomainInsert('ivan', '@gmail.com'), '@gmail.com');
+  assert.equal(applyContextualDomainInsert('example.', '.ru'), 'ru');
+  assert.equal(applyContextualDomainInsert('example', '.ru'), '.ru');
+  assert.equal(applyContextualDomainInsert('https://', 'www.'), 'www.');
 });

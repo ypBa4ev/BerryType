@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   addPinnedClipboardTemplate,
   clearUnpinnedClipboardEntries,
+  expandClipboardTemplate,
+  hasTemplateVariables,
   normalizeClipboardEntries,
   pushClipboardEntry,
   removeClipboardEntry,
@@ -66,4 +68,28 @@ test('togglePinClipboardEntry, removeClipboardEntry, and clearUnpinnedClipboardE
 
   list = removeClipboardEntry(list, 'Привет');
   assert.equal(list.length, 0);
+});
+
+test('hasTemplateVariables and expandClipboardTemplate expand date/time/datetime/year/weekday', () => {
+  const fixed = new Date(2026, 11, 22, 9, 5, 0); // Tuesday, 22.12.2026 09:05
+  assert.equal(hasTemplateVariables('Отчёт от {date} в {time}'), true);
+  assert.equal(hasTemplateVariables('Обычный текст'), false);
+  assert.equal(hasTemplateVariables('const x = {foo}'), false);
+
+  assert.equal(
+    expandClipboardTemplate(
+      'Отчёт {date} ({weekday}), {time} | {DATETIME} | © {year}',
+      fixed,
+      'ru'
+    ),
+    'Отчёт 22.12.2026 (вт), 09:05 | 22.12.2026 09:05 | © 2026'
+  );
+  assert.equal(
+    expandClipboardTemplate('Log {weekday} {date}', fixed, 'en'),
+    'Log Tue 22.12.2026'
+  );
+  assert.equal(
+    expandClipboardTemplate('Literal {unknown} text', fixed, 'ru'),
+    'Literal {unknown} text'
+  );
 });

@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -41,6 +42,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
@@ -48,6 +50,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -1254,14 +1257,17 @@ fun BerryClipboardDrawer(
                 if (pinnedItems.isNotEmpty()) {
                     item(key = "hdr-pinned") {
                         Text(
-                            text = "ЗАКРЕПЛЁННЫЕ ШАБЛОНЫ (${pinnedItems.size})",
-                            fontSize = 10.sp,
+                            text = "ЗАКРЕПЛЁННЫЕ ШАБЛОНЫ (${pinnedItems.size}) · {date}, {time}, {datetime}, {year}, {weekday}",
+                            fontSize = 9.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = tokens.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                         )
                     }
                     items(pinnedItems, key = { entry -> "pin-" + entry.text }) { entry ->
+                        val hasVars = BerryEngine.hasTemplateVariables(entry.text)
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1274,7 +1280,8 @@ fun BerryClipboardDrawer(
                                     .fillMaxWidth()
                                     .clickable { onPasteItem(entry.text) }
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
                                     text = entry.text,
@@ -1284,6 +1291,22 @@ fun BerryClipboardDrawer(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
+                                if (hasVars) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(5.dp))
+                                            .background(tokens.keyBg)
+                                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "{…}",
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = tokens.primary
+                                        )
+                                    }
+                                }
                                 Box(
                                     modifier = Modifier
                                         .size(26.dp)
@@ -1514,7 +1537,12 @@ fun BerryQuickSettingsDrawer(
                         "left" -> "right"
                         else -> "off"
                     }
-                    onUpdateSettings(settings.copy(oneHandedMode = nextMode))
+                    onUpdateSettings(
+                        settings.copy(
+                            oneHandedMode = nextMode,
+                            splitLayoutMode = if (nextMode != "off" && settings.splitLayoutMode == "on") "off" else settings.splitLayoutMode
+                        )
+                    )
                 }
             }
 
@@ -1584,6 +1612,93 @@ fun BerryQuickSettingsDrawer(
                                     .clip(RoundedCornerShape(7.dp))
                                     .background(if (active) tokens.primary else tokens.stripBg)
                                     .clickable { onUpdateSettings(settings.copy(swipeSensitivity = id)) }
+                                    .padding(horizontal = 7.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (active) tokens.onPrimary else tokens.keySubText
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(11.dp),
+                color = tokens.keyBg
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Компакт (альб.)",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = tokens.keyText
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("auto" to "Авто", "on" to "Вкл", "off" to "Выкл").forEach { (id, label) ->
+                            val active = settings.landscapeCompactMode == id
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(if (active) tokens.primary else tokens.stripBg)
+                                    .clickable { onUpdateSettings(settings.copy(landscapeCompactMode = id)) }
+                                    .padding(horizontal = 7.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (active) tokens.onPrimary else tokens.keySubText
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(11.dp),
+                color = tokens.keyBg
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Split-раскладка",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = tokens.keyText
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        listOf("off" to "Выкл", "auto" to "Авто", "on" to "Вкл").forEach { (id, label) ->
+                            val active = settings.splitLayoutMode == id
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(if (active) tokens.primary else tokens.stripBg)
+                                    .clickable {
+                                        onUpdateSettings(
+                                            settings.copy(
+                                                splitLayoutMode = id,
+                                                oneHandedMode = if (id == "on") "off" else settings.oneHandedMode
+                                            )
+                                        )
+                                    }
                                     .padding(horizontal = 7.dp, vertical = 4.dp)
                             ) {
                                 Text(
@@ -1952,6 +2067,273 @@ fun BerryQuickPhrasesPanel(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(Icons.Rounded.Delete, "Удалить", tint = tokens.keySubText, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun BerryTranslateDrawer(
+    tokens: BerryTokens,
+    initialText: String,
+    aiAllowed: Boolean,
+    hasGeminiKey: Boolean,
+    apiKey: String,
+    onReplaceText: (String) -> Unit,
+    onInsertText: (String) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scope = rememberCoroutineScope()
+    var sourceText by remember(initialText) { mutableStateOf(initialText.trim().take(600)) }
+    var direction by remember { mutableStateOf("auto") } // "auto" | "ru" | "en"
+    var translatedText by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(false) }
+
+    val (resolvedSrc, resolvedDst) = remember(sourceText, direction) {
+        BerryEngine.resolveTranslatePair(sourceText, direction)
+    }
+
+    fun runTranslate() {
+        val text = sourceText.trim()
+        if (text.isEmpty() || loading) return
+        if (!aiAllowed) {
+            errorMsg = "ИИ-перевод отключён для этого поля или в настройках"
+            return
+        }
+        if (!hasGeminiKey) {
+            errorMsg = "Укажите API-ключ Gemini в приложении BerryType → «ИИ и XT9»"
+            return
+        }
+        loading = true
+        errorMsg = null
+        scope.launch {
+            val res = BerryAiClient.translateText(apiKey, text, direction)
+            loading = false
+            if (res.translatedText != null) {
+                translatedText = res.translatedText
+                errorMsg = null
+            } else {
+                errorMsg = res.error ?: "Не удалось перевести текст"
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        // Header row: icon + direction chips + swap + close
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Translate,
+                contentDescription = null,
+                tint = tokens.primary,
+                modifier = Modifier.size(16.dp)
+            )
+            listOf(
+                "auto" to "Авто",
+                "ru" to "RU→EN",
+                "en" to "EN→RU"
+            ).forEach { (id, label) ->
+                val active = direction == id
+                Box(
+                    modifier = Modifier
+                        .height(24.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(if (active) tokens.primaryContainer else tokens.keyBg)
+                        .clickable {
+                            direction = id
+                            errorMsg = null
+                        }
+                        .padding(horizontal = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (active) tokens.onPrimaryContainer else tokens.keyText,
+                        maxLines = 1
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(tokens.keyBg)
+                    .clickable {
+                        direction = if (resolvedDst == "ru") "ru" else "en"
+                        if (translatedText.isNotBlank()) {
+                            val prev = sourceText
+                            sourceText = translatedText
+                            translatedText = prev
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SwapHoriz,
+                    contentDescription = "Поменять направление",
+                    tint = tokens.keyText,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(tokens.keyBg)
+                    .clickable(onClick = onClose),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Закрыть",
+                    tint = tokens.keySubText,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+
+        // Source text input
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tokens.keyBg)
+                    .border(1.dp, tokens.keyBorder, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                if (sourceText.isEmpty()) {
+                    Text(
+                        text = if (resolvedSrc == "ru") "Текст на русском…" else "Text in English…",
+                        fontSize = 11.5.sp,
+                        color = tokens.keySubText
+                    )
+                }
+                BasicTextField(
+                    value = sourceText,
+                    onValueChange = { sourceText = it.take(1500) },
+                    textStyle = TextStyle(color = tokens.keyText, fontSize = 11.5.sp),
+                    cursorBrush = SolidColor(tokens.primary),
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .width(78.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (loading || sourceText.isBlank()) tokens.actionKeyBg else tokens.primary
+                    )
+                    .clickable(enabled = !loading && sourceText.isNotBlank()) { runTranslate() },
+                contentAlignment = Alignment.Center
+            ) {
+                if (loading) {
+                    CircularProgressIndicator(
+                        color = tokens.onPrimary,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    Text(
+                        text = "Перевести",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (sourceText.isBlank()) tokens.keySubText else tokens.onPrimary,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        // Error banner
+        if (errorMsg != null) {
+            Text(
+                text = errorMsg ?: "",
+                fontSize = 10.sp,
+                color = MaterialTheme.colorScheme.error,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 2.dp)
+            )
+        }
+
+        // Result box + actions
+        if (translatedText.isNotBlank()) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 38.dp, max = 66.dp),
+                shape = RoundedCornerShape(10.dp),
+                color = tokens.primaryContainer
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = translatedText,
+                        fontSize = 11.5.sp,
+                        color = tokens.onPrimaryContainer,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .height(22.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(tokens.primary)
+                                .clickable { onReplaceText(translatedText) }
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Заменить поле",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.onPrimary
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .height(22.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(tokens.keyBg)
+                                .clickable { onInsertText(translatedText) }
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Вставить",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.keyText
+                            )
                         }
                     }
                 }
