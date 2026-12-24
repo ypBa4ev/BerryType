@@ -165,7 +165,8 @@ fun resolveBerryTokens(
     context: Context,
     seed: MonetSeed,
     dark: Boolean,
-    amoled: Boolean = false
+    amoled: Boolean = false,
+    customAccentHex: String = ""
 ): BerryTokens {
     val base = if (seed == MonetSeed.SYSTEM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         val cs = if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
@@ -368,7 +369,7 @@ fun resolveBerryTokens(
             flickText = Color(0xFF18181B)
         )
     }
-    return if (dark && amoled) {
+    val surfaceResolved = if (dark && amoled) {
         base.copy(
             keyboardBg = Color.Black,
             stripBg = Color.Black,
@@ -381,6 +382,15 @@ fun resolveBerryTokens(
     } else {
         base
     }
+    val accent = BerryEngine.deriveAccentPalette(customAccentHex, dark) ?: return surfaceResolved
+    return surfaceResolved.copy(
+        primary = Color(accent.primaryArgb.toInt()),
+        onPrimary = Color(accent.onPrimaryArgb.toInt()),
+        primaryContainer = Color(accent.primaryContainerArgb.toInt()),
+        onPrimaryContainer = Color(accent.onPrimaryContainerArgb.toInt()),
+        flickBg = Color(accent.flickBgArgb.toInt()),
+        flickText = Color(accent.flickTextArgb.toInt())
+    )
 }
 
 class BerryTactileFeedback(context: Context) {

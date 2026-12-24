@@ -24,9 +24,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
@@ -338,6 +340,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 val tick = reloadTick
                 var settings by remember { mutableStateOf(BerryPrefs.loadSettings(context)) }
                 var learnedWords by remember { mutableStateOf(BerryPrefs.loadLearnedWords(context)) }
+                var blockedWords by remember { mutableStateOf(BerryPrefs.loadBlockedWords(context)) }
                 var learnedBigrams by remember { mutableStateOf(BerryPrefs.loadLearnedBigrams(context)) }
                 var externalWords by remember {
                     mutableStateOf(BerryPrefs.loadActiveExternalWords(context, settings.isRussian))
@@ -363,7 +366,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     ThemeMode.LIGHT -> false
                 }
                 val isAmoled = settings.themeMode == ThemeMode.AMOLED
-                val tokens = resolveBerryTokens(context, settings.monetSeed, isDark, isAmoled)
+                val tokens = resolveBerryTokens(context, settings.monetSeed, isDark, isAmoled, settings.customAccentHex)
                 val configuration = LocalConfiguration.current
                 val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
                 val isWideScreen = configuration.screenWidthDp >= 600
@@ -404,6 +407,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 } // "off" | "once" | "caps"
                 var pendingAutocorrectUndo by remember { mutableStateOf<AutocorrectUndoState?>(null) }
                 var suppressedAutocorrectWord by remember { mutableStateOf<String?>(null) }
+                var pendingForgetWord by remember { mutableStateOf<String?>(null) }
                 var lastSpaceTapMs by remember { mutableLongStateOf(0L) }
                 var lastShiftTapMs by remember { mutableLongStateOf(0L) }
                 var t9Digits by remember { mutableStateOf("") }
@@ -522,6 +526,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     settings = loaded
                     hasMicPermission = BerryPrefs.hasAudioPermission(context)
                     learnedWords = BerryPrefs.loadLearnedWords(context)
+                    blockedWords = BerryPrefs.loadBlockedWords(context)
                     learnedBigrams = BerryPrefs.loadLearnedBigrams(context)
                     externalWords = BerryPrefs.loadActiveExternalWords(context, loaded.isRussian)
                     recentEmojis = BerryPrefs.loadRecentEmojis(context)
@@ -560,13 +565,17 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     externalWords = BerryPrefs.loadActiveExternalWords(context, settings.isRussian)
                 }
 
-                // Live Gemini AI predictions
+                // Live Gemini AI predictions (skips T9/multitap/numpad composing, smart pause debounce, LRU cache)
                 LaunchedEffect(
                     beforeCursorSnapshot,
                     settings.aiEnabled,
                     settings.geminiApiKey,
                     settings.aiTone,
                     settings.isRussian,
+                    settings.keyboardLayoutMode,
+                    t9InputMode,
+                    t9Digits,
+                    multitapDigit,
                     inputPolicy.allowAi
                 ) {
                     if (!settings.aiEnabled || !inputPolicy.allowAi || settings.geminiApiKey.isBlank()) {
@@ -575,25 +584,61 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                         aiQuickReplies = emptyList()
                         aiLoading = false
                     } else {
-                        delay(260L)
+                        val (curWord, _) = BerryEngine.extractToken(beforeCursorSnapshot)
+                        val gate = BerryEngine.evaluateAiPredictionGate(
+                            aiEnabled = settings.aiEnabled,
+                            allowAi = inputPolicy.allowAi,
+                            beforeCursor = beforeCursorSnapshot,
+                            currentWord = curWord,
+                            isT9Layout = settings.keyboardLayoutMode == "t9",
+                            t9InputMode = t9InputMode,
+                            hasActiveT9Session = t9Digits.isNotEmpty(),
+                            hasActiveMultitap = multitapDigit.isNotEmpty(),
+                            cooldownUntilMs = BerryAiClient.activeCooldownUntilMs(),
+                            nowMs = System.currentTimeMillis()
+                        )
+                        if (!gate.shouldRequest) {
+                            aiLoading = false
+                            return@LaunchedEffect
+                        }
+                        val cacheKey = BerryEngine.buildAiContextKey(
+                            isRussian = settings.isRussian,
+                            tone = settings.aiTone,
+                            beforeCursor = beforeCursorSnapshot,
+                            currentWord = curWord
+                        )
+                        BerryAiClient.getCachedPrediction(cacheKey)?.let { cached ->
+                            aiWords = cached.nextWords
+                            aiCorrection = cached.smartCorrection
+                            aiQuickReplies = cached.quickReplies
+                            aiLoading = false
+                            return@LaunchedEffect
+                        }
+                        delay(gate.delayMs)
                         aiLoading = true
                         val resp = BerryAiClient.fetchPredictions(
                             apiKey = settings.geminiApiKey,
                             beforeCursor = beforeCursorSnapshot,
                             isRussian = settings.isRussian,
-                            tone = settings.aiTone
+                            tone = settings.aiTone,
+                            model = settings.aiModel,
+                            autoFallback = settings.aiAutoFallback
                         )
-                        aiWords = resp.nextWords
-                        aiCorrection = resp.smartCorrection
-                        aiQuickReplies = resp.quickReplies
+                        if (resp.error == null) {
+                            aiWords = resp.nextWords
+                            aiCorrection = resp.smartCorrection
+                            aiQuickReplies = resp.quickReplies
+                        }
                         aiLoading = false
                     }
                 }
 
+                val blockedSet = remember(blockedWords) { blockedWords.map { it.lowercase() }.toSet() }
                 val predictions = remember(
                     beforeCursorSnapshot,
                     settings,
                     learnedWords,
+                    blockedSet,
                     learnedBigrams,
                     externalWords,
                     contactNames,
@@ -613,7 +658,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                         externalWords = externalWords,
                         contactNames = contactNames,
                         policy = inputPolicy,
-                        learnedBigrams = learnedBigrams
+                        learnedBigrams = learnedBigrams,
+                        blockedWords = blockedSet
                     )
                 }
 
@@ -631,6 +677,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     t9PrevWord,
                     aiWords,
                     learnedWords,
+                    blockedSet,
                     externalWords,
                     contactNames,
                     learnedBigrams,
@@ -649,7 +696,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                             externalWords = if (inputPolicy.allowUserDictionary) externalWords else emptyList(),
                             contactNames = if (settings.suggestContactNames && inputPolicy.allowUserDictionary) contactNames else emptyList(),
                             learnedBigrams = if (settings.userDictionaries && inputPolicy.allowUserDictionary) learnedBigrams else emptyMap(),
-                            userDictionaries = settings.userDictionaries && inputPolicy.allowUserDictionary
+                            userDictionaries = settings.userDictionaries && inputPolicy.allowUserDictionary,
+                            blockedWords = blockedSet
                         )
                     }
                 }
@@ -871,7 +919,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                         externalWords = if (inputPolicy.allowUserDictionary) externalWords else emptyList(),
                         contactNames = if (settings.suggestContactNames && inputPolicy.allowUserDictionary) contactNames else emptyList(),
                         learnedBigrams = if (settings.userDictionaries && inputPolicy.allowUserDictionary) learnedBigrams else emptyMap(),
-                        userDictionaries = settings.userDictionaries && inputPolicy.allowUserDictionary
+                        userDictionaries = settings.userDictionaries && inputPolicy.allowUserDictionary,
+                        blockedWords = blockedSet
                     )
                     val safeIdx = if (nextCands.isNotEmpty()) nextCycle % nextCands.size else 0
                     val preview = if (nextCands.isNotEmpty()) nextCands[safeIdx].word else nextDigits
@@ -1124,7 +1173,9 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                             apiKey = settings.geminiApiKey,
                             text = before,
                             isRussian = settings.isRussian,
-                            tone = settings.aiTone
+                            tone = settings.aiTone,
+                            model = settings.aiModel,
+                            autoFallback = settings.aiAutoFallback
                         )
                         rewriting = false
                         if (improved != null) {
@@ -1246,7 +1297,9 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                 beforeCursor = rawBefore,
                                 isRussian = settings.isRussian,
                                 tone = settings.aiTone,
-                                contactNames = contactNames
+                                contactNames = contactNames,
+                                model = settings.aiModel,
+                                autoFallback = settings.aiAutoFallback
                             )
                             voiceProcessingAi = false
                             if (!refined.isNullOrBlank()) {
@@ -1378,7 +1431,9 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                             beforeCursor = beforeSnap,
                             isRussian = activeRussian,
                             tone = activeTone,
-                            contactNames = activeContacts
+                            contactNames = activeContacts,
+                            model = settings.aiModel,
+                            autoFallback = settings.aiAutoFallback
                         )
                         withContext(Dispatchers.Main) {
                             voiceProcessingAi = false
@@ -1639,7 +1694,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                             if (settings.userDictionaries && inputPolicy.allowUserDictionary) learnedWords else emptyList(),
                             if (settings.suggestContactNames && inputPolicy.allowUserDictionary) contactNames else emptyList(),
                             shiftMode,
-                            if (settings.userDictionaries && inputPolicy.allowUserDictionary) externalWords else emptyList()
+                            if (settings.userDictionaries && inputPolicy.allowUserDictionary) externalWords else emptyList(),
+                            blockedSet
                         )
                         val fix = localFix ?: (if (inputPolicy.allowAi) aiCorrection else null)?.takeIf {
                             it.isNotBlank() && !it.contains(' ') && !it.equals(word, ignoreCase = true)
@@ -2113,6 +2169,26 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                         commitWordReplacement(item.word, appendSpace = true)
                                     }
                                 },
+                                pendingForgetWord = pendingForgetWord,
+                                onRequestForgetWord = { word ->
+                                    val clean = word.trim()
+                                    if (clean.isNotEmpty()) {
+                                        emitFeedback(settings, hostView = hostView)
+                                        pendingForgetWord = clean
+                                    }
+                                },
+                                onConfirmForgetWord = { word ->
+                                    emitFeedback(settings, isFlick = true, hostView = hostView)
+                                    blockedWords = BerryPrefs.blockWord(context, word)
+                                    learnedWords = BerryPrefs.loadLearnedWords(context)
+                                    learnedBigrams = BerryPrefs.loadLearnedBigrams(context)
+                                    pendingForgetWord = null
+                                    flashBanner("Слово «$word» скрыто из подсказок")
+                                },
+                                onCancelForgetWord = {
+                                    emitFeedback(settings, hostView = hostView)
+                                    pendingForgetWord = null
+                                },
                                 onTriggerAiRewrite = {
                                     emitFeedback(settings, isFlick = true, hostView = hostView)
                                     triggerAiRewrite()
@@ -2302,6 +2378,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                     activeDrawer == "translate" -> BerryTranslateDrawer(
                                         tokens = tokens,
                                         initialText = beforeCursorSnapshot.takeLast(600),
+                                        settings = settings,
                                         aiAllowed = settings.aiEnabled && inputPolicy.allowAi,
                                         hasGeminiKey = settings.geminiApiKey.isNotBlank(),
                                         apiKey = settings.geminiApiKey,
@@ -2686,6 +2763,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                     val currentBigramsForGlide by rememberUpdatedState(
                                                         if (settings.userDictionaries && inputPolicy.allowUserDictionary) learnedBigrams else emptyMap()
                                                     )
+                                                    val currentBlockedForGlide by rememberUpdatedState(blockedSet)
                                                     val onCommitGlideWord by rememberUpdatedState { w: String ->
                                                         commitGlideWord(w, replacePrevious = false)
                                                     }
@@ -2976,7 +3054,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                                                 learnedWords = currentLearnedForGlide,
                                                                                                 externalWords = currentExternalForGlide,
                                                                                                 learnedBigrams = currentBigramsForGlide,
-                                                                                                maxResults = 4
+                                                                                                maxResults = 4,
+                                                                                                blockedWords = currentBlockedForGlide
                                                                                             )
                                                                                             glideLocalCandidates = decoded
                                                                                             glideCandidates = decoded
@@ -3013,7 +3092,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                             learnedWords = currentLearnedForGlide,
                                                                             externalWords = currentExternalForGlide,
                                                                             learnedBigrams = currentBigramsForGlide,
-                                                                            maxResults = 4
+                                                                            maxResults = 4,
+                                                                            blockedWords = currentBlockedForGlide
                                                                         )
                                                                         val finalCands = if (decoded.isNotEmpty()) decoded else glideLocalCandidates
                                                                         glideTrail.clear()
@@ -3646,6 +3726,7 @@ private fun BerryContextualDomainPopup(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BerrySuggestionStrip(
     tokens: BerryTokens,
@@ -3679,6 +3760,10 @@ private fun BerrySuggestionStrip(
     onCommitT9Candidate: (String) -> Unit,
     onPickGlidePostCandidate: (Int, String) -> Unit,
     onPickSuggestion: (PredictionCandidate) -> Unit,
+    pendingForgetWord: String?,
+    onRequestForgetWord: (String) -> Unit,
+    onConfirmForgetWord: (String) -> Unit,
+    onCancelForgetWord: () -> Unit,
     onTriggerAiRewrite: () -> Unit,
     onToggleQuickSettings: () -> Unit
 ) {
@@ -3815,7 +3900,63 @@ private fun BerrySuggestionStrip(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                if (settings.keyboardLayoutMode == "t9" && !isSymbols && t9InputMode == "numpad") {
+                if (pendingForgetWord != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Block,
+                            contentDescription = null,
+                            tint = Color(0xFFE11D48),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Забыть «$pendingForgetWord»?",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = tokens.keyText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFFE11D48))
+                                .clickable { onConfirmForgetWord(pendingForgetWord) }
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Забыть",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(tokens.actionKeyBg)
+                                .clickable { onCancelForgetWord() }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Отмена",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = tokens.actionKeyText,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                } else if (settings.keyboardLayoutMode == "t9" && !isSymbols && t9InputMode == "numpad") {
                     BerryEngine.T9_NUMPAD_QUICK_SYMBOLS.forEach { sym ->
                         Box(
                             modifier = Modifier
@@ -3886,11 +4027,15 @@ private fun BerrySuggestionStrip(
                     val activeIdx = t9CycleIdx % displayT9.size
                     displayT9.forEachIndexed { idx, item ->
                         val isSelected = idx == activeIdx
+                        val isRawDigits = item.word == t9Digits
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(7.dp))
                                 .background(if (isSelected) tokens.primaryContainer else Color.Transparent)
-                                .clickable { onCommitT9Candidate(item.word) }
+                                .combinedClickable(
+                                    onClick = { onCommitT9Candidate(item.word) },
+                                    onLongClick = if (!isRawDigits) { { onRequestForgetWord(item.word) } } else null
+                                )
                                 .padding(horizontal = 7.dp, vertical = 3.dp)
                         ) {
                             Text(
@@ -3983,7 +4128,10 @@ private fun BerrySuggestionStrip(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(7.dp))
-                                .clickable { onPickSuggestion(item) }
+                                .combinedClickable(
+                                    onClick = { onPickSuggestion(item) },
+                                    onLongClick = if (!item.isEmoji) { { onRequestForgetWord(item.word) } } else null
+                                )
                                 .padding(horizontal = 7.dp, vertical = 3.dp)
                         ) {
                             Text(
@@ -3998,7 +4146,7 @@ private fun BerrySuggestionStrip(
                 }
             }
 
-            if (aiLoading && inputPolicy.allowAi) {
+            if (pendingForgetWord == null && aiLoading && inputPolicy.allowAi) {
                 Text(
                     text = "ИИ…",
                     fontSize = 10.sp,
@@ -4007,7 +4155,7 @@ private fun BerrySuggestionStrip(
                 )
             }
 
-            if (settings.aiEnabled && inputPolicy.allowAi) {
+            if (pendingForgetWord == null && settings.aiEnabled && inputPolicy.allowAi) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -4024,7 +4172,7 @@ private fun BerrySuggestionStrip(
                 }
             }
 
-            if (!settings.showQuickModesBar) {
+            if (pendingForgetWord == null && !settings.showQuickModesBar) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))

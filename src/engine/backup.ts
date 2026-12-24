@@ -23,7 +23,10 @@ import {
   type OneHandedMode,
   type SplitLayoutMode,
   type SwipeSensitivity,
+  type TranslatorPriority,
 } from './keyboardSettings';
+import { normalizeTranslatorPriority } from './translatorProviders';
+import { normalizeGeminiModelId } from './geminiModels';
 import { sanitizeTextShortcuts, type TextShortcut } from './textShortcuts';
 import type {
   DictionaryLanguage,
@@ -31,7 +34,11 @@ import type {
   ExternalDictionary,
 } from './userDictionary';
 import type { LearnedBigramsMap } from './xt9';
-import type { MonetSeedId, ThemeVariant } from '../theme/materialYou';
+import {
+  normalizeAccentHex,
+  type MonetSeedId,
+  type ThemeVariant,
+} from '../theme/materialYou';
 
 export const BACKUP_FORMAT = 'berrytype-backup' as const;
 export const BACKUP_SCHEMA_VERSION = 1 as const;
@@ -61,6 +68,7 @@ const VALID_DICT_LANG = new Set<DictionaryLanguage>(['ru', 'en', 'all']);
 const VALID_DICT_SRC = new Set<DictionarySourceType>(['file', 'url', 'custom', 'pack']);
 
 const MAX_LEARNED_WORDS = 500;
+const MAX_BLOCKED_WORDS = 300;
 const MAX_BIGRAM_KEYS = 200;
 const MAX_BIGRAM_NEXT = 12;
 const MAX_EXTERNAL_DICTS = 20;
@@ -89,6 +97,7 @@ export interface BerryTypeBackupV1 {
   exportedAt: string;
   settings: BackupSettingsPayload;
   learnedWords: string[];
+  blockedWords?: string[];
   learnedBigrams: LearnedBigramsMap;
   externalDictionaries: ExternalDictionary[];
   textShortcuts: TextShortcut[];
@@ -99,6 +108,7 @@ export interface BerryTypeBackupV1 {
 export interface BackupCounts {
   settingsCount: number;
   learnedWordsCount: number;
+  blockedWordsCount: number;
   bigramsCount: number;
   externalDictionariesCount: number;
   textShortcutsCount: number;
@@ -120,6 +130,7 @@ export interface BackupSnapshotInput {
   aiTone: BackupAiTone;
   githubRepo?: string;
   learnedWords: string[];
+  blockedWords?: string[];
   learnedBigrams: LearnedBigramsMap;
   externalDictionaries: ExternalDictionary[];
   textShortcuts: TextShortcut[];
@@ -140,6 +151,7 @@ export interface BackupApplyState {
   aiEnabled: boolean;
   aiTone: BackupAiTone;
   learnedWords: string[];
+  blockedWords?: string[];
   learnedBigrams: LearnedBigramsMap;
   externalDictionaries: ExternalDictionary[];
   textShortcuts: TextShortcut[];
@@ -299,11 +311,16 @@ function sanitizeSettingsPayload(raw: unknown): BackupSettingsPayload {
     'textShortcutsEnabled',
     'glideTypingEnabled',
     'translatorEnabled',
+    'translatorAiEnabled',
+    'translatorGoogleWebEnabled',
+    'translatorMlKitEnabled',
+    'translatorExternalIntentEnabled',
     'flickChipOutlined',
     'keyFontBold',
     'physicalEmulation',
     'isRussian',
     'aiEnabled',
+    'aiAutoFallback',
   ];
   for (const key of boolKeys) {
     if (typeof raw[key] === 'boolean') {
@@ -389,6 +406,23 @@ function sanitizeSettingsPayload(raw: unknown): BackupSettingsPayload {
   ) {
     out.keySubLabelMode = raw.keySubLabelMode as KeySubLabelMode;
   }
+  if (typeof raw.translatorPriority === 'string') {
+    out.translatorPriority = normalizeTranslatorPriority(
+      raw.translatorPriority as TranslatorPriority
+    );
+  }
+  if (typeof raw.aiModel === 'string') {
+    out.aiModel = normalizeGeminiModelId(raw.aiModel);
+  }
+  if (typeof raw.customAccentHex === 'string') {
+    const trimmed = raw.customAccentHex.trim();
+    if (trimmed === '') {
+      out.customAccentHex = '';
+    } else {
+      const normalized = normalizeAccentHex(trimmed);
+      if (normalized) out.customAccentHex = normalized;
+    }
+  }
   if (
     typeof raw.swipeSensitivity === 'string' &&
     VALID_SENSITIVITY.has(raw.swipeSensitivity as SwipeSensitivity)
@@ -469,6 +503,11 @@ export function buildBackupPayload(input: BackupSnapshotInput): BerryTypeBackupV
     textShortcutsEnabled: s.textShortcutsEnabled,
     glideTypingEnabled: s.glideTypingEnabled,
     translatorEnabled: s.translatorEnabled,
+    translatorAiEnabled: s.translatorAiEnabled,
+    translatorGoogleWebEnabled: s.translatorGoogleWebEnabled,
+    translatorMlKitEnabled: s.translatorMlKitEnabled,
+    translatorPriority: s.translatorPriority,
+    translatorExternalIntentEnabled: s.translatorExternalIntentEnabled,
     flickChipFontSize: s.flickChipFontSize,
     flickChipWidthPx: s.flickChipWidthPx,
     flickChipHeightPx: s.flickChipHeightPx,
@@ -480,6 +519,7 @@ export function buildBackupPayload(input: BackupSnapshotInput): BerryTypeBackupV
     keySubLabelFontPercent: s.keySubLabelFontPercent,
     keySubLabelMode: s.keySubLabelMode,
     keyFontBold: s.keyFontBold,
+    customAccentHex: normalizeAccentHex(s.customAccentHex) ?? '',
     physicalEmulation: input.physicalEmulation,
     keyboardHeightPercent: input.keyboardHeight,
     langSwitchMode: input.langSwitchMode,
@@ -488,6 +528,8 @@ export function buildBackupPayload(input: BackupSnapshotInput): BerryTypeBackupV
     isRussian: input.lang === 'ru',
     aiEnabled: input.aiEnabled,
     aiTone: input.aiTone,
+    aiModel: s.aiModel,
+    aiAutoFallback: s.aiAutoFallback,
     githubRepo: input.githubRepo,
   };
 
@@ -498,6 +540,7 @@ export function buildBackupPayload(input: BackupSnapshotInput): BerryTypeBackupV
     exportedAt: (input.now ?? new Date()).toISOString(),
     settings: settingsPayload,
     learnedWords: sanitizeWordList(input.learnedWords, MAX_LEARNED_WORDS, 2),
+    blockedWords: sanitizeWordList(input.blockedWords ?? [], MAX_BLOCKED_WORDS, 2),
     learnedBigrams: sanitizeBigrams(input.learnedBigrams),
     externalDictionaries: sanitizeExternalDictionaries(input.externalDictionaries),
     textShortcuts: sanitizeTextShortcuts(input.textShortcuts),
@@ -521,6 +564,7 @@ export function summarizeBackup(backup: BerryTypeBackupV1): BackupCounts {
   return {
     settingsCount: Object.keys(backup.settings).length,
     learnedWordsCount: backup.learnedWords.length,
+    blockedWordsCount: (backup.blockedWords ?? []).length,
     bigramsCount,
     externalDictionariesCount: backup.externalDictionaries.length,
     textShortcutsCount: backup.textShortcuts.length,
@@ -567,6 +611,7 @@ export function parseAndValidateBackup(rawJson: string): BackupParseResult {
       typeof parsed.exportedAt === 'string' ? parsed.exportedAt : new Date().toISOString(),
     settings: sanitizeSettingsPayload(parsed.settings),
     learnedWords: sanitizeWordList(parsed.learnedWords, MAX_LEARNED_WORDS, 2),
+    blockedWords: sanitizeWordList(parsed.blockedWords, MAX_BLOCKED_WORDS, 2),
     learnedBigrams: sanitizeBigrams(parsed.learnedBigrams),
     externalDictionaries: sanitizeExternalDictionaries(parsed.externalDictionaries),
     textShortcuts: sanitizeTextShortcuts(parsed.textShortcuts),
@@ -706,6 +751,11 @@ export function applyBackupToState(
     'textShortcutsEnabled',
     'glideTypingEnabled',
     'translatorEnabled',
+    'translatorAiEnabled',
+    'translatorGoogleWebEnabled',
+    'translatorMlKitEnabled',
+    'translatorPriority',
+    'translatorExternalIntentEnabled',
     'flickChipFontSize',
     'flickChipWidthPx',
     'flickChipHeightPx',
@@ -717,6 +767,9 @@ export function applyBackupToState(
     'keySubLabelFontPercent',
     'keySubLabelMode',
     'keyFontBold',
+    'customAccentHex',
+    'aiModel',
+    'aiAutoFallback',
   ];
   for (const key of ksKeys) {
     if (bs[key] !== undefined) {
@@ -728,6 +781,10 @@ export function applyBackupToState(
     mode === 'replace'
       ? backup.learnedWords
       : mergeWordLists(current.learnedWords, backup.learnedWords);
+  const nextBlockedWords =
+    mode === 'replace'
+      ? (backup.blockedWords ?? [])
+      : mergeWordLists(current.blockedWords ?? [], backup.blockedWords ?? []);
   const nextBigrams =
     mode === 'replace'
       ? backup.learnedBigrams
@@ -798,6 +855,7 @@ export function applyBackupToState(
     aiEnabled: bs.aiEnabled ?? current.aiEnabled,
     aiTone: bs.aiTone ?? current.aiTone,
     learnedWords: nextLearnedWords,
+    blockedWords: nextBlockedWords,
     learnedBigrams: nextBigrams,
     externalDictionaries: nextExternalDicts,
     textShortcuts: nextShortcuts,
@@ -812,4 +870,319 @@ export function buildBackupFilename(appVersion: string, date = new Date()): stri
   const m = String(date.getUTCMonth() + 1).padStart(2, '0');
   const d = String(date.getUTCDate()).padStart(2, '0');
   return `berrytype-backup-v${safeVer}-${y}-${m}-${d}.json`;
+}
+
+export type BackupDiffCategoryKey =
+  | 'learnedWords'
+  | 'blockedWords'
+  | 'bigrams'
+  | 'externalDictionaries'
+  | 'textShortcuts'
+  | 'quickPhrases'
+  | 'pinnedClipboard';
+
+export interface BackupDiffMetric {
+  key: BackupDiffCategoryKey;
+  label: string;
+  current: number;
+  incoming: number;
+  added: number;
+  removed: number;
+  updated: number;
+  result: number;
+}
+
+export interface BackupDiffReport {
+  appVersion: string;
+  exportedAt: string;
+  mode: BackupImportMode;
+  metrics: BackupDiffMetric[];
+  changedSettingsCount: number;
+  hasChanges: boolean;
+  shortSummary: string;
+}
+
+export function ruPlural(n: number, one: string, few: string, many: string): string {
+  const abs = Math.abs(Math.trunc(n));
+  const mod100 = abs % 100;
+  const mod10 = abs % 10;
+  if (mod100 >= 11 && mod100 <= 19) return many;
+  if (mod10 === 1) return one;
+  if (mod10 >= 2 && mod10 <= 4) return few;
+  return many;
+}
+
+function countBigramPairs(map: LearnedBigramsMap): Set<string> {
+  const out = new Set<string>();
+  for (const [prev, bucket] of Object.entries(map)) {
+    const p = prev.trim().toLowerCase();
+    for (const next of Object.keys(bucket)) {
+      const n = next.trim().toLowerCase();
+      if (p && n) out.add(`${p}\t${n}`);
+    }
+  }
+  return out;
+}
+
+function countChangedSettings(current: BackupApplyState, next: BackupApplyState): number {
+  let changed = 0;
+  if (current.physicalEmulation !== next.physicalEmulation) changed++;
+  if (current.keyboardHeight !== next.keyboardHeight) changed++;
+  if (current.langSwitchMode !== next.langSwitchMode) changed++;
+  if (current.soundEnabled !== next.soundEnabled) changed++;
+  if (current.themeMode !== next.themeMode) changed++;
+  if (current.monetSeed !== next.monetSeed) changed++;
+  if (current.lang !== next.lang) changed++;
+  if (current.aiEnabled !== next.aiEnabled) changed++;
+  if (current.aiTone !== next.aiTone) changed++;
+  const keys = Object.keys(DEFAULT_KEYBOARD_SETTINGS) as Array<keyof KeyboardSettings>;
+  for (const k of keys) {
+    if (current.settings[k] !== next.settings[k]) changed++;
+  }
+  return changed;
+}
+
+export function formatBackupDiffSummary(report: {
+  metrics: BackupDiffMetric[];
+  changedSettingsCount: number;
+  mode: BackupImportMode;
+}): string {
+  const byKey = new Map<BackupDiffCategoryKey, BackupDiffMetric>(
+    report.metrics.map((m) => [m.key, m])
+  );
+  const parts: string[] = [];
+
+  const pushDelta = (
+    key: BackupDiffCategoryKey,
+    one: string,
+    few: string,
+    many: string
+  ) => {
+    const m = byKey.get(key);
+    if (!m) return;
+    if (m.added > 0) {
+      parts.push(`+${m.added} ${ruPlural(m.added, one, few, many)}`);
+    } else if (m.updated > 0) {
+      parts.push(`~${m.updated} ${ruPlural(m.updated, one, few, many)}`);
+    } else if (report.mode === 'replace' && m.removed > 0) {
+      parts.push(`−${m.removed} ${ruPlural(m.removed, one, few, many)}`);
+    }
+  };
+
+  pushDelta('learnedWords', 'слово', 'слова', 'слов');
+  pushDelta('pinnedClipboard', 'шаблон', 'шаблона', 'шаблонов');
+  pushDelta('textShortcuts', 'сокращение', 'сокращения', 'сокращений');
+  pushDelta('bigrams', 'биграмма', 'биграммы', 'биграмм');
+  pushDelta('externalDictionaries', 'словарь', 'словаря', 'словарей');
+  pushDelta('quickPhrases', 'фраза', 'фразы', 'фраз');
+  pushDelta('blockedWords', 'скрытое слово', 'скрытых слова', 'скрытых слов');
+
+  if (report.changedSettingsCount > 0) {
+    const c = report.changedSettingsCount;
+    parts.push(`${c} ${ruPlural(c, 'настройка', 'настройки', 'настроек')}`);
+  }
+
+  return parts.length > 0 ? parts.join(', ') : 'Без изменений';
+}
+
+export function computeBackupDiff(
+  current: BackupApplyState,
+  backup: BerryTypeBackupV1,
+  mode: BackupImportMode
+): BackupDiffReport {
+  const next = applyBackupToState(current, backup, mode);
+
+  // Words
+  const curWords = new Set(current.learnedWords.map((w) => w.trim().toLowerCase()).filter(Boolean));
+  const incWords = new Set(backup.learnedWords.map((w) => w.trim().toLowerCase()).filter(Boolean));
+  const resWords = new Set(next.learnedWords.map((w) => w.trim().toLowerCase()).filter(Boolean));
+  const wordsAdded = [...incWords].filter((w) => !curWords.has(w)).length;
+  const wordsRemoved = [...curWords].filter((w) => !resWords.has(w)).length;
+
+  // Blocked words
+  const curBlocked = new Set((current.blockedWords ?? []).map((w) => w.trim().toLowerCase()).filter(Boolean));
+  const incBlocked = new Set((backup.blockedWords ?? []).map((w) => w.trim().toLowerCase()).filter(Boolean));
+  const resBlocked = new Set((next.blockedWords ?? []).map((w) => w.trim().toLowerCase()).filter(Boolean));
+  const blockedAdded = [...incBlocked].filter((w) => !curBlocked.has(w)).length;
+  const blockedRemoved = [...curBlocked].filter((w) => !resBlocked.has(w)).length;
+
+  // Bigrams
+  const curBg = countBigramPairs(current.learnedBigrams);
+  const incBg = countBigramPairs(backup.learnedBigrams);
+  const resBg = countBigramPairs(next.learnedBigrams);
+  let bgUpdated = 0;
+  for (const pair of incBg) {
+    if (!curBg.has(pair)) continue;
+    const [p, n] = pair.split('\t');
+    const cVal = current.learnedBigrams[p]?.[n] ?? 0;
+    const iVal = backup.learnedBigrams[p]?.[n] ?? 0;
+    if (iVal !== cVal && (mode === 'replace' || iVal > cVal)) bgUpdated++;
+  }
+  const bgAdded = [...incBg].filter((p) => !curBg.has(p)).length;
+  const bgRemoved = [...curBg].filter((p) => !resBg.has(p)).length;
+
+  // External dictionaries (match by id or lowercase name)
+  const findExistingDict = (d: ExternalDictionary) =>
+    current.externalDictionaries.find(
+      (ex) => ex.id === d.id || ex.name.toLowerCase() === d.name.toLowerCase()
+    );
+  let dictAdded = 0;
+  let dictUpdated = 0;
+  const matchedCurDictIds = new Set<string>();
+  for (const d of backup.externalDictionaries) {
+    const existing = findExistingDict(d);
+    if (!existing) {
+      dictAdded++;
+    } else {
+      matchedCurDictIds.add(existing.id);
+      const changed =
+        existing.enabled !== d.enabled ||
+        existing.lang !== d.lang ||
+        existing.name !== d.name ||
+        existing.words.length !== d.words.length ||
+        existing.words.some((w, i) => w !== d.words[i]);
+      if (changed) dictUpdated++;
+    }
+  }
+  const dictRemoved =
+    mode === 'replace'
+      ? current.externalDictionaries.filter((d) => !matchedCurDictIds.has(d.id)).length
+      : 0;
+
+  // Text shortcuts (match by lowercase trigger)
+  const curScByTrig = new Map(
+    current.textShortcuts.map((s) => [s.trigger.toLowerCase(), s.replacement])
+  );
+  const resScTrigs = new Set(next.textShortcuts.map((s) => s.trigger.toLowerCase()));
+  let scAdded = 0;
+  let scUpdated = 0;
+  for (const s of backup.textShortcuts) {
+    const key = s.trigger.toLowerCase();
+    if (!curScByTrig.has(key)) {
+      scAdded++;
+    } else if (curScByTrig.get(key) !== s.replacement) {
+      scUpdated++;
+    }
+  }
+  const scRemoved = [...curScByTrig.keys()].filter((k) => !resScTrigs.has(k)).length;
+
+  // Quick phrases (RU + EN)
+  const curPhrases = new Set([
+    ...(current.quickPhrases.ru ?? []).map((p) => `ru\t${p.trim()}`),
+    ...(current.quickPhrases.en ?? []).map((p) => `en\t${p.trim()}`),
+  ]);
+  const incPhrases = new Set([
+    ...(backup.quickPhrases.ru ?? []).map((p) => `ru\t${p.trim()}`),
+    ...(backup.quickPhrases.en ?? []).map((p) => `en\t${p.trim()}`),
+  ]);
+  const resPhrases = new Set([
+    ...(next.quickPhrases.ru ?? []).map((p) => `ru\t${p.trim()}`),
+    ...(next.quickPhrases.en ?? []).map((p) => `en\t${p.trim()}`),
+  ]);
+  const phrasesAdded = [...incPhrases].filter((p) => !curPhrases.has(p)).length;
+  const phrasesRemoved = [...curPhrases].filter((p) => !resPhrases.has(p)).length;
+
+  // Pinned clipboard templates
+  const curPinned = new Set(
+    current.clipboardItems.filter((c) => c.pinned).map((c) => c.text.trim())
+  );
+  const incPinned = new Set(backup.pinnedClipboard.map((t) => t.trim()).filter(Boolean));
+  const resPinned = new Set(
+    next.clipboardItems.filter((c) => c.pinned).map((c) => c.text.trim())
+  );
+  const pinnedAdded = [...incPinned].filter((t) => !curPinned.has(t)).length;
+  const pinnedRemoved = [...curPinned].filter((t) => !resPinned.has(t)).length;
+
+  const metrics: BackupDiffMetric[] = [
+    {
+      key: 'learnedWords',
+      label: 'Личные слова',
+      current: curWords.size,
+      incoming: incWords.size,
+      added: wordsAdded,
+      removed: wordsRemoved,
+      updated: 0,
+      result: resWords.size,
+    },
+    {
+      key: 'pinnedClipboard',
+      label: 'Шаблоны буфера',
+      current: curPinned.size,
+      incoming: incPinned.size,
+      added: pinnedAdded,
+      removed: pinnedRemoved,
+      updated: 0,
+      result: resPinned.size,
+    },
+    {
+      key: 'textShortcuts',
+      label: 'Сокращения',
+      current: curScByTrig.size,
+      incoming: backup.textShortcuts.length,
+      added: scAdded,
+      removed: scRemoved,
+      updated: scUpdated,
+      result: next.textShortcuts.length,
+    },
+    {
+      key: 'bigrams',
+      label: 'Биграммы',
+      current: curBg.size,
+      incoming: incBg.size,
+      added: bgAdded,
+      removed: bgRemoved,
+      updated: bgUpdated,
+      result: resBg.size,
+    },
+    {
+      key: 'externalDictionaries',
+      label: 'Сторонние словари',
+      current: current.externalDictionaries.length,
+      incoming: backup.externalDictionaries.length,
+      added: dictAdded,
+      removed: dictRemoved,
+      updated: dictUpdated,
+      result: next.externalDictionaries.length,
+    },
+    {
+      key: 'quickPhrases',
+      label: 'Быстрые фразы',
+      current: curPhrases.size,
+      incoming: incPhrases.size,
+      added: phrasesAdded,
+      removed: phrasesRemoved,
+      updated: 0,
+      result: resPhrases.size,
+    },
+    {
+      key: 'blockedWords',
+      label: 'Скрытые слова',
+      current: curBlocked.size,
+      incoming: incBlocked.size,
+      added: blockedAdded,
+      removed: blockedRemoved,
+      updated: 0,
+      result: resBlocked.size,
+    },
+  ];
+
+  const changedSettingsCount = countChangedSettings(current, next);
+  const hasChanges =
+    changedSettingsCount > 0 ||
+    metrics.some((m) => m.added > 0 || m.removed > 0 || m.updated > 0);
+  const shortSummary = formatBackupDiffSummary({
+    metrics,
+    changedSettingsCount,
+    mode,
+  });
+
+  return {
+    appVersion: backup.appVersion,
+    exportedAt: backup.exportedAt,
+    mode,
+    metrics,
+    changedSettingsCount,
+    hasChanges,
+    shortSummary,
+  };
 }

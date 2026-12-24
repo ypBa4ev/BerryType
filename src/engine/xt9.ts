@@ -1,5 +1,6 @@
 import { getKeyDistance, type LanguageCode } from './keyboardLayouts';
 import { EN_BIGRAMS, EN_LEXICON, RU_BIGRAMS, RU_LEXICON } from './lexicons';
+import { buildBlockedSet } from './userDictionary';
 
 export const BIGRAMS_STORAGE_KEY = 'berrytype_learned_bigrams_v1';
 
@@ -395,6 +396,40 @@ export function recordBigramTransition(
   return nextMap;
 }
 
+export function removeWordFromBigrams(
+  map: LearnedBigramsMap,
+  word: string
+): LearnedBigramsMap {
+  const target = word.trim().toLowerCase();
+  if (!target) return map;
+  let changed = false;
+  const next: LearnedBigramsMap = {};
+  for (const [prev, targets] of Object.entries(map)) {
+    if (prev.toLowerCase() === target) {
+      changed = true;
+      continue;
+    }
+    const filteredTargets: Record<string, number> = {};
+    let hadAny = false;
+    let removedHere = false;
+    for (const [t, count] of Object.entries(targets)) {
+      if (t.toLowerCase() === target) {
+        removedHere = true;
+        changed = true;
+      } else {
+        filteredTargets[t] = count;
+        hadAny = true;
+      }
+    }
+    if (hadAny) {
+      next[prev] = removedHere ? filteredTargets : targets;
+    } else if (removedHere) {
+      changed = true;
+    }
+  }
+  return changed ? next : map;
+}
+
 export function getLearnedNextWords(
   map: LearnedBigramsMap | undefined,
   prevWordRaw: string,
@@ -748,6 +783,7 @@ export function queryT9Digits(params: {
   contactNames?: string[];
   learnedBigrams?: LearnedBigramsMap;
   aiSuggestions?: string[];
+  blockedWords?: string[];
   limit?: number;
 }): T9PredictionResult {
   const {
@@ -760,6 +796,7 @@ export function queryT9Digits(params: {
     contactNames = [],
     learnedBigrams,
     aiSuggestions = [],
+    blockedWords = [],
     limit = 6,
   } = params;
 
@@ -768,6 +805,7 @@ export function queryT9Digits(params: {
     return { candidates: [], topWord: null };
   }
 
+  const blockedSet = buildBlockedSet(blockedWords);
   const index = getXt9Index(lang);
   const { words, t9Exact, t9Children, t9BestWords } = index;
   const staticBigrams = lang === 'ru' ? RU_BIGRAMS : EN_BIGRAMS;
@@ -797,6 +835,7 @@ export function queryT9Digits(params: {
     const clean = rawWord.trim();
     if (!clean) return;
     const wl = clean.toLowerCase();
+    if (blockedSet.has(wl)) return;
     let bonus = 0;
     const sIdx = staticNext.indexOf(wl);
     if (sIdx !== -1) bonus += Math.max(4, 15 - sIdx * 2);

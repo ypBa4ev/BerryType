@@ -49,6 +49,10 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -56,10 +60,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.google.android.gms.tasks.Task
+import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.common.model.RemoteModelManager
+import com.google.mlkit.nl.translate.TranslateLanguage
+import com.google.mlkit.nl.translate.TranslateRemoteModel
+import com.google.mlkit.nl.translate.Translation
+import com.google.mlkit.nl.translate.TranslatorOptions
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -2075,10 +2089,135 @@ fun BerryQuickPhrasesPanel(
     }
 }
 
+private suspend fun <T> Task<T>.awaitMlKit(): T = suspendCancellableCoroutine { cont ->
+    addOnSuccessListener { result -> if (cont.isActive) cont.resume(result) }
+    addOnFailureListener { exc -> if (cont.isActive) cont.resumeWithException(exc) }
+    addOnCanceledListener { cont.cancel() }
+}
+
+object BerryMlKitTranslator {
+    private fun toMlKitLang(lang: String): String =
+        if (lang == "ru") TranslateLanguage.RUSSIAN else TranslateLanguage.ENGLISH
+
+    suspend fun getDownloadedLangCodes(): Set<String> = runCatching {
+        val manager = RemoteModelManager.getInstance()
+        val models = manager.getDownloadedModels(TranslateRemoteModel::class.java).awaitMlKit()
+        val out = mutableSetOf<String>()
+        for (m in models) {
+            when (m.language) {
+                TranslateLanguage.RUSSIAN -> out.add("ru")
+                TranslateLanguage.ENGLISH -> out.add("en")
+            }
+        }
+        out
+    }.getOrDefault(emptySet())
+
+    suspend fun downloadLanguagePack(lang: String): Pair<Boolean, String?> = try {
+        val model = TranslateRemoteModel.Builder(toMlKitLang(lang)).build()
+        val conditions = DownloadConditions.Builder().build()
+        RemoteModelManager.getInstance().download(model, conditions).awaitMlKit()
+        true to null
+    } catch (e: Exception) {
+        false to (e.localizedMessage ?: "Не удалось скачать пакет \${lang.uppercase()}")
+    }
+
+    suspend fun deleteLanguagePack(lang: String): Pair<Boolean, String?> = try {
+        val model = TranslateRemoteModel.Builder(toMlKitLang(lang)).build()
+        RemoteModelManager.getInstance().deleteDownloadedModel(model).awaitMlKit()
+        true to null
+    } catch (e: Exception) {
+        false to (e.localizedMessage ?: "Не удалось удалить пакет \${lang.uppercase()}")
+    }
+
+    suspend fun translateOffline(
+        text: String,
+        sourceLang: String,
+        requireDownloadedOnly: Boolean = false
+    ): AiTranslateResult {
+        val trimmed = text.trim().take(800)
+        val (resolvedSource, resolvedTarget) = BerryEngine.resolveTranslatePair(trimmed, sourceLang)
+        if (trimmed.isEmpty()) {
+            return AiTranslateResult(sourceLang = resolvedSource, targetLang = resolvedTarget, error = "Введите текст для перевода")
+        }
+        if (requireDownloadedOnly) {
+            val downloaded = getDownloadedLangCodes()
+            if (!downloaded.contains("ru") || !downloaded.contains("en")) {
+                return AiTranslateResult(
+                    sourceLang = resolvedSource,
+                    targetLang = resolvedTarget,
+                    error = "Офлайн-пакеты RU/EN ML Kit ещё не скачаны (настройки → «Расширения»)"
+                )
+            }
+        }
+        val options = TranslatorOptions.Builder()
+            .setSourceLanguage(toMlKitLang(resolvedSource))
+            .setTargetLanguage(toMlKitLang(resolvedTarget))
+            .build()
+        val translator = Translation.getClient(options)
+        return try {
+            translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).awaitMlKit()
+            val out = translator.translate(trimmed).awaitMlKit().trim()
+            if (out.isNotEmpty()) {
+                AiTranslateResult(
+                    translatedText = out,
+                    sourceLang = resolvedSource,
+                    targetLang = resolvedTarget,
+                    usedProvider = "mlkit"
+                )
+            } else {
+                AiTranslateResult(
+                    sourceLang = resolvedSource,
+                    targetLang = resolvedTarget,
+                    error = "ML Kit вернул пустой перевод"
+                )
+            }
+        } catch (e: Exception) {
+            AiTranslateResult(
+                sourceLang = resolvedSource,
+                targetLang = resolvedTarget,
+                error = e.localizedMessage ?: "Ошибка офлайн-перевода ML Kit"
+            )
+        } finally {
+            runCatching { translator.close() }
+        }
+    }
+}
+
+private fun openGoogleTranslateExternal(
+    context: Context,
+    text: String,
+    source: String,
+    target: String
+) {
+    val clean = text.trim().take(800)
+    if (clean.isEmpty()) return
+    val appIntent = Intent(Intent.ACTION_PROCESS_TEXT).apply {
+        type = "text/plain"
+        setPackage("com.google.android.apps.translate")
+        putExtra(Intent.EXTRA_PROCESS_TEXT, clean)
+        putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val launchedApp = runCatching {
+        context.startActivity(appIntent)
+        true
+    }.getOrDefault(false)
+    if (!launchedApp) {
+        val url = BerryEngine.buildGoogleTranslateWebUrl(clean, source, target)
+        runCatching {
+            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(viewIntent)
+        }
+    }
+}
+
 @Composable
 fun BerryTranslateDrawer(
     tokens: BerryTokens,
     initialText: String,
+    settings: BerrySettings,
     aiAllowed: Boolean,
     hasGeminiKey: Boolean,
     apiKey: String,
@@ -2087,38 +2226,56 @@ fun BerryTranslateDrawer(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sourceText by remember(initialText) { mutableStateOf(initialText.trim().take(600)) }
     var direction by remember { mutableStateOf("auto") } // "auto" | "ru" | "en"
     var translatedText by remember { mutableStateOf("") }
+    var usedProvider by remember { mutableStateOf<String?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
 
     val (resolvedSrc, resolvedDst) = remember(sourceText, direction) {
         BerryEngine.resolveTranslatePair(sourceText, direction)
     }
+    val activeChain = remember(settings, aiAllowed, hasGeminiKey) {
+        BerryEngine.buildTranslatorChain(settings, aiAllowed, hasGeminiKey)
+    }
 
     fun runTranslate() {
         val text = sourceText.trim()
         if (text.isEmpty() || loading) return
-        if (!aiAllowed) {
-            errorMsg = "ИИ-перевод отключён для этого поля или в настройках"
-            return
-        }
-        if (!hasGeminiKey) {
-            errorMsg = "Укажите API-ключ Gemini в приложении BerryType → «ИИ и XT9»"
+        if (activeChain.isEmpty()) {
+            errorMsg = "Все движки перевода отключены. Включите Gemini, Google онлайн или ML Kit в «Расширениях»."
             return
         }
         loading = true
         errorMsg = null
+        usedProvider = null
         scope.launch {
-            val res = BerryAiClient.translateText(apiKey, text, direction)
+            var finalResult: AiTranslateResult? = null
+            var lastErr: String? = null
+            for (provider in activeChain) {
+                val res = when (provider) {
+                    "ai" -> BerryAiClient.translateText(apiKey, text, direction, settings.aiModel, settings.aiAutoFallback)
+                    "google_web" -> BerryAiClient.translateWithGoogleWeb(text, direction)
+                    "mlkit" -> BerryMlKitTranslator.translateOffline(text, direction, requireDownloadedOnly = false)
+                    else -> AiTranslateResult(error = "Неизвестный движок")
+                }
+                if (res.translatedText != null) {
+                    finalResult = res
+                    break
+                } else {
+                    lastErr = res.error
+                }
+            }
             loading = false
-            if (res.translatedText != null) {
-                translatedText = res.translatedText
+            if (finalResult?.translatedText != null) {
+                translatedText = finalResult.translatedText
+                usedProvider = finalResult.usedProvider
                 errorMsg = null
             } else {
-                errorMsg = res.error ?: "Не удалось перевести текст"
+                errorMsg = lastErr ?: "Не удалось перевести текст"
             }
         }
     }
@@ -2179,6 +2336,7 @@ fun BerryTranslateDrawer(
                             val prev = sourceText
                             sourceText = translatedText
                             translatedText = prev
+                            usedProvider = null
                         }
                     },
                 contentAlignment = Alignment.Center
@@ -2191,6 +2349,27 @@ fun BerryTranslateDrawer(
                 )
             }
             Spacer(modifier = Modifier.weight(1f))
+            if (settings.translatorExternalIntentEnabled && sourceText.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .height(24.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(tokens.keyBg)
+                        .clickable {
+                            openGoogleTranslateExternal(context, sourceText, resolvedSrc, resolvedDst)
+                        }
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Google",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.primary,
+                        maxLines = 1
+                    )
+                }
+            }
             Box(
                 modifier = Modifier
                     .size(24.dp)
@@ -2278,6 +2457,15 @@ fun BerryTranslateDrawer(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 2.dp)
             )
+        } else if (translatedText.isBlank()) {
+            Text(
+                text = "Движки: \${BerryEngine.formatTranslatorChainLabel(activeChain)}",
+                fontSize = 9.5.sp,
+                color = tokens.keySubText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 2.dp)
+            )
         }
 
         // Result box + actions
@@ -2285,7 +2473,7 @@ fun BerryTranslateDrawer(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 38.dp, max = 66.dp),
+                    .heightIn(min = 38.dp, max = 70.dp),
                 shape = RoundedCornerShape(10.dp),
                 color = tokens.primaryContainer
             ) {
@@ -2295,13 +2483,33 @@ fun BerryTranslateDrawer(
                         .padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = translatedText,
-                        fontSize = 11.5.sp,
-                        color = tokens.onPrimaryContainer,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Text(
+                            text = translatedText,
+                            fontSize = 11.5.sp,
+                            color = tokens.onPrimaryContainer,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (usedProvider != null) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = BerryEngine.getTranslatorProviderLabel(usedProvider ?: ""),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.onPrimaryContainer.copy(alpha = 0.78f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(tokens.onPrimaryContainer.copy(alpha = 0.12f))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Box(
                             modifier = Modifier
@@ -2369,9 +2577,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
@@ -2683,6 +2893,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 val tick = reloadTick
                 var settings by remember { mutableStateOf(BerryPrefs.loadSettings(context)) }
                 var learnedWords by remember { mutableStateOf(BerryPrefs.loadLearnedWords(context)) }
+                var blockedWords by remember { mutableStateOf(BerryPrefs.loadBlockedWords(context)) }
                 var learnedBigrams by remember { mutableStateOf(BerryPrefs.loadLearnedBigrams(context)) }
                 var externalWords by remember {
                     mutableStateOf(BerryPrefs.loadActiveExternalWords(context, settings.isRussian))
@@ -2708,7 +2919,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     ThemeMode.LIGHT -> false
                 }
                 val isAmoled = settings.themeMode == ThemeMode.AMOLED
-                val tokens = resolveBerryTokens(context, settings.monetSeed, isDark, isAmoled)
+                val tokens = resolveBerryTokens(context, settings.monetSeed, isDark, isAmoled, settings.customAccentHex)
                 val configuration = LocalConfiguration.current
                 val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
                 val isWideScreen = configuration.screenWidthDp >= 600
@@ -2749,6 +2960,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 } // "off" | "once" | "caps"
                 var pendingAutocorrectUndo by remember { mutableStateOf<AutocorrectUndoState?>(null) }
                 var suppressedAutocorrectWord by remember { mutableStateOf<String?>(null) }
+                var pendingForgetWord by remember { mutableStateOf<String?>(null) }
                 var lastSpaceTapMs by remember { mutableLongStateOf(0L) }
                 var lastShiftTapMs by remember { mutableLongStateOf(0L) }
                 var t9Digits by remember { mutableStateOf("") }
@@ -2867,6 +3079,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     settings = loaded
                     hasMicPermission = BerryPrefs.hasAudioPermission(context)
                     learnedWords = BerryPrefs.loadLearnedWords(context)
+                    blockedWords = BerryPrefs.loadBlockedWords(context)
                     learnedBigrams = BerryPrefs.loadLearnedBigrams(context)
                     externalWords = BerryPrefs.loadActiveExternalWords(context, loaded.isRussian)
                     recentEmojis = BerryPrefs.loadRecentEmojis(context)
@@ -2905,13 +3118,17 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     externalWords = BerryPrefs.loadActiveExternalWords(context, settings.isRussian)
                 }
 
-                // Live Gemini AI predictions
+                // Live Gemini AI predictions (skips T9/multitap/numpad composing, smart pause debounce, LRU cache)
                 LaunchedEffect(
                     beforeCursorSnapshot,
                     settings.aiEnabled,
                     settings.geminiApiKey,
                     settings.aiTone,
                     settings.isRussian,
+                    settings.keyboardLayoutMode,
+                    t9InputMode,
+                    t9Digits,
+                    multitapDigit,
                     inputPolicy.allowAi
                 ) {
                     if (!settings.aiEnabled || !inputPolicy.allowAi || settings.geminiApiKey.isBlank()) {
@@ -2920,25 +3137,61 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                         aiQuickReplies = emptyList()
                         aiLoading = false
                     } else {
-                        delay(260L)
+                        val (curWord, _) = BerryEngine.extractToken(beforeCursorSnapshot)
+                        val gate = BerryEngine.evaluateAiPredictionGate(
+                            aiEnabled = settings.aiEnabled,
+                            allowAi = inputPolicy.allowAi,
+                            beforeCursor = beforeCursorSnapshot,
+                            currentWord = curWord,
+                            isT9Layout = settings.keyboardLayoutMode == "t9",
+                            t9InputMode = t9InputMode,
+                            hasActiveT9Session = t9Digits.isNotEmpty(),
+                            hasActiveMultitap = multitapDigit.isNotEmpty(),
+                            cooldownUntilMs = BerryAiClient.activeCooldownUntilMs(),
+                            nowMs = System.currentTimeMillis()
+                        )
+                        if (!gate.shouldRequest) {
+                            aiLoading = false
+                            return@LaunchedEffect
+                        }
+                        val cacheKey = BerryEngine.buildAiContextKey(
+                            isRussian = settings.isRussian,
+                            tone = settings.aiTone,
+                            beforeCursor = beforeCursorSnapshot,
+                            currentWord = curWord
+                        )
+                        BerryAiClient.getCachedPrediction(cacheKey)?.let { cached ->
+                            aiWords = cached.nextWords
+                            aiCorrection = cached.smartCorrection
+                            aiQuickReplies = cached.quickReplies
+                            aiLoading = false
+                            return@LaunchedEffect
+                        }
+                        delay(gate.delayMs)
                         aiLoading = true
                         val resp = BerryAiClient.fetchPredictions(
                             apiKey = settings.geminiApiKey,
                             beforeCursor = beforeCursorSnapshot,
                             isRussian = settings.isRussian,
-                            tone = settings.aiTone
+                            tone = settings.aiTone,
+                            model = settings.aiModel,
+                            autoFallback = settings.aiAutoFallback
                         )
-                        aiWords = resp.nextWords
-                        aiCorrection = resp.smartCorrection
-                        aiQuickReplies = resp.quickReplies
+                        if (resp.error == null) {
+                            aiWords = resp.nextWords
+                            aiCorrection = resp.smartCorrection
+                            aiQuickReplies = resp.quickReplies
+                        }
                         aiLoading = false
                     }
                 }
 
+                val blockedSet = remember(blockedWords) { blockedWords.map { it.lowercase() }.toSet() }
                 val predictions = remember(
                     beforeCursorSnapshot,
                     settings,
                     learnedWords,
+                    blockedSet,
                     learnedBigrams,
                     externalWords,
                     contactNames,
@@ -2958,7 +3211,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                         externalWords = externalWords,
                         contactNames = contactNames,
                         policy = inputPolicy,
-                        learnedBigrams = learnedBigrams
+                        learnedBigrams = learnedBigrams,
+                        blockedWords = blockedSet
                     )
                 }
 
@@ -2976,6 +3230,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     t9PrevWord,
                     aiWords,
                     learnedWords,
+                    blockedSet,
                     externalWords,
                     contactNames,
                     learnedBigrams,
@@ -2994,7 +3249,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                             externalWords = if (inputPolicy.allowUserDictionary) externalWords else emptyList(),
                             contactNames = if (settings.suggestContactNames && inputPolicy.allowUserDictionary) contactNames else emptyList(),
                             learnedBigrams = if (settings.userDictionaries && inputPolicy.allowUserDictionary) learnedBigrams else emptyMap(),
-                            userDictionaries = settings.userDictionaries && inputPolicy.allowUserDictionary
+                            userDictionaries = settings.userDictionaries && inputPolicy.allowUserDictionary,
+                            blockedWords = blockedSet
                         )
                     }
                 }
@@ -3216,7 +3472,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                         externalWords = if (inputPolicy.allowUserDictionary) externalWords else emptyList(),
                         contactNames = if (settings.suggestContactNames && inputPolicy.allowUserDictionary) contactNames else emptyList(),
                         learnedBigrams = if (settings.userDictionaries && inputPolicy.allowUserDictionary) learnedBigrams else emptyMap(),
-                        userDictionaries = settings.userDictionaries && inputPolicy.allowUserDictionary
+                        userDictionaries = settings.userDictionaries && inputPolicy.allowUserDictionary,
+                        blockedWords = blockedSet
                     )
                     val safeIdx = if (nextCands.isNotEmpty()) nextCycle % nextCands.size else 0
                     val preview = if (nextCands.isNotEmpty()) nextCands[safeIdx].word else nextDigits
@@ -3469,7 +3726,9 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                             apiKey = settings.geminiApiKey,
                             text = before,
                             isRussian = settings.isRussian,
-                            tone = settings.aiTone
+                            tone = settings.aiTone,
+                            model = settings.aiModel,
+                            autoFallback = settings.aiAutoFallback
                         )
                         rewriting = false
                         if (improved != null) {
@@ -3591,7 +3850,9 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                 beforeCursor = rawBefore,
                                 isRussian = settings.isRussian,
                                 tone = settings.aiTone,
-                                contactNames = contactNames
+                                contactNames = contactNames,
+                                model = settings.aiModel,
+                                autoFallback = settings.aiAutoFallback
                             )
                             voiceProcessingAi = false
                             if (!refined.isNullOrBlank()) {
@@ -3723,7 +3984,9 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                             beforeCursor = beforeSnap,
                             isRussian = activeRussian,
                             tone = activeTone,
-                            contactNames = activeContacts
+                            contactNames = activeContacts,
+                            model = settings.aiModel,
+                            autoFallback = settings.aiAutoFallback
                         )
                         withContext(Dispatchers.Main) {
                             voiceProcessingAi = false
@@ -3984,7 +4247,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                             if (settings.userDictionaries && inputPolicy.allowUserDictionary) learnedWords else emptyList(),
                             if (settings.suggestContactNames && inputPolicy.allowUserDictionary) contactNames else emptyList(),
                             shiftMode,
-                            if (settings.userDictionaries && inputPolicy.allowUserDictionary) externalWords else emptyList()
+                            if (settings.userDictionaries && inputPolicy.allowUserDictionary) externalWords else emptyList(),
+                            blockedSet
                         )
                         val fix = localFix ?: (if (inputPolicy.allowAi) aiCorrection else null)?.takeIf {
                             it.isNotBlank() && !it.contains(' ') && !it.equals(word, ignoreCase = true)
@@ -4458,6 +4722,26 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                         commitWordReplacement(item.word, appendSpace = true)
                                     }
                                 },
+                                pendingForgetWord = pendingForgetWord,
+                                onRequestForgetWord = { word ->
+                                    val clean = word.trim()
+                                    if (clean.isNotEmpty()) {
+                                        emitFeedback(settings, hostView = hostView)
+                                        pendingForgetWord = clean
+                                    }
+                                },
+                                onConfirmForgetWord = { word ->
+                                    emitFeedback(settings, isFlick = true, hostView = hostView)
+                                    blockedWords = BerryPrefs.blockWord(context, word)
+                                    learnedWords = BerryPrefs.loadLearnedWords(context)
+                                    learnedBigrams = BerryPrefs.loadLearnedBigrams(context)
+                                    pendingForgetWord = null
+                                    flashBanner("Слово «$word» скрыто из подсказок")
+                                },
+                                onCancelForgetWord = {
+                                    emitFeedback(settings, hostView = hostView)
+                                    pendingForgetWord = null
+                                },
                                 onTriggerAiRewrite = {
                                     emitFeedback(settings, isFlick = true, hostView = hostView)
                                     triggerAiRewrite()
@@ -4647,6 +4931,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                     activeDrawer == "translate" -> BerryTranslateDrawer(
                                         tokens = tokens,
                                         initialText = beforeCursorSnapshot.takeLast(600),
+                                        settings = settings,
                                         aiAllowed = settings.aiEnabled && inputPolicy.allowAi,
                                         hasGeminiKey = settings.geminiApiKey.isNotBlank(),
                                         apiKey = settings.geminiApiKey,
@@ -5031,6 +5316,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                     val currentBigramsForGlide by rememberUpdatedState(
                                                         if (settings.userDictionaries && inputPolicy.allowUserDictionary) learnedBigrams else emptyMap()
                                                     )
+                                                    val currentBlockedForGlide by rememberUpdatedState(blockedSet)
                                                     val onCommitGlideWord by rememberUpdatedState { w: String ->
                                                         commitGlideWord(w, replacePrevious = false)
                                                     }
@@ -5321,7 +5607,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                                                 learnedWords = currentLearnedForGlide,
                                                                                                 externalWords = currentExternalForGlide,
                                                                                                 learnedBigrams = currentBigramsForGlide,
-                                                                                                maxResults = 4
+                                                                                                maxResults = 4,
+                                                                                                blockedWords = currentBlockedForGlide
                                                                                             )
                                                                                             glideLocalCandidates = decoded
                                                                                             glideCandidates = decoded
@@ -5358,7 +5645,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                             learnedWords = currentLearnedForGlide,
                                                                             externalWords = currentExternalForGlide,
                                                                             learnedBigrams = currentBigramsForGlide,
-                                                                            maxResults = 4
+                                                                            maxResults = 4,
+                                                                            blockedWords = currentBlockedForGlide
                                                                         )
                                                                         val finalCands = if (decoded.isNotEmpty()) decoded else glideLocalCandidates
                                                                         glideTrail.clear()
@@ -5991,6 +6279,7 @@ private fun BerryContextualDomainPopup(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BerrySuggestionStrip(
     tokens: BerryTokens,
@@ -6024,6 +6313,10 @@ private fun BerrySuggestionStrip(
     onCommitT9Candidate: (String) -> Unit,
     onPickGlidePostCandidate: (Int, String) -> Unit,
     onPickSuggestion: (PredictionCandidate) -> Unit,
+    pendingForgetWord: String?,
+    onRequestForgetWord: (String) -> Unit,
+    onConfirmForgetWord: (String) -> Unit,
+    onCancelForgetWord: () -> Unit,
     onTriggerAiRewrite: () -> Unit,
     onToggleQuickSettings: () -> Unit
 ) {
@@ -6160,7 +6453,63 @@ private fun BerrySuggestionStrip(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                if (settings.keyboardLayoutMode == "t9" && !isSymbols && t9InputMode == "numpad") {
+                if (pendingForgetWord != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Block,
+                            contentDescription = null,
+                            tint = Color(0xFFE11D48),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Забыть «$pendingForgetWord»?",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = tokens.keyText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color(0xFFE11D48))
+                                .clickable { onConfirmForgetWord(pendingForgetWord) }
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Забыть",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 1
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(tokens.actionKeyBg)
+                                .clickable { onCancelForgetWord() }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "Отмена",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = tokens.actionKeyText,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                } else if (settings.keyboardLayoutMode == "t9" && !isSymbols && t9InputMode == "numpad") {
                     BerryEngine.T9_NUMPAD_QUICK_SYMBOLS.forEach { sym ->
                         Box(
                             modifier = Modifier
@@ -6231,11 +6580,15 @@ private fun BerrySuggestionStrip(
                     val activeIdx = t9CycleIdx % displayT9.size
                     displayT9.forEachIndexed { idx, item ->
                         val isSelected = idx == activeIdx
+                        val isRawDigits = item.word == t9Digits
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(7.dp))
                                 .background(if (isSelected) tokens.primaryContainer else Color.Transparent)
-                                .clickable { onCommitT9Candidate(item.word) }
+                                .combinedClickable(
+                                    onClick = { onCommitT9Candidate(item.word) },
+                                    onLongClick = if (!isRawDigits) { { onRequestForgetWord(item.word) } } else null
+                                )
                                 .padding(horizontal = 7.dp, vertical = 3.dp)
                         ) {
                             Text(
@@ -6328,7 +6681,10 @@ private fun BerrySuggestionStrip(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(7.dp))
-                                .clickable { onPickSuggestion(item) }
+                                .combinedClickable(
+                                    onClick = { onPickSuggestion(item) },
+                                    onLongClick = if (!item.isEmoji) { { onRequestForgetWord(item.word) } } else null
+                                )
                                 .padding(horizontal = 7.dp, vertical = 3.dp)
                         ) {
                             Text(
@@ -6343,7 +6699,7 @@ private fun BerrySuggestionStrip(
                 }
             }
 
-            if (aiLoading && inputPolicy.allowAi) {
+            if (pendingForgetWord == null && aiLoading && inputPolicy.allowAi) {
                 Text(
                     text = "ИИ…",
                     fontSize = 10.sp,
@@ -6352,7 +6708,7 @@ private fun BerrySuggestionStrip(
                 )
             }
 
-            if (settings.aiEnabled && inputPolicy.allowAi) {
+            if (pendingForgetWord == null && settings.aiEnabled && inputPolicy.allowAi) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -6369,7 +6725,7 @@ private fun BerrySuggestionStrip(
                 }
             }
 
-            if (!settings.showQuickModesBar) {
+            if (pendingForgetWord == null && !settings.showQuickModesBar) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -7791,6 +8147,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
@@ -7895,6 +8252,7 @@ class MainActivity : ComponentActivity() {
 
             var settings by remember { mutableStateOf(BerryPrefs.loadSettings(context)) }
             var learnedWords by remember { mutableStateOf(BerryPrefs.loadLearnedWords(context)) }
+            var blockedWords by remember { mutableStateOf(BerryPrefs.loadBlockedWords(context)) }
             var externalDicts by remember { mutableStateOf(BerryPrefs.loadExternalDictionaries(context)) }
             var contactsGranted by remember { mutableStateOf(BerryPrefs.hasContactsPermission(context)) }
             var cachedContactNames by remember { mutableStateOf(BerryPrefs.loadCachedContactNames(context)) }
@@ -7924,9 +8282,13 @@ class MainActivity : ComponentActivity() {
             var backupStatusMsg by remember { mutableStateOf<String?>(null) }
             var backupStatusIsError by remember { mutableStateOf(false) }
             var backupSummaryCounts by remember { mutableStateOf(BerryPrefs.countBackupSummary(context)) }
+            var pendingBackupRawJson by remember { mutableStateOf<String?>(null) }
+            var pendingBackupFileName by remember { mutableStateOf("backup.json") }
+            var pendingBackupPreview by remember { mutableStateOf<BackupDiffPreview?>(null) }
 
             LaunchedEffect(prefReloadTick) {
                 learnedWords = BerryPrefs.loadLearnedWords(context)
+                blockedWords = BerryPrefs.loadBlockedWords(context)
                 externalDicts = BerryPrefs.loadExternalDictionaries(context)
                 textShortcuts = BerryPrefs.loadTextShortcuts(context)
                 backupSummaryCounts = BerryPrefs.countBackupSummary(context)
@@ -7938,8 +8300,9 @@ class MainActivity : ComponentActivity() {
             var testInput by remember { mutableStateOf("") }
             var testFieldKind by remember { mutableStateOf("text") } // "text" | "password" | "otp"
             var selectedTab by remember { mutableIntStateOf(0) }
-            var dictSubTab by remember { mutableIntStateOf(0) } // 0 = personal, 1 = external
+            var dictSubTab by remember { mutableIntStateOf(0) } // 0 = personal, 1 = external, 2 = blocked
             var personalQuery by remember { mutableStateOf("") }
+            var blockedQuery by remember { mutableStateOf("") }
             var newPersonalWord by remember { mutableStateOf("") }
             var extCreateMode by remember { mutableStateOf("none") } // "none" | "custom" | "url"
             var extCustomName by remember { mutableStateOf("") }
@@ -8144,19 +8507,69 @@ class MainActivity : ComponentActivity() {
                 scope.launch {
                     val outcome = withContext(Dispatchers.IO) {
                         try {
+                            var displayName = "backup.json"
+                            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if (idx >= 0 && cursor.moveToFirst()) {
+                                    displayName = cursor.getString(idx) ?: displayName
+                                }
+                            }
                             val rawText = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                                 ?: ""
-                            BerryPrefs.importBackupJson(context, rawText, mergeNow)
+                            val (preview, err) = BerryPrefs.previewBackupDiff(context, rawText, mergeNow)
+                            Triple(displayName, rawText, preview to err)
                         } catch (e: Exception) {
-                            false to ("Ошибка чтения файла: \${e.localizedMessage ?: "сбой"}")
+                            Triple("backup.json", "", null to ("Ошибка чтения файла: \${e.localizedMessage ?: "сбой"}"))
                         }
+                    }
+                    val (fileName, rawText, previewResult) = outcome
+                    val preview = previewResult.first
+                    val errMsg = previewResult.second
+                    if (preview != null) {
+                        pendingBackupFileName = fileName
+                        pendingBackupRawJson = rawText
+                        pendingBackupPreview = preview
+                        backupStatusIsError = false
+                        backupStatusMsg = null
+                    } else {
+                        pendingBackupRawJson = null
+                        pendingBackupPreview = null
+                        backupStatusIsError = true
+                        backupStatusMsg = errMsg ?: "Не удалось прочитать резервную копию."
+                    }
+                }
+            }
+
+            fun recomputeBackupPreview(mergeNow: Boolean) {
+                backupModeMerge = mergeNow
+                val raw = pendingBackupRawJson ?: return
+                val (preview, err) = BerryPrefs.previewBackupDiff(context, raw, mergeNow)
+                if (preview != null) {
+                    pendingBackupPreview = preview
+                } else {
+                    pendingBackupRawJson = null
+                    pendingBackupPreview = null
+                    backupStatusIsError = true
+                    backupStatusMsg = err
+                }
+            }
+
+            fun confirmPendingBackupImport() {
+                val raw = pendingBackupRawJson ?: return
+                val mergeNow = backupModeMerge
+                scope.launch {
+                    val outcome = withContext(Dispatchers.IO) {
+                        BerryPrefs.importBackupJson(context, raw, mergeNow)
                     }
                     if (outcome.first) {
                         settings = BerryPrefs.loadSettings(context)
                         learnedWords = BerryPrefs.loadLearnedWords(context)
+                        blockedWords = BerryPrefs.loadBlockedWords(context)
                         externalDicts = BerryPrefs.loadExternalDictionaries(context)
                         textShortcuts = BerryPrefs.loadTextShortcuts(context)
                         backupSummaryCounts = BerryPrefs.countBackupSummary(context)
+                        pendingBackupRawJson = null
+                        pendingBackupPreview = null
                     }
                     backupStatusIsError = !outcome.first
                     backupStatusMsg = outcome.second
@@ -8328,7 +8741,9 @@ class MainActivity : ComponentActivity() {
                         apiKey = key,
                         beforeCursor = "Привет, как ",
                         isRussian = settings.isRussian,
-                        tone = settings.aiTone
+                        tone = settings.aiTone,
+                        model = settings.aiModel,
+                        autoFallback = settings.aiAutoFallback
                     )
                     aiTesting = false
                     aiTestStatus = if (resp.error != null) {
@@ -8535,7 +8950,7 @@ class MainActivity : ComponentActivity() {
             } else {
                 if (isDark) darkColorScheme() else lightColorScheme()
             }
-            val scheme = if (isDark && isAmoled) {
+            val amoledScheme = if (isDark && isAmoled) {
                 baseScheme.copy(
                     background = Color.Black,
                     surface = Color.Black,
@@ -8548,6 +8963,17 @@ class MainActivity : ComponentActivity() {
                 )
             } else {
                 baseScheme
+            }
+            val customAccent = BerryEngine.deriveAccentPalette(settings.customAccentHex, isDark)
+            val scheme = if (customAccent != null) {
+                amoledScheme.copy(
+                    primary = Color(customAccent.primaryArgb.toInt()),
+                    onPrimary = Color(customAccent.onPrimaryArgb.toInt()),
+                    primaryContainer = Color(customAccent.primaryContainerArgb.toInt()),
+                    onPrimaryContainer = Color(customAccent.onPrimaryContainerArgb.toInt())
+                )
+            } else {
+                amoledScheme
             }
 
             MaterialTheme(colorScheme = scheme) {
@@ -8954,6 +9380,11 @@ class MainActivity : ComponentActivity() {
                                                 onClick = { dictSubTab = 1 },
                                                 label = { Text("Сторонние (\${externalDicts.size})", fontSize = 11.sp) }
                                             )
+                                            FilterChip(
+                                                selected = dictSubTab == 2,
+                                                onClick = { dictSubTab = 2 },
+                                                label = { Text("Скрытые (\${blockedWords.size})", fontSize = 11.sp) }
+                                            )
                                         }
 
                                         if (dictStatusMsg != null) {
@@ -8991,6 +9422,7 @@ class MainActivity : ComponentActivity() {
                                                             dictStatusMsg = "Введите слово от 2 букв без пробелов и цифр"
                                                         } else {
                                                             learnedWords = BerryPrefs.learnWord(context, norm, force = true)
+                                                            blockedWords = BerryPrefs.loadBlockedWords(context)
                                                             newPersonalWord = ""
                                                             dictStatusMsg = "Добавлено слово «$norm»"
                                                         }
@@ -9062,7 +9494,7 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 }
                                             }
-                                        } else {
+                                        } else if (dictSubTab == 1) {
                                             // External Dictionaries
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -9383,6 +9815,79 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 }
                                             }
+                                        } else {
+                                            // Blocked / Forgotten Words
+                                            OutlinedTextField(
+                                                value = blockedQuery,
+                                                onValueChange = { blockedQuery = it },
+                                                label = { Text("Поиск среди скрытых слов") },
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Скрыто слов: \${blockedWords.size}",
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                if (blockedWords.isNotEmpty()) {
+                                                    TextButton(
+                                                        onClick = {
+                                                            BerryPrefs.clearBlockedWords(context)
+                                                            blockedWords = emptyList()
+                                                            dictStatusMsg = "Список скрытых слов очищен"
+                                                        }
+                                                    ) {
+                                                        Text("Очистить все", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                                                    }
+                                                }
+                                            }
+                                            val filteredBlocked = blockedWords.filter {
+                                                blockedQuery.isBlank() || it.contains(blockedQuery.trim(), ignoreCase = true)
+                                            }
+                                            if (filteredBlocked.isEmpty()) {
+                                                Text(
+                                                    text = if (blockedWords.isEmpty()) "Скрытых слов нет. Удерживайте подсказку в строке над клавиатурой, чтобы забыть опечатку." else "Совпадений не найдено.",
+                                                    fontSize = 12.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            } else {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                                                ) {
+                                                    filteredBlocked.take(60).forEach { w ->
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Text(
+                                                                text = w,
+                                                                fontSize = 13.sp,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                            TextButton(
+                                                                onClick = {
+                                                                    blockedWords = BerryPrefs.unblockWord(context, w)
+                                                                    dictStatusMsg = "Слово «$w» возвращено в подсказки"
+                                                                }
+                                                            ) {
+                                                                Text("Вернуть", fontSize = 11.sp)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
 
@@ -9404,6 +9909,54 @@ class MainActivity : ComponentActivity() {
                                             subtitle = "Контекстные слова на клавишах, быстрые ответы и кнопка ✨ ИИ в клавиатуре",
                                             checked = settings.aiEnabled
                                         ) { update(settings.copy(aiEnabled = it)) }
+
+                                        if (settings.aiEnabled) {
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Модель Gemini (Free Tier)",
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        listOf(
+                                                            "gemini-3.5-flash-lite" to "Flash-Lite",
+                                                            "gemini-helium" to "Helium",
+                                                            "gemini-4-hydrogen" to "Hydrogen"
+                                                        ).forEach { (modelId, label) ->
+                                                            FilterChip(
+                                                                selected = BerryEngine.normalizeGeminiModelId(settings.aiModel) == modelId,
+                                                                onClick = { update(settings.copy(aiModel = modelId)) },
+                                                                label = { Text(label, fontSize = 11.sp) }
+                                                            )
+                                                        }
+                                                    }
+                                                    SettingSwitchRow(
+                                                        title = "Автопереключение при 429 / 404",
+                                                        subtitle = "Переход на следующую модель при лимите квоты или недоступности",
+                                                        checked = settings.aiAutoFallback
+                                                    ) { update(settings.copy(aiAutoFallback = it)) }
+                                                    Text(
+                                                        text = "Цепочка: \${BerryEngine.formatGeminiModelChainLabel(settings.aiModel, settings.aiAutoFallback)}",
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                    Text(
+                                                        text = "На бесплатном тарифе AI Studio запросы могут использоваться Google для улучшения моделей. Для приватных текстов можно отключить ИИ или перейти на ML Kit.",
+                                                        fontSize = 10.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
 
                                         Text("Стиль ИИ-ответов", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -9709,14 +10262,131 @@ class MainActivity : ComponentActivity() {
                                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 FilterChip(
                                                     selected = backupModeMerge,
-                                                    onClick = { backupModeMerge = true },
+                                                    onClick = { recomputeBackupPreview(true) },
                                                     label = { Text("Объединить", fontSize = 11.sp) }
                                                 )
                                                 FilterChip(
                                                     selected = !backupModeMerge,
-                                                    onClick = { backupModeMerge = false },
+                                                    onClick = { recomputeBackupPreview(false) },
                                                     label = { Text("Заменить", fontSize = 11.sp) }
                                                 )
+                                            }
+                                        }
+                                        val activePreview = pendingBackupPreview
+                                        if (activePreview != null) {
+                                            Surface(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = "Предпросмотр: \$pendingBackupFileName",
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        Text(
+                                                            text = "v\${activePreview.appVersion}",
+                                                            fontSize = 10.sp,
+                                                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = activePreview.shortSummary,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (activePreview.hasChanges) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    val changedRows = activePreview.metrics.filter { it.added > 0 || it.removed > 0 || it.updated > 0 }
+                                                    if (changedRows.isNotEmpty()) {
+                                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                            changedRows.forEach { m ->
+                                                                val deltaParts = mutableListOf<String>()
+                                                                if (m.added > 0) deltaParts.add("+\${m.added}")
+                                                                if (m.updated > 0) deltaParts.add("~\${m.updated}")
+                                                                if (m.removed > 0) deltaParts.add("−\${m.removed}")
+                                                                Row(
+                                                                    modifier = Modifier.fillMaxWidth(),
+                                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                                ) {
+                                                                    Text(
+                                                                        text = m.label,
+                                                                        fontSize = 11.sp,
+                                                                        color = MaterialTheme.colorScheme.onSurface
+                                                                    )
+                                                                    Text(
+                                                                        text = "\${m.current} → \${m.result}  (\${deltaParts.joinToString(" ")})",
+                                                                        fontSize = 11.sp,
+                                                                        fontWeight = FontWeight.Medium,
+                                                                        color = if (m.removed > 0 && m.added == 0 && m.updated == 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSecondaryContainer
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if (activePreview.changedSettingsCount > 0) {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween
+                                                        ) {
+                                                            Text(
+                                                                text = "Настройки",
+                                                                fontSize = 11.sp,
+                                                                color = MaterialTheme.colorScheme.onSurface
+                                                            )
+                                                            Text(
+                                                                text = "\${activePreview.changedSettingsCount} \${BerryEngine.ruPlural(activePreview.changedSettingsCount, "параметр", "параметра", "параметров")} изменятся",
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.Medium,
+                                                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                            )
+                                                        }
+                                                    }
+                                                    val totalRemoved = activePreview.metrics.sumOf { it.removed }
+                                                    if (!activePreview.isMerge && totalRemoved > 0) {
+                                                        Text(
+                                                            text = "Внимание: в режиме замены будут удалены \$totalRemoved локальных элементов (незакреплённая история буфера и API-ключ Gemini сохранятся).",
+                                                            fontSize = 10.sp,
+                                                            color = MaterialTheme.colorScheme.error,
+                                                            lineHeight = 14.sp
+                                                        )
+                                                    }
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        FilledTonalButton(
+                                                            onClick = { confirmPendingBackupImport() },
+                                                            modifier = Modifier.weight(1.3f)
+                                                        ) {
+                                                            Text(
+                                                                text = if (activePreview.isMerge) "Применить (Объединить)" else "Применить (Заменить)",
+                                                                fontSize = 11.sp,
+                                                                maxLines = 1
+                                                            )
+                                                        }
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                pendingBackupRawJson = null
+                                                                pendingBackupPreview = null
+                                                            },
+                                                            modifier = Modifier.weight(0.7f)
+                                                        ) {
+                                                            Text("Отмена", fontSize = 11.sp, maxLines = 1)
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                         Row(
@@ -10007,9 +10677,145 @@ private fun SettingsExtensionsTab(
 
     SettingSwitchRow(
         "Переводчик RU ↔ EN в панели инструментов",
-        "Показывать кнопку быстрого перевода текста через Gemini прямо над клавиатурой",
+        "Показывать кнопку быстрого перевода текста прямо над клавиатурой",
         settings.translatorEnabled
     ) { onUpdate(settings.copy(translatorEnabled = it)) }
+
+    if (settings.translatorEnabled) {
+        val extScope = rememberCoroutineScope()
+        var mlkitDownloaded by remember { mutableStateOf<Set<String>>(emptySet()) }
+        var mlkitBusy by remember { mutableStateOf(false) }
+        var mlkitStatusMsg by remember { mutableStateOf<String?>(null) }
+
+        LaunchedEffect(settings.translatorMlKitEnabled) {
+            if (settings.translatorMlKitEnabled) {
+                mlkitDownloaded = BerryMlKitTranslator.getDownloadedLangCodes()
+            }
+        }
+
+        val previewChain = BerryEngine.buildTranslatorChain(
+            settings = settings,
+            aiAllowed = settings.aiEnabled,
+            hasGeminiKey = settings.geminiApiKey.isNotBlank()
+        )
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Движки и порядок перевода",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Активный порядок: \${BerryEngine.formatTranslatorChainLabel(previewChain)}",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        "ai_first" to "ИИ",
+                        "online_first" to "Google",
+                        "offline_first" to "Офлайн"
+                    ).forEach { (id, lbl) ->
+                        FilterChip(
+                            selected = settings.translatorPriority == id,
+                            onClick = { onUpdate(settings.copy(translatorPriority = id)) },
+                            label = { Text(lbl, fontSize = 11.sp, maxLines = 1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                SettingSwitchRow(
+                    "Gemini ИИ",
+                    "С учётом тона и эмодзи (при наличии API-ключа)",
+                    settings.translatorAiEnabled
+                ) { onUpdate(settings.copy(translatorAiEnabled = it)) }
+                SettingSwitchRow(
+                    "Google Переводчик онлайн (без ключа)",
+                    "Неофициальный endpoint translate.googleapis.com",
+                    settings.translatorGoogleWebEnabled
+                ) { onUpdate(settings.copy(translatorGoogleWebEnabled = it)) }
+                SettingSwitchRow(
+                    "ML Kit офлайн",
+                    "Перевод прямо на устройстве без интернета (~30 МБ/язык)",
+                    settings.translatorMlKitEnabled
+                ) { onUpdate(settings.copy(translatorMlKitEnabled = it)) }
+                if (settings.translatorMlKitEnabled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val hasRu = mlkitDownloaded.contains("ru")
+                        val hasEn = mlkitDownloaded.contains("en")
+                        FilledTonalButton(
+                            enabled = !mlkitBusy,
+                            onClick = {
+                                mlkitBusy = true
+                                mlkitStatusMsg = "Загрузка пакетов RU и EN…"
+                                extScope.launch {
+                                    val r1 = if (!hasRu) BerryMlKitTranslator.downloadLanguagePack("ru") else true to null
+                                    val r2 = if (!hasEn) BerryMlKitTranslator.downloadLanguagePack("en") else true to null
+                                    mlkitDownloaded = BerryMlKitTranslator.getDownloadedLangCodes()
+                                    mlkitBusy = false
+                                    mlkitStatusMsg = if (r1.first && r2.first) {
+                                        "Офлайн-пакеты RU и EN готовы"
+                                    } else {
+                                        r1.second ?: r2.second ?: "Ошибка загрузки"
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = if (hasRu && hasEn) "RU+EN готовы" else "Скачать RU+EN",
+                                fontSize = 11.sp,
+                                maxLines = 1
+                            )
+                        }
+                        if (hasRu || hasEn) {
+                            OutlinedButton(
+                                enabled = !mlkitBusy,
+                                onClick = {
+                                    mlkitBusy = true
+                                    extScope.launch {
+                                        if (hasRu) BerryMlKitTranslator.deleteLanguagePack("ru")
+                                        if (hasEn) BerryMlKitTranslator.deleteLanguagePack("en")
+                                        mlkitDownloaded = BerryMlKitTranslator.getDownloadedLangCodes()
+                                        mlkitBusy = false
+                                        mlkitStatusMsg = "Офлайн-пакеты удалены"
+                                    }
+                                }
+                            ) {
+                                Text("Удалить", fontSize = 11.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                    if (mlkitStatusMsg != null) {
+                        Text(
+                            text = mlkitStatusMsg ?: "",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                SettingSwitchRow(
+                    "Кнопка «Google» в шторке перевода",
+                    "Открывать приложение Google Переводчик через Intent",
+                    settings.translatorExternalIntentEnabled
+                ) { onUpdate(settings.copy(translatorExternalIntentEnabled = it)) }
+            }
+        }
+    }
 
     HorizontalDivider()
 
@@ -10152,6 +10958,12 @@ private fun SettingsThemesTab(
         }
     }
 
+    val systemSwatch = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (isDark) dynamicDarkColorScheme(context).primary else dynamicLightColorScheme(context).primary
+    } else {
+        Color(0xFF2D6A4F)
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -10162,7 +10974,7 @@ private fun SettingsThemesTab(
             MonetSeed.TERRACOTTA to Color(0xFFB4431E),
             MonetSeed.AMETHYST to Color(0xFF6D28D9),
             MonetSeed.GRAPHITE to Color(0xFF3F3F46),
-            MonetSeed.SYSTEM to MaterialTheme.colorScheme.primary
+            MonetSeed.SYSTEM to systemSwatch
         ).forEach { (seed, swatch) ->
             val selected = settings.monetSeed == seed
             Column(
@@ -10174,7 +10986,9 @@ private fun SettingsThemesTab(
                         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
                         shape = RoundedCornerShape(10.dp)
                     )
-                    .clickable { onUpdate(settings.copy(monetSeed = seed)) }
+                    .clickable {
+                        onUpdate(settings.copy(monetSeed = seed, customAccentHex = ""))
+                    }
                     .padding(vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -10186,6 +11000,165 @@ private fun SettingsThemesTab(
                         .background(swatch)
                 )
                 Text(text = seed.titleRu, fontSize = 9.sp, maxLines = 1)
+            }
+        }
+    }
+
+    val activeAccentHex = BerryEngine.normalizeAccentHex(settings.customAccentHex)
+    var accentHexInput by remember(settings.customAccentHex) {
+        mutableStateOf(activeAccentHex ?: "")
+    }
+    var accentHexError by remember(settings.customAccentHex) { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = "Ручной акцент поверх Monet",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Перекрывает акцент выбранной темы. Выбор темы Monet сбрасывает ручной акцент",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (activeAccentHex != null) {
+                    TextButton(
+                        onClick = {
+                            accentHexInput = ""
+                            accentHexError = false
+                            onUpdate(settings.copy(customAccentHex = ""))
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("Сбросить", fontSize = 11.sp)
+                    }
+                }
+            }
+
+            BerryEngine.ACCENT_PRESETS.chunked(4).forEach { rowPresets ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    rowPresets.forEach { preset ->
+                        val isSelected = activeAccentHex == preset.hex
+                        val swatchColor = Color(preset.argb.toInt())
+                        val onSwatch = if (BerryEngine.contrastRatio(preset.argb, 0xFF111315L) >= BerryEngine.contrastRatio(preset.argb, 0xFFFFFFFFL)) {
+                            Color(0xFF111315)
+                        } else {
+                            Color.White
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(
+                                    width = if (isSelected) 2.dp else 1.dp,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .background(
+                                    if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent
+                                )
+                                .clickable {
+                                    accentHexInput = preset.hex
+                                    accentHexError = false
+                                    onUpdate(settings.copy(customAccentHex = preset.hex))
+                                }
+                                .padding(vertical = 6.dp, horizontal = 2.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(swatchColor),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = onSwatch,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+                            Text(text = preset.name, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = accentHexInput,
+                    onValueChange = { raw ->
+                        accentHexInput = raw.take(9)
+                        accentHexError = false
+                        val norm = BerryEngine.normalizeAccentHex(raw)
+                        if (raw.trim().isEmpty()) {
+                            onUpdate(settings.copy(customAccentHex = ""))
+                        } else if (norm != null && raw.trim().removePrefix("#").length == 6) {
+                            onUpdate(settings.copy(customAccentHex = norm))
+                        }
+                    },
+                    label = { Text("HEX (#RRGGBB)", fontSize = 11.sp) },
+                    isError = accentHexError,
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        val raw = accentHexInput.trim()
+                        if (raw.isEmpty()) {
+                            accentHexError = false
+                            onUpdate(settings.copy(customAccentHex = ""))
+                        } else {
+                            val norm = BerryEngine.normalizeAccentHex(raw)
+                            if (norm != null) {
+                                accentHexInput = norm
+                                accentHexError = false
+                                onUpdate(settings.copy(customAccentHex = norm))
+                            } else {
+                                accentHexError = true
+                            }
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Text("Ок", fontSize = 12.sp)
+                }
+            }
+
+            if (accentHexError) {
+                Text(
+                    text = "Введите корректный цвет, например #E11D48 или #0AF",
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.error
+                )
             }
         }
     }
@@ -10289,7 +11262,7 @@ private fun SettingsThemesTab(
 
     HorizontalDivider()
 
-    val previewTokens = resolveBerryTokens(context, settings.monetSeed, isDark, isAmoled)
+    val previewTokens = resolveBerryTokens(context, settings.monetSeed, isDark, isAmoled, settings.customAccentHex)
     val autoMetrics = computeBerryMetrics(settings.keyboardHeightPercent)
     val previewFontSp = if (settings.flickChipFontSize > 0) settings.flickChipFontSize.coerceIn(10, 26).sp else autoMetrics.flickSp
     val previewWidthDp = if (settings.flickChipWidthPx > 0) settings.flickChipWidthPx.coerceIn(36, 180).dp else null

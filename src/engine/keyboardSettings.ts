@@ -1,4 +1,9 @@
 import type { LanguageCode } from './keyboardLayouts';
+import type { TranslatorPriority } from './translatorProviders';
+import {
+  DEFAULT_GEMINI_MODEL,
+  type GeminiModelId,
+} from './geminiModels';
 
 export type OneHandedMode = 'off' | 'left' | 'right';
 export type SwipeSensitivity = 'low' | 'medium' | 'high';
@@ -6,6 +11,7 @@ export type KeyboardLayoutMode = 'qwerty' | 't9';
 export type LandscapeCompactMode = 'auto' | 'on' | 'off';
 export type SplitLayoutMode = 'off' | 'auto' | 'on';
 export type KeySubLabelMode = 'both' | 'primary' | 'digits';
+export type { TranslatorPriority, GeminiModelId };
 
 export interface KeyboardSettings {
   // 1. Прогнозирование и исправление (выделенные пункты)
@@ -36,6 +42,11 @@ export interface KeyboardSettings {
   textShortcutsEnabled: boolean;
   glideTypingEnabled: boolean; // Непрерывный ввод свайпом по буквам (Glide Typing)
   translatorEnabled: boolean; // Кнопка быстрого переводчика RU ↔ EN в панели инструментов
+  translatorAiEnabled: boolean; // Использовать Gemini ИИ для перевода
+  translatorGoogleWebEnabled: boolean; // Использовать Google Translate онлайн без ключа
+  translatorMlKitEnabled: boolean; // Использовать ML Kit офлайн (на Android)
+  translatorPriority: TranslatorPriority; // Порядок fallback: ai_first | online_first | offline_first
+  translatorExternalIntentEnabled: boolean; // Показывать кнопку открытия в Google Переводчике
 
   // 4. Карточка предиктивного ввода (вкладка «Темы и макет»)
   flickChipFontSize: number; // 0 = авто по высоте клавиатуры, иначе 10..26 px
@@ -53,6 +64,13 @@ export interface KeyboardSettings {
   keySubLabelFontPercent: number; // 70..140 % (100 = авто)
   keySubLabelMode: KeySubLabelMode; // "both" | "primary" | "digits"
   keyFontBold: boolean; // жирный шрифт гравировки клавиш
+
+  // 7. Ручной акцент-цвет поверх палитры Monet
+  customAccentHex: string; // "" = системная/выбранная палитра Monet, иначе "#RRGGBB"
+
+  // 8. Модель Gemini (Free Tier) и автопереключение
+  aiModel: GeminiModelId;
+  aiAutoFallback: boolean;
 }
 
 export const DEFAULT_KEYBOARD_SETTINGS: KeyboardSettings = {
@@ -79,6 +97,11 @@ export const DEFAULT_KEYBOARD_SETTINGS: KeyboardSettings = {
   textShortcutsEnabled: true,
   glideTypingEnabled: true,
   translatorEnabled: true,
+  translatorAiEnabled: true,
+  translatorGoogleWebEnabled: true,
+  translatorMlKitEnabled: false,
+  translatorPriority: 'ai_first',
+  translatorExternalIntentEnabled: true,
   flickChipFontSize: 0,
   flickChipWidthPx: 0,
   flickChipHeightPx: 0,
@@ -90,6 +113,9 @@ export const DEFAULT_KEYBOARD_SETTINGS: KeyboardSettings = {
   keySubLabelFontPercent: 100,
   keySubLabelMode: 'both',
   keyFontBold: false,
+  customAccentHex: '',
+  aiModel: DEFAULT_GEMINI_MODEL,
+  aiAutoFallback: true,
 };
 
 export const SPLIT_GAP_MIN = 24;

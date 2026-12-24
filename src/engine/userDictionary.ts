@@ -15,7 +15,49 @@ export interface ExternalDictionary {
 }
 
 export const EXTERNAL_DICTS_STORAGE_KEY = 'berrytype_external_dicts_v1';
+export const BLOCKED_WORDS_STORAGE_KEY = 'berrytype_blocked_words_v1';
 export const MAX_EXTERNAL_DICT_WORDS = 5000;
+export const MAX_BLOCKED_WORDS = 300;
+
+export function normalizeBlockedWord(raw: string): string | null {
+  const cleaned = raw
+    .trim()
+    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+    .toLowerCase();
+  if (cleaned.length < 2 || cleaned.length > 48) return null;
+  if (/\s/.test(cleaned)) return null;
+  return cleaned;
+}
+
+export function buildBlockedSet(words?: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  if (!words || words.length === 0) return out;
+  for (const w of words) {
+    const norm = normalizeBlockedWord(w);
+    if (norm) out.add(norm);
+  }
+  return out;
+}
+
+export function addBlockedWord(
+  list: string[],
+  raw: string,
+  maxItems = MAX_BLOCKED_WORDS
+): { next: string[]; added: string | null } {
+  const norm = normalizeBlockedWord(raw);
+  if (!norm) return { next: list, added: null };
+  const filtered = list.filter((w) => w.trim().toLowerCase() !== norm);
+  return {
+    next: [norm, ...filtered].slice(0, maxItems),
+    added: norm,
+  };
+}
+
+export function removeBlockedWord(list: string[], raw: string): string[] {
+  const norm = normalizeBlockedWord(raw) ?? raw.trim().toLowerCase();
+  if (!norm) return list;
+  return list.filter((w) => w.trim().toLowerCase() !== norm);
+}
 
 export function normalizeDictionaryWord(raw: string): string | null {
   const trimmed = raw

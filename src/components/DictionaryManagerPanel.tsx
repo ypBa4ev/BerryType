@@ -6,6 +6,7 @@ import {
   FolderPlus,
   Link2,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   Upload,
@@ -32,11 +33,14 @@ interface DictionaryManagerPanelProps {
   onToggleExternalDictionary: (id: string) => void;
   onRemoveExternalDictionary: (id: string) => void;
   onUpdateExternalDictionaryWords: (id: string, words: string[]) => void;
+  blockedWords?: string[];
+  onUnblockWord?: (word: string) => void;
+  onClearBlockedWords?: () => void;
   accentColor: string;
   darkMode: boolean;
 }
 
-type DictSubTab = 'personal' | 'external';
+type DictSubTab = 'personal' | 'external' | 'blocked';
 type CreateMode = 'none' | 'custom' | 'url';
 
 const LANG_LABEL: Record<DictionaryLanguage, string> = {
@@ -62,11 +66,15 @@ export const DictionaryManagerPanel: React.FC<DictionaryManagerPanelProps> = ({
   onToggleExternalDictionary,
   onRemoveExternalDictionary,
   onUpdateExternalDictionaryWords,
+  blockedWords = [],
+  onUnblockWord,
+  onClearBlockedWords,
   accentColor,
   darkMode,
 }) => {
   const [subTab, setSubTab] = useState<DictSubTab>('personal');
   const [personalQuery, setPersonalQuery] = useState('');
+  const [blockedQuery, setBlockedQuery] = useState('');
   const [newWordInput, setNewWordInput] = useState('');
   const [personalFeedback, setPersonalFeedback] = useState<string | null>(null);
 
@@ -94,6 +102,12 @@ export const DictionaryManagerPanel: React.FC<DictionaryManagerPanelProps> = ({
     if (!q) return learnedWords;
     return learnedWords.filter((w) => w.toLowerCase().includes(q));
   }, [learnedWords, personalQuery]);
+
+  const filteredBlocked = useMemo(() => {
+    const q = blockedQuery.trim().toLowerCase();
+    if (!q) return blockedWords;
+    return blockedWords.filter((w) => w.toLowerCase().includes(q));
+  }, [blockedWords, blockedQuery]);
 
   const installedIds = useMemo(
     () => new Set(externalDictionaries.map((d) => d.id)),
@@ -330,7 +344,21 @@ export const DictionaryManagerPanel: React.FC<DictionaryManagerPanelProps> = ({
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
-            Сторонние словари ({externalDictionaries.length})
+            Сторонние ({externalDictionaries.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="dict-tab-blocked"
+            aria-selected={subTab === 'blocked'}
+            onClick={() => setSubTab('blocked')}
+            className={`px-3 py-1.5 min-h-[32px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+              subTab === 'blocked'
+                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-50 shadow-sm'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            Скрытые ({blockedWords.length})
           </button>
         </div>
         <span className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
@@ -804,6 +832,79 @@ export const DictionaryManagerPanel: React.FC<DictionaryManagerPanelProps> = ({
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {subTab === 'blocked' && (
+        <div className="space-y-3" data-testid="blocked-dictionary-panel">
+          <div className="relative">
+            <Search
+              className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              type="search"
+              value={blockedQuery}
+              onChange={(e) => setBlockedQuery(e.target.value)}
+              placeholder="Поиск среди скрытых слов…"
+              aria-label="Поиск среди скрытых слов"
+              className="w-full h-9 pl-8 pr-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+            />
+          </div>
+
+          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+            <span className="font-mono tabular-nums">
+              {blockedQuery.trim()
+                ? `Найдено: ${filteredBlocked.length} из ${blockedWords.length}`
+                : `Скрыто слов: ${blockedWords.length}`}
+            </span>
+            {blockedWords.length > 0 && onClearBlockedWords && (
+              <button
+                type="button"
+                onClick={onClearBlockedWords}
+                className="inline-flex items-center gap-1 text-xs font-medium text-rose-600 dark:text-rose-400 hover:underline"
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Очистить все</span>
+              </button>
+            )}
+          </div>
+
+          {filteredBlocked.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-200 dark:border-slate-800 py-6 px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+              {blockedWords.length === 0
+                ? 'Скрытых слов пока нет. Удерживайте любую подсказку в строке над клавиатурой, чтобы забыть опечатку или ненужное слово.'
+                : 'По вашему запросу скрытые слова не найдены.'}
+            </div>
+          ) : (
+            <div
+              className="max-h-56 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800"
+              data-testid="blocked-dictionary-list"
+            >
+              {filteredBlocked.map((word) => (
+                <div
+                  key={word}
+                  className="flex items-center justify-between px-3 min-h-[40px] text-xs hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors"
+                >
+                  <span className="font-medium text-slate-700 dark:text-slate-200 line-through decoration-slate-400/70 truncate">
+                    {word}
+                  </span>
+                  {onUnblockWord && (
+                    <button
+                      type="button"
+                      data-testid={`unblock-word-${word}`}
+                      onClick={() => onUnblockWord(word)}
+                      aria-label={`Разблокировать слово «${word}»`}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors shrink-0"
+                    >
+                      <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                      <span>Вернуть</span>
+                    </button>
+                  )}
+                </div>
+              ))}
             </div>
           )}
         </div>

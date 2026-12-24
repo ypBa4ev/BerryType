@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ACCENT_PRESETS,
   MONET_THEMES,
+  deriveAccentTokens,
+  getContrastRatio,
+  normalizeAccentHex,
   resolveMonetTokens,
   type MonetSeedId,
 } from './materialYou';
@@ -27,3 +31,44 @@ test('resolveMonetTokens returns light, dark, and true-black AMOLED tokens for a
     assert.notEqual(amoled.keyboardBg, dark.keyboardBg);
   }
 });
+
+test('normalizeAccentHex normalizes shorthand and rejects invalid values', () => {
+  assert.equal(normalizeAccentHex('#0af'), '#00AAFF');
+  assert.equal(normalizeAccentHex('e11d48'), '#E11D48');
+  assert.equal(normalizeAccentHex('  #2563eb  '), '#2563EB');
+  assert.equal(normalizeAccentHex(''), null);
+  assert.equal(normalizeAccentHex('   '), null);
+  assert.equal(normalizeAccentHex('#12345'), null);
+  assert.equal(normalizeAccentHex('not-a-color'), null);
+});
+
+test('customAccentHex overrides Monet accent while keeping base surfaces and strong contrast', () => {
+  assert.ok(ACCENT_PRESETS.length >= 6);
+  for (const preset of ACCENT_PRESETS) {
+    const light = resolveMonetTokens('sage', 'light', preset.hex);
+    const dark = resolveMonetTokens('sage', 'dark', preset.hex);
+    const amoled = resolveMonetTokens('sage', 'amoled', preset.hex);
+
+    assert.equal(light.keyboardBg, MONET_THEMES.sage.light.keyboardBg);
+    assert.equal(dark.keyboardBg, MONET_THEMES.sage.dark.keyboardBg);
+    assert.equal(amoled.keyboardBg, '#000000');
+
+    assert.ok(getContrastRatio(light.primary, light.onPrimary) >= 4.5, `${preset.id} light primary contrast`);
+    assert.ok(getContrastRatio(dark.primary, dark.onPrimary) >= 4.5, `${preset.id} dark primary contrast`);
+    assert.ok(getContrastRatio(amoled.flickBg, amoled.flickText) >= 4.5, `${preset.id} amoled flick contrast`);
+  }
+
+  // Dark input gets lifted in dark mode; bright yellow gets darkened in light mode
+  const darkNavy = deriveAccentTokens('#101828', true)!;
+  assert.notEqual(darkNavy.primary, '#101828');
+  assert.ok(getContrastRatio(darkNavy.primary, '#000000') >= 4.5);
+
+  const brightYellow = deriveAccentTokens('#FFEE00', false)!;
+  assert.notEqual(brightYellow.primary, '#FFEE00');
+  assert.ok(getContrastRatio(brightYellow.primary, brightYellow.onPrimary) >= 4.5);
+
+  // Invalid/empty customAccentHex leaves base Monet palette untouched
+  assert.equal(resolveMonetTokens('cobalt', 'light', ''), MONET_THEMES.cobalt.light);
+  assert.equal(resolveMonetTokens('cobalt', 'dark', 'zzz'), MONET_THEMES.cobalt.dark);
+});
+

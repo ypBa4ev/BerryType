@@ -8,6 +8,16 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createZipArchive, type ZipEntryInput } from './src/utils/zipBuilder.ts';
 import { getAndroidGitHubTemplateFiles } from './src/data/androidProjectTemplate.ts';
 import { resolveTranslatePair, type TranslateSourceLang } from './src/engine/releaseNotes.ts';
+import {
+  parseGoogleTranslateResponse,
+  type TranslatorProviderId,
+} from './src/engine/translatorProviders.ts';
+import {
+  buildGeminiModelChain,
+  getGeminiModelOption,
+  isFallbackableGeminiError,
+  type GeminiModelId,
+} from './src/engine/geminiModels.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -55,18 +65,25 @@ interface PredictBody {
   scenarioTitle?: string;
   language?: 'ru' | 'en';
   tone?: 'casual' | 'work' | 'concise';
+  model?: string;
+  autoFallback?: boolean;
 }
 
 interface RewriteBody {
   text?: string;
   language?: 'ru' | 'en';
   tone?: 'casual' | 'work' | 'concise';
+  model?: string;
+  autoFallback?: boolean;
 }
 
 interface TranslateBody {
   text?: string;
   sourceLang?: TranslateSourceLang;
   targetLang?: 'ru' | 'en';
+  providers?: TranslatorProviderId[];
+  model?: string;
+  autoFallback?: boolean;
 }
 
 interface VoiceDictateBody {
@@ -78,12 +95,15 @@ interface VoiceDictateBody {
   language?: 'ru' | 'en';
   tone?: 'casual' | 'work' | 'concise';
   contactNames?: string[];
+  model?: string;
+  autoFallback?: boolean;
 }
 
 interface PredictPayload {
   nextWords: string[];
   smartCorrection: string | null;
   quickReplies: string[];
+  usedModel?: GeminiModelId;
 }
 
 const PREDICT_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -204,6 +224,31 @@ async function generateWithRetry(
   }
 }
 
+async function runWithModelFallback<T>(
+  rawModel: unknown,
+  autoFallback: boolean,
+  runner: (modelId: GeminiModelId) => Promise<T>
+): Promise<{ result: T; usedModel: GeminiModelId }> {
+  const chain = buildGeminiModelChain(rawModel, autoFallback);
+  let lastErr: unknown = new Error('No Gemini model available');
+  for (let i = 0; i < chain.length; i += 1) {
+    const modelId = chain[i];
+    try {
+      const result = await runner(modelId);
+      return { result, usedModel: modelId };
+    } catch (err: unknown) {
+      lastErr = err;
+      const formatted = formatGeminiError(err);
+      const rawMsg = err instanceof Error ? err.message : String(err ?? '');
+      const hasNext = i < chain.length - 1;
+      if (!hasNext || !isFallbackableGeminiError(formatted.status, rawMsg)) {
+        throw err;
+      }
+    }
+  }
+  throw lastErr;
+}
+
 async function createApp() {
   const app = express();
   app.disable('x-powered-by');
@@ -240,9 +285,13 @@ async function createApp() {
     const language = body.language === 'en' ? 'en' : 'ru';
     const tone = body.tone === 'work' || body.tone === 'concise' ? body.tone : 'casual';
 
+    const autoFallback = body.autoFallback !== false;
+    const modelChainKey = buildGeminiModelChain(body.model, autoFallback).join(',');
+
     const cacheKey = JSON.stringify([
       language,
       tone,
+      modelChainKey,
       scenarioTitle,
       lastIncomingMessage,
       textBeforeCursor,
@@ -288,37 +337,47 @@ async function createApp() {
       .join('\n');
 
     try {
-      const response = await generateWithRetry(ai, {
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'You are an ultra-fast Android mobile keyboard predictive typing engine (BlackBerry Keyboard successor). Return strictly valid JSON matching the schema. Never include punctuation inside nextWords unless essential, keep words crisp and natural.',
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              nextWords: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'Up to 5 single-word predictions in active language.',
-              },
-              smartCorrection: {
-                type: Type.STRING,
-                nullable: true,
-                description: 'Corrected spelling of current/last word if misspelled, else null.',
-              },
-              quickReplies: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-                description: 'Up to 2 short contextual continuations (2-5 words).',
+      const { result: response, usedModel } = await runWithModelFallback(
+        body.model,
+        autoFallback,
+        (modelId) => {
+          const level =
+            getGeminiModelOption(modelId).thinkingLevel === 'minimal'
+              ? ThinkingLevel.MINIMAL
+              : ThinkingLevel.LOW;
+          return generateWithRetry(ai, {
+            model: modelId,
+            contents: prompt,
+            config: {
+              systemInstruction:
+                'You are an ultra-fast Android mobile keyboard predictive typing engine (BlackBerry Keyboard successor). Return strictly valid JSON matching the schema. Never include punctuation inside nextWords unless essential, keep words crisp and natural.',
+              thinkingConfig: { thinkingLevel: level },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  nextWords: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                    description: 'Up to 5 single-word predictions in active language.',
+                  },
+                  smartCorrection: {
+                    type: Type.STRING,
+                    nullable: true,
+                    description: 'Corrected spelling of current/last word if misspelled, else null.',
+                  },
+                  quickReplies: {
+                    type: Type.ARRAY,
+                    items: { type: Type.STRING },
+                    description: 'Up to 2 short contextual continuations (2-5 words).',
+                  },
+                },
+                required: ['nextWords', 'quickReplies'],
               },
             },
-            required: ['nextWords', 'quickReplies'],
-          },
-        },
-      });
+          });
+        }
+      );
 
       const raw = (response.text ?? '{}').trim();
       const parsed = JSON.parse(raw) as {
@@ -338,6 +397,7 @@ async function createApp() {
         quickReplies: Array.isArray(parsed.quickReplies)
           ? parsed.quickReplies.map((r) => String(r).trim()).filter(Boolean).slice(0, 2)
           : [],
+        usedModel,
       };
       writePredictCache(cacheKey, payload);
       res.json(payload);
@@ -378,27 +438,39 @@ async function createApp() {
           : 'natural, warm conversational tone';
 
     try {
-      const response = await generateWithRetry(ai, {
-        model: 'gemini-4-hydrogen',
-        contents: `Proofread, fix typos/punctuation, and lightly polish this message in ${langLabel} with a ${toneDesc}. Preserve the exact intent and keep length similar:\n\n"${text}"`,
-        config: {
-          systemInstruction:
-            'You are a mobile keyboard smart proofreader. Return JSON with improvedText only.',
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              improvedText: { type: Type.STRING },
+      const autoFallback = body.autoFallback !== false;
+      const { result: response, usedModel } = await runWithModelFallback(
+        body.model,
+        autoFallback,
+        (modelId) => {
+          const level =
+            getGeminiModelOption(modelId).thinkingLevel === 'minimal'
+              ? ThinkingLevel.MINIMAL
+              : ThinkingLevel.LOW;
+          return generateWithRetry(ai, {
+            model: modelId,
+            contents: `Proofread, fix typos/punctuation, and lightly polish this message in ${langLabel} with a ${toneDesc}. Preserve the exact intent and keep length similar:\n\n"${text}"`,
+            config: {
+              systemInstruction:
+                'You are a mobile keyboard smart proofreader. Return JSON with improvedText only.',
+              thinkingConfig: { thinkingLevel: level },
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  improvedText: { type: Type.STRING },
+                },
+                required: ['improvedText'],
+              },
             },
-            required: ['improvedText'],
-          },
-        },
-      });
+          });
+        }
+      );
 
       const parsed = JSON.parse((response.text ?? '{}').trim()) as { improvedText?: string };
       res.json({
         improvedText: parsed.improvedText?.trim() || text,
+        usedModel,
       });
     } catch (err: unknown) {
       const formatted = formatGeminiError(err);
@@ -414,15 +486,6 @@ async function createApp() {
       return;
     }
 
-    const ai = getGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'GEMINI_API_KEY не настроен. Настройте ключ в Settings > Secrets.',
-        code: 'AI_NOT_CONFIGURED',
-      });
-      return;
-    }
-
     const rawSource: TranslateSourceLang =
       body.sourceLang === 'ru' || body.sourceLang === 'en' ? body.sourceLang : 'auto';
     const rawTarget = body.targetLang === 'ru' || body.targetLang === 'en' ? body.targetLang : undefined;
@@ -430,50 +493,136 @@ async function createApp() {
     const srcName = pair.source === 'ru' ? 'Russian' : 'English';
     const dstName = pair.target === 'ru' ? 'Russian' : 'English';
 
-    try {
-      const interaction = await ai.interactions.create({
-        model: 'gemini-helium',
-        system_instruction:
-          'You are a fast, accurate mobile keyboard translator for Russian and English. Translate naturally preserving tone, punctuation, numbers, emojis, and proper names. Return strict JSON with translatedText only.',
-        input: `Translate from ${srcName} to ${dstName}:\n\n${text}`,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              translatedText: { type: 'string' },
-            },
-            required: ['translatedText'],
-          },
-        },
-        generation_config: {
-          thinking_level: 'minimal',
-        },
-        store: false,
-      });
+    const allowedWebProviders = new Set<TranslatorProviderId>(['ai', 'google_web']);
+    const requestedChain: TranslatorProviderId[] = Array.isArray(body.providers)
+      ? Array.from(
+          new Set(
+            body.providers.filter(
+              (p): p is TranslatorProviderId => typeof p === 'string' && allowedWebProviders.has(p as TranslatorProviderId)
+            )
+          )
+        )
+      : ['ai', 'google_web'];
 
-      const parsed = JSON.parse((interaction.output_text ?? '{}').trim()) as {
-        translatedText?: string;
-      };
-      const translatedText = parsed.translatedText?.trim();
-      if (!translatedText) {
-        res.status(502).json({ error: 'Пустой ответ от переводчика ИИ.' });
-        return;
-      }
-
-      res.json({
-        translatedText,
-        detectedSourceLang: pair.source,
-        targetLang: pair.target,
+    if (requestedChain.length === 0) {
+      res.status(400).json({
+        error: 'Все веб-движки перевода отключены. Включите Gemini или Google онлайн в «Расширениях».',
+        code: 'NO_PROVIDER_ENABLED',
       });
-    } catch (err: unknown) {
-      const formatted = formatGeminiError(err);
-      res.status(formatted.status).json({
-        error: formatted.message,
-        code: 'AI_UPSTREAM_ERROR',
-      });
+      return;
     }
+
+    const translateWithGoogleWeb = async (): Promise<string | null> => {
+      const endpoint = new URL('https://translate.googleapis.com/translate_a/single');
+      endpoint.searchParams.set('client', 'gtx');
+      endpoint.searchParams.set('sl', pair.source);
+      endpoint.searchParams.set('tl', pair.target);
+      endpoint.searchParams.set('dt', 't');
+      endpoint.searchParams.set('q', text);
+      const upstream = await fetch(endpoint.toString(), {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!upstream.ok) return null;
+      const json = (await upstream.json()) as unknown;
+      return parseGoogleTranslateResponse(json);
+    };
+
+    let lastError = 'Не удалось перевести текст.';
+    let lastStatus = 502;
+    let firstFailureReason: string | null = null;
+
+    for (const provider of requestedChain) {
+      if (provider === 'ai') {
+        const ai = getGeminiClient();
+        if (!ai) {
+          firstFailureReason ??= 'ai_not_configured';
+          lastError = 'GEMINI_API_KEY не настроен.';
+          lastStatus = 503;
+          continue;
+        }
+        try {
+          const autoFallback = body.autoFallback !== false;
+          const { result: interaction, usedModel } = await runWithModelFallback(
+            body.model,
+            autoFallback,
+            (modelId) =>
+              ai.interactions.create({
+                model: modelId,
+                system_instruction:
+                  'You are a fast, accurate mobile keyboard translator for Russian and English. Translate naturally preserving tone, punctuation, numbers, emojis, and proper names. Return strict JSON with translatedText only.',
+                input: `Translate from ${srcName} to ${dstName}:\n\n${text}`,
+                response_format: {
+                  type: 'text',
+                  mime_type: 'application/json',
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      translatedText: { type: 'string' },
+                    },
+                    required: ['translatedText'],
+                  },
+                },
+                generation_config: {
+                  thinking_level: getGeminiModelOption(modelId).thinkingLevel,
+                },
+                store: false,
+              })
+          );
+
+          const parsed = JSON.parse((interaction.output_text ?? '{}').trim()) as {
+            translatedText?: string;
+          };
+          const translatedText = parsed.translatedText?.trim();
+          if (translatedText) {
+            res.json({
+              translatedText,
+              detectedSourceLang: pair.source,
+              targetLang: pair.target,
+              usedProvider: 'ai',
+              usedModel,
+              fallbackReason: firstFailureReason,
+            });
+            return;
+          }
+          firstFailureReason ??= 'ai_empty';
+          lastError = 'Пустой ответ от переводчика ИИ.';
+          lastStatus = 502;
+        } catch (err: unknown) {
+          const formatted = formatGeminiError(err);
+          firstFailureReason ??= formatted.status === 429 ? 'ai_rate_limited' : 'ai_error';
+          lastError = formatted.message;
+          lastStatus = formatted.status;
+        }
+      } else if (provider === 'google_web') {
+        try {
+          const translatedText = await translateWithGoogleWeb();
+          if (translatedText) {
+            res.json({
+              translatedText,
+              detectedSourceLang: pair.source,
+              targetLang: pair.target,
+              usedProvider: 'google_web',
+              fallbackReason: firstFailureReason,
+            });
+            return;
+          }
+          firstFailureReason ??= 'google_web_unavailable';
+          lastError = 'Google Переводчик временно недоступен.';
+          lastStatus = 502;
+        } catch {
+          firstFailureReason ??= 'google_web_error';
+          lastError = 'Не удалось связаться с Google Переводчиком.';
+          lastStatus = 502;
+        }
+      }
+    }
+
+    res.status(lastStatus).json({
+      error: lastError,
+      code: 'TRANSLATE_FAILED',
+    });
   });
 
   app.post('/api/voice-dictate', voiceLimiter, audioJson, async (req, res) => {
@@ -567,27 +716,33 @@ async function createApp() {
         .filter(Boolean)
         .join('\n');
 
-      const polishInteraction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        system_instruction:
-          'You are a Pixel-grade Gemini Voice Typing formatter inside a mobile keyboard. Return strict JSON matching the schema with refinedText only.',
-        input: contextPrompt,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              refinedText: { type: 'string' },
+      const autoFallback = body.autoFallback !== false;
+      const { result: polishInteraction, usedModel } = await runWithModelFallback(
+        body.model,
+        autoFallback,
+        (modelId) =>
+          ai.interactions.create({
+            model: modelId,
+            system_instruction:
+              'You are a Pixel-grade Gemini Voice Typing formatter inside a mobile keyboard. Return strict JSON matching the schema with refinedText only.',
+            input: contextPrompt,
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: {
+                type: 'object',
+                properties: {
+                  refinedText: { type: 'string' },
+                },
+                required: ['refinedText'],
+              },
             },
-            required: ['refinedText'],
-          },
-        },
-        generation_config: {
-          thinking_level: 'low',
-        },
-        store: false,
-      });
+            generation_config: {
+              thinking_level: getGeminiModelOption(modelId).thinkingLevel,
+            },
+            store: false,
+          })
+      );
 
       const parsed = JSON.parse((polishInteraction.output_text ?? '{}').trim()) as {
         refinedText?: string;
@@ -597,6 +752,7 @@ async function createApp() {
       res.json({
         rawTranscript: transcript,
         refinedText,
+        usedModel,
       });
     } catch (err: unknown) {
       const formatted = formatGeminiError(err);
@@ -656,7 +812,7 @@ async function createApp() {
       res.setHeader('Expires', '0');
       res.setHeader(
         'Content-Disposition',
-        'attachment; filename="berrytype-github-project-v0.0.29.zip"'
+        'attachment; filename="berrytype-github-project-v0.0.30.zip"'
       );
       res.send(Buffer.from(zipBytes));
     } catch {

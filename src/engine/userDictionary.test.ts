@@ -2,11 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   BUILTIN_EXTERNAL_DICT_PACKS,
+  addBlockedWord,
+  buildBlockedSet,
   collectActiveExternalWords,
   detectDictionaryLanguage,
+  normalizeBlockedWord,
   normalizeDictionaryWord,
   parseContactDisplayNames,
   parseDictionaryContent,
+  removeBlockedWord,
   type ExternalDictionary,
 } from './userDictionary';
 
@@ -132,5 +136,24 @@ test('parseContactDisplayNames extracts clean capitalized names and filters numb
 
   const capped = parseContactDisplayNames(['Иван Петров', 'Мария Сидорова'], 3);
   assert.deepEqual(capped, ['Иван', 'Петров', 'Мария']);
+});
+
+test('blocked word helpers normalize, deduplicate, cap, and remove words cleanly', () => {
+  assert.equal(normalizeBlockedWord('  «Приыет», '), 'приыет');
+  assert.equal(normalizeBlockedWord('а'), null);
+  assert.equal(normalizeBlockedWord('two words'), null);
+
+  const first = addBlockedWord([], 'Приыет!');
+  assert.equal(first.added, 'приыет');
+  assert.deepEqual(first.next, ['приыет']);
+
+  const second = addBlockedWord(first.next, 'очепятка');
+  assert.deepEqual(second.next, ['очепятка', 'приыет']);
+
+  const deduped = addBlockedWord(second.next, 'ПРИЫЕТ');
+  assert.deepEqual(deduped.next, ['приыет', 'очепятка']);
+
+  assert.equal(buildBlockedSet(deduped.next).has('приыет'), true);
+  assert.deepEqual(removeBlockedWord(deduped.next, 'приыет'), ['очепятка']);
 });
 

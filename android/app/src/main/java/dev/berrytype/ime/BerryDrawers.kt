@@ -49,6 +49,10 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -56,10 +60,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.google.android.gms.tasks.Task
+import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.common.model.RemoteModelManager
+import com.google.mlkit.nl.translate.TranslateLanguage
+import com.google.mlkit.nl.translate.TranslateRemoteModel
+import com.google.mlkit.nl.translate.Translation
+import com.google.mlkit.nl.translate.TranslatorOptions
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -2075,10 +2089,135 @@ fun BerryQuickPhrasesPanel(
     }
 }
 
+private suspend fun <T> Task<T>.awaitMlKit(): T = suspendCancellableCoroutine { cont ->
+    addOnSuccessListener { result -> if (cont.isActive) cont.resume(result) }
+    addOnFailureListener { exc -> if (cont.isActive) cont.resumeWithException(exc) }
+    addOnCanceledListener { cont.cancel() }
+}
+
+object BerryMlKitTranslator {
+    private fun toMlKitLang(lang: String): String =
+        if (lang == "ru") TranslateLanguage.RUSSIAN else TranslateLanguage.ENGLISH
+
+    suspend fun getDownloadedLangCodes(): Set<String> = runCatching {
+        val manager = RemoteModelManager.getInstance()
+        val models = manager.getDownloadedModels(TranslateRemoteModel::class.java).awaitMlKit()
+        val out = mutableSetOf<String>()
+        for (m in models) {
+            when (m.language) {
+                TranslateLanguage.RUSSIAN -> out.add("ru")
+                TranslateLanguage.ENGLISH -> out.add("en")
+            }
+        }
+        out
+    }.getOrDefault(emptySet())
+
+    suspend fun downloadLanguagePack(lang: String): Pair<Boolean, String?> = try {
+        val model = TranslateRemoteModel.Builder(toMlKitLang(lang)).build()
+        val conditions = DownloadConditions.Builder().build()
+        RemoteModelManager.getInstance().download(model, conditions).awaitMlKit()
+        true to null
+    } catch (e: Exception) {
+        false to (e.localizedMessage ?: "Не удалось скачать пакет ${lang.uppercase()}")
+    }
+
+    suspend fun deleteLanguagePack(lang: String): Pair<Boolean, String?> = try {
+        val model = TranslateRemoteModel.Builder(toMlKitLang(lang)).build()
+        RemoteModelManager.getInstance().deleteDownloadedModel(model).awaitMlKit()
+        true to null
+    } catch (e: Exception) {
+        false to (e.localizedMessage ?: "Не удалось удалить пакет ${lang.uppercase()}")
+    }
+
+    suspend fun translateOffline(
+        text: String,
+        sourceLang: String,
+        requireDownloadedOnly: Boolean = false
+    ): AiTranslateResult {
+        val trimmed = text.trim().take(800)
+        val (resolvedSource, resolvedTarget) = BerryEngine.resolveTranslatePair(trimmed, sourceLang)
+        if (trimmed.isEmpty()) {
+            return AiTranslateResult(sourceLang = resolvedSource, targetLang = resolvedTarget, error = "Введите текст для перевода")
+        }
+        if (requireDownloadedOnly) {
+            val downloaded = getDownloadedLangCodes()
+            if (!downloaded.contains("ru") || !downloaded.contains("en")) {
+                return AiTranslateResult(
+                    sourceLang = resolvedSource,
+                    targetLang = resolvedTarget,
+                    error = "Офлайн-пакеты RU/EN ML Kit ещё не скачаны (настройки → «Расширения»)"
+                )
+            }
+        }
+        val options = TranslatorOptions.Builder()
+            .setSourceLanguage(toMlKitLang(resolvedSource))
+            .setTargetLanguage(toMlKitLang(resolvedTarget))
+            .build()
+        val translator = Translation.getClient(options)
+        return try {
+            translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).awaitMlKit()
+            val out = translator.translate(trimmed).awaitMlKit().trim()
+            if (out.isNotEmpty()) {
+                AiTranslateResult(
+                    translatedText = out,
+                    sourceLang = resolvedSource,
+                    targetLang = resolvedTarget,
+                    usedProvider = "mlkit"
+                )
+            } else {
+                AiTranslateResult(
+                    sourceLang = resolvedSource,
+                    targetLang = resolvedTarget,
+                    error = "ML Kit вернул пустой перевод"
+                )
+            }
+        } catch (e: Exception) {
+            AiTranslateResult(
+                sourceLang = resolvedSource,
+                targetLang = resolvedTarget,
+                error = e.localizedMessage ?: "Ошибка офлайн-перевода ML Kit"
+            )
+        } finally {
+            runCatching { translator.close() }
+        }
+    }
+}
+
+private fun openGoogleTranslateExternal(
+    context: Context,
+    text: String,
+    source: String,
+    target: String
+) {
+    val clean = text.trim().take(800)
+    if (clean.isEmpty()) return
+    val appIntent = Intent(Intent.ACTION_PROCESS_TEXT).apply {
+        type = "text/plain"
+        setPackage("com.google.android.apps.translate")
+        putExtra(Intent.EXTRA_PROCESS_TEXT, clean)
+        putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val launchedApp = runCatching {
+        context.startActivity(appIntent)
+        true
+    }.getOrDefault(false)
+    if (!launchedApp) {
+        val url = BerryEngine.buildGoogleTranslateWebUrl(clean, source, target)
+        runCatching {
+            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(viewIntent)
+        }
+    }
+}
+
 @Composable
 fun BerryTranslateDrawer(
     tokens: BerryTokens,
     initialText: String,
+    settings: BerrySettings,
     aiAllowed: Boolean,
     hasGeminiKey: Boolean,
     apiKey: String,
@@ -2087,38 +2226,56 @@ fun BerryTranslateDrawer(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sourceText by remember(initialText) { mutableStateOf(initialText.trim().take(600)) }
     var direction by remember { mutableStateOf("auto") } // "auto" | "ru" | "en"
     var translatedText by remember { mutableStateOf("") }
+    var usedProvider by remember { mutableStateOf<String?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
 
     val (resolvedSrc, resolvedDst) = remember(sourceText, direction) {
         BerryEngine.resolveTranslatePair(sourceText, direction)
     }
+    val activeChain = remember(settings, aiAllowed, hasGeminiKey) {
+        BerryEngine.buildTranslatorChain(settings, aiAllowed, hasGeminiKey)
+    }
 
     fun runTranslate() {
         val text = sourceText.trim()
         if (text.isEmpty() || loading) return
-        if (!aiAllowed) {
-            errorMsg = "ИИ-перевод отключён для этого поля или в настройках"
-            return
-        }
-        if (!hasGeminiKey) {
-            errorMsg = "Укажите API-ключ Gemini в приложении BerryType → «ИИ и XT9»"
+        if (activeChain.isEmpty()) {
+            errorMsg = "Все движки перевода отключены. Включите Gemini, Google онлайн или ML Kit в «Расширениях»."
             return
         }
         loading = true
         errorMsg = null
+        usedProvider = null
         scope.launch {
-            val res = BerryAiClient.translateText(apiKey, text, direction)
+            var finalResult: AiTranslateResult? = null
+            var lastErr: String? = null
+            for (provider in activeChain) {
+                val res = when (provider) {
+                    "ai" -> BerryAiClient.translateText(apiKey, text, direction, settings.aiModel, settings.aiAutoFallback)
+                    "google_web" -> BerryAiClient.translateWithGoogleWeb(text, direction)
+                    "mlkit" -> BerryMlKitTranslator.translateOffline(text, direction, requireDownloadedOnly = false)
+                    else -> AiTranslateResult(error = "Неизвестный движок")
+                }
+                if (res.translatedText != null) {
+                    finalResult = res
+                    break
+                } else {
+                    lastErr = res.error
+                }
+            }
             loading = false
-            if (res.translatedText != null) {
-                translatedText = res.translatedText
+            if (finalResult?.translatedText != null) {
+                translatedText = finalResult.translatedText
+                usedProvider = finalResult.usedProvider
                 errorMsg = null
             } else {
-                errorMsg = res.error ?: "Не удалось перевести текст"
+                errorMsg = lastErr ?: "Не удалось перевести текст"
             }
         }
     }
@@ -2179,6 +2336,7 @@ fun BerryTranslateDrawer(
                             val prev = sourceText
                             sourceText = translatedText
                             translatedText = prev
+                            usedProvider = null
                         }
                     },
                 contentAlignment = Alignment.Center
@@ -2191,6 +2349,27 @@ fun BerryTranslateDrawer(
                 )
             }
             Spacer(modifier = Modifier.weight(1f))
+            if (settings.translatorExternalIntentEnabled && sourceText.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .height(24.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(tokens.keyBg)
+                        .clickable {
+                            openGoogleTranslateExternal(context, sourceText, resolvedSrc, resolvedDst)
+                        }
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Google",
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.primary,
+                        maxLines = 1
+                    )
+                }
+            }
             Box(
                 modifier = Modifier
                     .size(24.dp)
@@ -2278,6 +2457,15 @@ fun BerryTranslateDrawer(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 2.dp)
             )
+        } else if (translatedText.isBlank()) {
+            Text(
+                text = "Движки: ${BerryEngine.formatTranslatorChainLabel(activeChain)}",
+                fontSize = 9.5.sp,
+                color = tokens.keySubText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 2.dp)
+            )
         }
 
         // Result box + actions
@@ -2285,7 +2473,7 @@ fun BerryTranslateDrawer(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 38.dp, max = 66.dp),
+                    .heightIn(min = 38.dp, max = 70.dp),
                 shape = RoundedCornerShape(10.dp),
                 color = tokens.primaryContainer
             ) {
@@ -2295,13 +2483,33 @@ fun BerryTranslateDrawer(
                         .padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text(
-                        text = translatedText,
-                        fontSize = 11.5.sp,
-                        color = tokens.onPrimaryContainer,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Text(
+                            text = translatedText,
+                            fontSize = 11.5.sp,
+                            color = tokens.onPrimaryContainer,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (usedProvider != null) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = BerryEngine.getTranslatorProviderLabel(usedProvider ?: ""),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.onPrimaryContainer.copy(alpha = 0.78f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(tokens.onPrimaryContainer.copy(alpha = 0.12f))
+                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Box(
                             modifier = Modifier

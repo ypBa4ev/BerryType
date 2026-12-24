@@ -27,6 +27,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
@@ -131,6 +132,7 @@ class MainActivity : ComponentActivity() {
 
             var settings by remember { mutableStateOf(BerryPrefs.loadSettings(context)) }
             var learnedWords by remember { mutableStateOf(BerryPrefs.loadLearnedWords(context)) }
+            var blockedWords by remember { mutableStateOf(BerryPrefs.loadBlockedWords(context)) }
             var externalDicts by remember { mutableStateOf(BerryPrefs.loadExternalDictionaries(context)) }
             var contactsGranted by remember { mutableStateOf(BerryPrefs.hasContactsPermission(context)) }
             var cachedContactNames by remember { mutableStateOf(BerryPrefs.loadCachedContactNames(context)) }
@@ -160,9 +162,13 @@ class MainActivity : ComponentActivity() {
             var backupStatusMsg by remember { mutableStateOf<String?>(null) }
             var backupStatusIsError by remember { mutableStateOf(false) }
             var backupSummaryCounts by remember { mutableStateOf(BerryPrefs.countBackupSummary(context)) }
+            var pendingBackupRawJson by remember { mutableStateOf<String?>(null) }
+            var pendingBackupFileName by remember { mutableStateOf("backup.json") }
+            var pendingBackupPreview by remember { mutableStateOf<BackupDiffPreview?>(null) }
 
             LaunchedEffect(prefReloadTick) {
                 learnedWords = BerryPrefs.loadLearnedWords(context)
+                blockedWords = BerryPrefs.loadBlockedWords(context)
                 externalDicts = BerryPrefs.loadExternalDictionaries(context)
                 textShortcuts = BerryPrefs.loadTextShortcuts(context)
                 backupSummaryCounts = BerryPrefs.countBackupSummary(context)
@@ -174,8 +180,9 @@ class MainActivity : ComponentActivity() {
             var testInput by remember { mutableStateOf("") }
             var testFieldKind by remember { mutableStateOf("text") } // "text" | "password" | "otp"
             var selectedTab by remember { mutableIntStateOf(0) }
-            var dictSubTab by remember { mutableIntStateOf(0) } // 0 = personal, 1 = external
+            var dictSubTab by remember { mutableIntStateOf(0) } // 0 = personal, 1 = external, 2 = blocked
             var personalQuery by remember { mutableStateOf("") }
+            var blockedQuery by remember { mutableStateOf("") }
             var newPersonalWord by remember { mutableStateOf("") }
             var extCreateMode by remember { mutableStateOf("none") } // "none" | "custom" | "url"
             var extCustomName by remember { mutableStateOf("") }
@@ -380,19 +387,69 @@ class MainActivity : ComponentActivity() {
                 scope.launch {
                     val outcome = withContext(Dispatchers.IO) {
                         try {
+                            var displayName = "backup.json"
+                            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                                if (idx >= 0 && cursor.moveToFirst()) {
+                                    displayName = cursor.getString(idx) ?: displayName
+                                }
+                            }
                             val rawText = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                                 ?: ""
-                            BerryPrefs.importBackupJson(context, rawText, mergeNow)
+                            val (preview, err) = BerryPrefs.previewBackupDiff(context, rawText, mergeNow)
+                            Triple(displayName, rawText, preview to err)
                         } catch (e: Exception) {
-                            false to ("Ошибка чтения файла: ${e.localizedMessage ?: "сбой"}")
+                            Triple("backup.json", "", null to ("Ошибка чтения файла: ${e.localizedMessage ?: "сбой"}"))
                         }
+                    }
+                    val (fileName, rawText, previewResult) = outcome
+                    val preview = previewResult.first
+                    val errMsg = previewResult.second
+                    if (preview != null) {
+                        pendingBackupFileName = fileName
+                        pendingBackupRawJson = rawText
+                        pendingBackupPreview = preview
+                        backupStatusIsError = false
+                        backupStatusMsg = null
+                    } else {
+                        pendingBackupRawJson = null
+                        pendingBackupPreview = null
+                        backupStatusIsError = true
+                        backupStatusMsg = errMsg ?: "Не удалось прочитать резервную копию."
+                    }
+                }
+            }
+
+            fun recomputeBackupPreview(mergeNow: Boolean) {
+                backupModeMerge = mergeNow
+                val raw = pendingBackupRawJson ?: return
+                val (preview, err) = BerryPrefs.previewBackupDiff(context, raw, mergeNow)
+                if (preview != null) {
+                    pendingBackupPreview = preview
+                } else {
+                    pendingBackupRawJson = null
+                    pendingBackupPreview = null
+                    backupStatusIsError = true
+                    backupStatusMsg = err
+                }
+            }
+
+            fun confirmPendingBackupImport() {
+                val raw = pendingBackupRawJson ?: return
+                val mergeNow = backupModeMerge
+                scope.launch {
+                    val outcome = withContext(Dispatchers.IO) {
+                        BerryPrefs.importBackupJson(context, raw, mergeNow)
                     }
                     if (outcome.first) {
                         settings = BerryPrefs.loadSettings(context)
                         learnedWords = BerryPrefs.loadLearnedWords(context)
+                        blockedWords = BerryPrefs.loadBlockedWords(context)
                         externalDicts = BerryPrefs.loadExternalDictionaries(context)
                         textShortcuts = BerryPrefs.loadTextShortcuts(context)
                         backupSummaryCounts = BerryPrefs.countBackupSummary(context)
+                        pendingBackupRawJson = null
+                        pendingBackupPreview = null
                     }
                     backupStatusIsError = !outcome.first
                     backupStatusMsg = outcome.second
@@ -564,7 +621,9 @@ class MainActivity : ComponentActivity() {
                         apiKey = key,
                         beforeCursor = "Привет, как ",
                         isRussian = settings.isRussian,
-                        tone = settings.aiTone
+                        tone = settings.aiTone,
+                        model = settings.aiModel,
+                        autoFallback = settings.aiAutoFallback
                     )
                     aiTesting = false
                     aiTestStatus = if (resp.error != null) {
@@ -771,7 +830,7 @@ class MainActivity : ComponentActivity() {
             } else {
                 if (isDark) darkColorScheme() else lightColorScheme()
             }
-            val scheme = if (isDark && isAmoled) {
+            val amoledScheme = if (isDark && isAmoled) {
                 baseScheme.copy(
                     background = Color.Black,
                     surface = Color.Black,
@@ -784,6 +843,17 @@ class MainActivity : ComponentActivity() {
                 )
             } else {
                 baseScheme
+            }
+            val customAccent = BerryEngine.deriveAccentPalette(settings.customAccentHex, isDark)
+            val scheme = if (customAccent != null) {
+                amoledScheme.copy(
+                    primary = Color(customAccent.primaryArgb.toInt()),
+                    onPrimary = Color(customAccent.onPrimaryArgb.toInt()),
+                    primaryContainer = Color(customAccent.primaryContainerArgb.toInt()),
+                    onPrimaryContainer = Color(customAccent.onPrimaryContainerArgb.toInt())
+                )
+            } else {
+                amoledScheme
             }
 
             MaterialTheme(colorScheme = scheme) {
@@ -1190,6 +1260,11 @@ class MainActivity : ComponentActivity() {
                                                 onClick = { dictSubTab = 1 },
                                                 label = { Text("Сторонние (${externalDicts.size})", fontSize = 11.sp) }
                                             )
+                                            FilterChip(
+                                                selected = dictSubTab == 2,
+                                                onClick = { dictSubTab = 2 },
+                                                label = { Text("Скрытые (${blockedWords.size})", fontSize = 11.sp) }
+                                            )
                                         }
 
                                         if (dictStatusMsg != null) {
@@ -1227,6 +1302,7 @@ class MainActivity : ComponentActivity() {
                                                             dictStatusMsg = "Введите слово от 2 букв без пробелов и цифр"
                                                         } else {
                                                             learnedWords = BerryPrefs.learnWord(context, norm, force = true)
+                                                            blockedWords = BerryPrefs.loadBlockedWords(context)
                                                             newPersonalWord = ""
                                                             dictStatusMsg = "Добавлено слово «$norm»"
                                                         }
@@ -1298,7 +1374,7 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 }
                                             }
-                                        } else {
+                                        } else if (dictSubTab == 1) {
                                             // External Dictionaries
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
@@ -1619,6 +1695,79 @@ class MainActivity : ComponentActivity() {
                                                     }
                                                 }
                                             }
+                                        } else {
+                                            // Blocked / Forgotten Words
+                                            OutlinedTextField(
+                                                value = blockedQuery,
+                                                onValueChange = { blockedQuery = it },
+                                                label = { Text("Поиск среди скрытых слов") },
+                                                singleLine = true,
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Скрыто слов: ${blockedWords.size}",
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                if (blockedWords.isNotEmpty()) {
+                                                    TextButton(
+                                                        onClick = {
+                                                            BerryPrefs.clearBlockedWords(context)
+                                                            blockedWords = emptyList()
+                                                            dictStatusMsg = "Список скрытых слов очищен"
+                                                        }
+                                                    ) {
+                                                        Text("Очистить все", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                                                    }
+                                                }
+                                            }
+                                            val filteredBlocked = blockedWords.filter {
+                                                blockedQuery.isBlank() || it.contains(blockedQuery.trim(), ignoreCase = true)
+                                            }
+                                            if (filteredBlocked.isEmpty()) {
+                                                Text(
+                                                    text = if (blockedWords.isEmpty()) "Скрытых слов нет. Удерживайте подсказку в строке над клавиатурой, чтобы забыть опечатку." else "Совпадений не найдено.",
+                                                    fontSize = 12.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            } else {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                                                ) {
+                                                    filteredBlocked.take(60).forEach { w ->
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(horizontal = 12.dp, vertical = 4.dp),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Text(
+                                                                text = w,
+                                                                fontSize = 13.sp,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                            TextButton(
+                                                                onClick = {
+                                                                    blockedWords = BerryPrefs.unblockWord(context, w)
+                                                                    dictStatusMsg = "Слово «$w» возвращено в подсказки"
+                                                                }
+                                                            ) {
+                                                                Text("Вернуть", fontSize = 11.sp)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
 
@@ -1640,6 +1789,54 @@ class MainActivity : ComponentActivity() {
                                             subtitle = "Контекстные слова на клавишах, быстрые ответы и кнопка ✨ ИИ в клавиатуре",
                                             checked = settings.aiEnabled
                                         ) { update(settings.copy(aiEnabled = it)) }
+
+                                        if (settings.aiEnabled) {
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Модель Gemini (Free Tier)",
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        listOf(
+                                                            "gemini-3.5-flash-lite" to "Flash-Lite",
+                                                            "gemini-helium" to "Helium",
+                                                            "gemini-4-hydrogen" to "Hydrogen"
+                                                        ).forEach { (modelId, label) ->
+                                                            FilterChip(
+                                                                selected = BerryEngine.normalizeGeminiModelId(settings.aiModel) == modelId,
+                                                                onClick = { update(settings.copy(aiModel = modelId)) },
+                                                                label = { Text(label, fontSize = 11.sp) }
+                                                            )
+                                                        }
+                                                    }
+                                                    SettingSwitchRow(
+                                                        title = "Автопереключение при 429 / 404",
+                                                        subtitle = "Переход на следующую модель при лимите квоты или недоступности",
+                                                        checked = settings.aiAutoFallback
+                                                    ) { update(settings.copy(aiAutoFallback = it)) }
+                                                    Text(
+                                                        text = "Цепочка: ${BerryEngine.formatGeminiModelChainLabel(settings.aiModel, settings.aiAutoFallback)}",
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                    Text(
+                                                        text = "На бесплатном тарифе AI Studio запросы могут использоваться Google для улучшения моделей. Для приватных текстов можно отключить ИИ или перейти на ML Kit.",
+                                                        fontSize = 10.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
 
                                         Text("Стиль ИИ-ответов", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1945,14 +2142,131 @@ class MainActivity : ComponentActivity() {
                                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 FilterChip(
                                                     selected = backupModeMerge,
-                                                    onClick = { backupModeMerge = true },
+                                                    onClick = { recomputeBackupPreview(true) },
                                                     label = { Text("Объединить", fontSize = 11.sp) }
                                                 )
                                                 FilterChip(
                                                     selected = !backupModeMerge,
-                                                    onClick = { backupModeMerge = false },
+                                                    onClick = { recomputeBackupPreview(false) },
                                                     label = { Text("Заменить", fontSize = 11.sp) }
                                                 )
+                                            }
+                                        }
+                                        val activePreview = pendingBackupPreview
+                                        if (activePreview != null) {
+                                            Surface(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(12.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Text(
+                                                            text = "Предпросмотр: $pendingBackupFileName",
+                                                            fontSize = 12.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        Text(
+                                                            text = "v${activePreview.appVersion}",
+                                                            fontSize = 10.sp,
+                                                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = activePreview.shortSummary,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (activePreview.hasChanges) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    val changedRows = activePreview.metrics.filter { it.added > 0 || it.removed > 0 || it.updated > 0 }
+                                                    if (changedRows.isNotEmpty()) {
+                                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                            changedRows.forEach { m ->
+                                                                val deltaParts = mutableListOf<String>()
+                                                                if (m.added > 0) deltaParts.add("+${m.added}")
+                                                                if (m.updated > 0) deltaParts.add("~${m.updated}")
+                                                                if (m.removed > 0) deltaParts.add("−${m.removed}")
+                                                                Row(
+                                                                    modifier = Modifier.fillMaxWidth(),
+                                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                                ) {
+                                                                    Text(
+                                                                        text = m.label,
+                                                                        fontSize = 11.sp,
+                                                                        color = MaterialTheme.colorScheme.onSurface
+                                                                    )
+                                                                    Text(
+                                                                        text = "${m.current} → ${m.result}  (${deltaParts.joinToString(" ")})",
+                                                                        fontSize = 11.sp,
+                                                                        fontWeight = FontWeight.Medium,
+                                                                        color = if (m.removed > 0 && m.added == 0 && m.updated == 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSecondaryContainer
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    if (activePreview.changedSettingsCount > 0) {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween
+                                                        ) {
+                                                            Text(
+                                                                text = "Настройки",
+                                                                fontSize = 11.sp,
+                                                                color = MaterialTheme.colorScheme.onSurface
+                                                            )
+                                                            Text(
+                                                                text = "${activePreview.changedSettingsCount} ${BerryEngine.ruPlural(activePreview.changedSettingsCount, "параметр", "параметра", "параметров")} изменятся",
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.Medium,
+                                                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                            )
+                                                        }
+                                                    }
+                                                    val totalRemoved = activePreview.metrics.sumOf { it.removed }
+                                                    if (!activePreview.isMerge && totalRemoved > 0) {
+                                                        Text(
+                                                            text = "Внимание: в режиме замены будут удалены $totalRemoved локальных элементов (незакреплённая история буфера и API-ключ Gemini сохранятся).",
+                                                            fontSize = 10.sp,
+                                                            color = MaterialTheme.colorScheme.error,
+                                                            lineHeight = 14.sp
+                                                        )
+                                                    }
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        FilledTonalButton(
+                                                            onClick = { confirmPendingBackupImport() },
+                                                            modifier = Modifier.weight(1.3f)
+                                                        ) {
+                                                            Text(
+                                                                text = if (activePreview.isMerge) "Применить (Объединить)" else "Применить (Заменить)",
+                                                                fontSize = 11.sp,
+                                                                maxLines = 1
+                                                            )
+                                                        }
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                pendingBackupRawJson = null
+                                                                pendingBackupPreview = null
+                                                            },
+                                                            modifier = Modifier.weight(0.7f)
+                                                        ) {
+                                                            Text("Отмена", fontSize = 11.sp, maxLines = 1)
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                         Row(
@@ -2243,9 +2557,145 @@ private fun SettingsExtensionsTab(
 
     SettingSwitchRow(
         "Переводчик RU ↔ EN в панели инструментов",
-        "Показывать кнопку быстрого перевода текста через Gemini прямо над клавиатурой",
+        "Показывать кнопку быстрого перевода текста прямо над клавиатурой",
         settings.translatorEnabled
     ) { onUpdate(settings.copy(translatorEnabled = it)) }
+
+    if (settings.translatorEnabled) {
+        val extScope = rememberCoroutineScope()
+        var mlkitDownloaded by remember { mutableStateOf<Set<String>>(emptySet()) }
+        var mlkitBusy by remember { mutableStateOf(false) }
+        var mlkitStatusMsg by remember { mutableStateOf<String?>(null) }
+
+        LaunchedEffect(settings.translatorMlKitEnabled) {
+            if (settings.translatorMlKitEnabled) {
+                mlkitDownloaded = BerryMlKitTranslator.getDownloadedLangCodes()
+            }
+        }
+
+        val previewChain = BerryEngine.buildTranslatorChain(
+            settings = settings,
+            aiAllowed = settings.aiEnabled,
+            hasGeminiKey = settings.geminiApiKey.isNotBlank()
+        )
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Движки и порядок перевода",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Активный порядок: ${BerryEngine.formatTranslatorChainLabel(previewChain)}",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        "ai_first" to "ИИ",
+                        "online_first" to "Google",
+                        "offline_first" to "Офлайн"
+                    ).forEach { (id, lbl) ->
+                        FilterChip(
+                            selected = settings.translatorPriority == id,
+                            onClick = { onUpdate(settings.copy(translatorPriority = id)) },
+                            label = { Text(lbl, fontSize = 11.sp, maxLines = 1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                SettingSwitchRow(
+                    "Gemini ИИ",
+                    "С учётом тона и эмодзи (при наличии API-ключа)",
+                    settings.translatorAiEnabled
+                ) { onUpdate(settings.copy(translatorAiEnabled = it)) }
+                SettingSwitchRow(
+                    "Google Переводчик онлайн (без ключа)",
+                    "Неофициальный endpoint translate.googleapis.com",
+                    settings.translatorGoogleWebEnabled
+                ) { onUpdate(settings.copy(translatorGoogleWebEnabled = it)) }
+                SettingSwitchRow(
+                    "ML Kit офлайн",
+                    "Перевод прямо на устройстве без интернета (~30 МБ/язык)",
+                    settings.translatorMlKitEnabled
+                ) { onUpdate(settings.copy(translatorMlKitEnabled = it)) }
+                if (settings.translatorMlKitEnabled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val hasRu = mlkitDownloaded.contains("ru")
+                        val hasEn = mlkitDownloaded.contains("en")
+                        FilledTonalButton(
+                            enabled = !mlkitBusy,
+                            onClick = {
+                                mlkitBusy = true
+                                mlkitStatusMsg = "Загрузка пакетов RU и EN…"
+                                extScope.launch {
+                                    val r1 = if (!hasRu) BerryMlKitTranslator.downloadLanguagePack("ru") else true to null
+                                    val r2 = if (!hasEn) BerryMlKitTranslator.downloadLanguagePack("en") else true to null
+                                    mlkitDownloaded = BerryMlKitTranslator.getDownloadedLangCodes()
+                                    mlkitBusy = false
+                                    mlkitStatusMsg = if (r1.first && r2.first) {
+                                        "Офлайн-пакеты RU и EN готовы"
+                                    } else {
+                                        r1.second ?: r2.second ?: "Ошибка загрузки"
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = if (hasRu && hasEn) "RU+EN готовы" else "Скачать RU+EN",
+                                fontSize = 11.sp,
+                                maxLines = 1
+                            )
+                        }
+                        if (hasRu || hasEn) {
+                            OutlinedButton(
+                                enabled = !mlkitBusy,
+                                onClick = {
+                                    mlkitBusy = true
+                                    extScope.launch {
+                                        if (hasRu) BerryMlKitTranslator.deleteLanguagePack("ru")
+                                        if (hasEn) BerryMlKitTranslator.deleteLanguagePack("en")
+                                        mlkitDownloaded = BerryMlKitTranslator.getDownloadedLangCodes()
+                                        mlkitBusy = false
+                                        mlkitStatusMsg = "Офлайн-пакеты удалены"
+                                    }
+                                }
+                            ) {
+                                Text("Удалить", fontSize = 11.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                    if (mlkitStatusMsg != null) {
+                        Text(
+                            text = mlkitStatusMsg ?: "",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                SettingSwitchRow(
+                    "Кнопка «Google» в шторке перевода",
+                    "Открывать приложение Google Переводчик через Intent",
+                    settings.translatorExternalIntentEnabled
+                ) { onUpdate(settings.copy(translatorExternalIntentEnabled = it)) }
+            }
+        }
+    }
 
     HorizontalDivider()
 
@@ -2388,6 +2838,12 @@ private fun SettingsThemesTab(
         }
     }
 
+    val systemSwatch = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (isDark) dynamicDarkColorScheme(context).primary else dynamicLightColorScheme(context).primary
+    } else {
+        Color(0xFF2D6A4F)
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -2398,7 +2854,7 @@ private fun SettingsThemesTab(
             MonetSeed.TERRACOTTA to Color(0xFFB4431E),
             MonetSeed.AMETHYST to Color(0xFF6D28D9),
             MonetSeed.GRAPHITE to Color(0xFF3F3F46),
-            MonetSeed.SYSTEM to MaterialTheme.colorScheme.primary
+            MonetSeed.SYSTEM to systemSwatch
         ).forEach { (seed, swatch) ->
             val selected = settings.monetSeed == seed
             Column(
@@ -2410,7 +2866,9 @@ private fun SettingsThemesTab(
                         color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
                         shape = RoundedCornerShape(10.dp)
                     )
-                    .clickable { onUpdate(settings.copy(monetSeed = seed)) }
+                    .clickable {
+                        onUpdate(settings.copy(monetSeed = seed, customAccentHex = ""))
+                    }
                     .padding(vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -2422,6 +2880,165 @@ private fun SettingsThemesTab(
                         .background(swatch)
                 )
                 Text(text = seed.titleRu, fontSize = 9.sp, maxLines = 1)
+            }
+        }
+    }
+
+    val activeAccentHex = BerryEngine.normalizeAccentHex(settings.customAccentHex)
+    var accentHexInput by remember(settings.customAccentHex) {
+        mutableStateOf(activeAccentHex ?: "")
+    }
+    var accentHexError by remember(settings.customAccentHex) { mutableStateOf(false) }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = "Ручной акцент поверх Monet",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Перекрывает акцент выбранной темы. Выбор темы Monet сбрасывает ручной акцент",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (activeAccentHex != null) {
+                    TextButton(
+                        onClick = {
+                            accentHexInput = ""
+                            accentHexError = false
+                            onUpdate(settings.copy(customAccentHex = ""))
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("Сбросить", fontSize = 11.sp)
+                    }
+                }
+            }
+
+            BerryEngine.ACCENT_PRESETS.chunked(4).forEach { rowPresets ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    rowPresets.forEach { preset ->
+                        val isSelected = activeAccentHex == preset.hex
+                        val swatchColor = Color(preset.argb.toInt())
+                        val onSwatch = if (BerryEngine.contrastRatio(preset.argb, 0xFF111315L) >= BerryEngine.contrastRatio(preset.argb, 0xFFFFFFFFL)) {
+                            Color(0xFF111315)
+                        } else {
+                            Color.White
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .border(
+                                    width = if (isSelected) 2.dp else 1.dp,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .background(
+                                    if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent
+                                )
+                                .clickable {
+                                    accentHexInput = preset.hex
+                                    accentHexError = false
+                                    onUpdate(settings.copy(customAccentHex = preset.hex))
+                                }
+                                .padding(vertical = 6.dp, horizontal = 2.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(swatchColor),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = onSwatch,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+                            Text(text = preset.name, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = accentHexInput,
+                    onValueChange = { raw ->
+                        accentHexInput = raw.take(9)
+                        accentHexError = false
+                        val norm = BerryEngine.normalizeAccentHex(raw)
+                        if (raw.trim().isEmpty()) {
+                            onUpdate(settings.copy(customAccentHex = ""))
+                        } else if (norm != null && raw.trim().removePrefix("#").length == 6) {
+                            onUpdate(settings.copy(customAccentHex = norm))
+                        }
+                    },
+                    label = { Text("HEX (#RRGGBB)", fontSize = 11.sp) },
+                    isError = accentHexError,
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                Button(
+                    onClick = {
+                        val raw = accentHexInput.trim()
+                        if (raw.isEmpty()) {
+                            accentHexError = false
+                            onUpdate(settings.copy(customAccentHex = ""))
+                        } else {
+                            val norm = BerryEngine.normalizeAccentHex(raw)
+                            if (norm != null) {
+                                accentHexInput = norm
+                                accentHexError = false
+                                onUpdate(settings.copy(customAccentHex = norm))
+                            } else {
+                                accentHexError = true
+                            }
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                ) {
+                    Text("Ок", fontSize = 12.sp)
+                }
+            }
+
+            if (accentHexError) {
+                Text(
+                    text = "Введите корректный цвет, например #E11D48 или #0AF",
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.error
+                )
             }
         }
     }
@@ -2525,7 +3142,7 @@ private fun SettingsThemesTab(
 
     HorizontalDivider()
 
-    val previewTokens = resolveBerryTokens(context, settings.monetSeed, isDark, isAmoled)
+    val previewTokens = resolveBerryTokens(context, settings.monetSeed, isDark, isAmoled, settings.customAccentHex)
     val autoMetrics = computeBerryMetrics(settings.keyboardHeightPercent)
     val previewFontSp = if (settings.flickChipFontSize > 0) settings.flickChipFontSize.coerceIn(10, 26).sp else autoMetrics.flickSp
     val previewWidthDp = if (settings.flickChipWidthPx > 0) settings.flickChipWidthPx.coerceIn(36, 180).dp else null

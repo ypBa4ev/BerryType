@@ -124,8 +124,8 @@ test('android GitHub template exports full 6-file Kotlin Compose IME architectur
   assert.ok(gradle.includes('BERRY_KEY_PASSWORD'));
   assert.equal(gradle.includes('berrytype-update-key'), false, 'Hardcoded keystore password must be removed');
   assert.ok(gradle.includes('storeType = "PKCS12"'));
-  assert.ok(gradle.includes('versionCode = if (buildNum <= 1) 250 else 244 + buildNum'));
-  assert.ok(gradle.includes('versionName = "0.0.29"'));
+  assert.ok(gradle.includes('versionCode = if (buildNum <= 1) 260 else 254 + buildNum'));
+  assert.ok(gradle.includes('versionName = "0.0.30"'));
   assert.ok(gradle.includes('buildConfig = true'));
   assert.ok(gradle.includes('isMinifyEnabled = true'));
   assert.ok(gradle.includes('isShrinkResources = true'));
@@ -486,8 +486,18 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
 
   const readme = byPath.get('README.md')!;
   assert.ok(
-    readme.includes('v0.0.29') &&
+    readme.includes('v0.0.30') &&
+      readme.includes('v0.0.29') &&
       readme.includes('v0.0.28') &&
+      readme.includes('Многодвижковый переводчик RU ↔ EN') &&
+      readme.includes('ML Kit офлайн') &&
+      readme.includes('Google Переводчик онлайн') &&
+      readme.includes('Flash-Lite') &&
+      readme.includes('Helium') &&
+      readme.includes('Hydrogen') &&
+      readme.includes('Забыть слово') &&
+      readme.includes('Предпросмотр diff') &&
+      readme.includes('Ручной акцент-цвет поверх Monet') &&
       readme.includes('Шрифт и подписи клавиш') &&
       readme.includes('123 / NumPad') &&
       readme.includes('Multitap') &&
@@ -515,7 +525,7 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
       readme.includes('T9 (3×4)') &&
       readme.includes('джойстик') &&
       readme.includes('15 000+'),
-    'README.md must document current v0.0.29 features including key typography, T9 123/NumPad & Multitap, contextual dot domains, clipboard template variables, selection ops, native JUnit CI tests, and previous v0.0.28 capabilities'
+    'README.md must document current v0.0.30 features including multi-engine translator, Free Tier Gemini models, manual accent override, forget-word long-press, backup diff preview, smart T9 AI skip, and previous v0.0.29/v0.0.28 capabilities'
   );
 
   const workflow = byPath.get('.github/workflows/android-apk.yml')!;
@@ -527,7 +537,7 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
   assert.ok(workflow.includes('softprops/action-gh-release@v3'), 'Workflow must publish APK release with Node 24 action-gh-release@v3');
   assert.ok(workflow.includes('secrets.BERRY_KEYSTORE_BASE64'), 'Workflow must decode signing keystore from GitHub Secrets');
   assert.ok(workflow.includes('gradle assembleRelease --no-daemon'), 'Workflow must build Release APK');
-  assert.ok(workflow.includes('app-release.apk') && workflow.includes('berrytype-v0.0.29-release-apk'), 'Workflow must upload and publish signed Release APK');
+  assert.ok(workflow.includes('app-release.apk') && workflow.includes('berrytype-v0.0.30-release-apk'), 'Workflow must upload and publish signed Release APK');
   assert.ok(workflow.includes('Verify signed Release APK'), 'Workflow must verify signed Release APK output exists');
   assert.ok(workflow.includes('EXPECTED_CERT_SHA256') && workflow.includes('apksigner'), 'Workflow must verify APK SHA-256 matches keystore');
   assert.equal(workflow.includes('assembleDebug'), false, 'Workflow should no longer build debug APK');
@@ -610,7 +620,7 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
   assert.ok(
     ime.includes('ThemeMode.DARK, ThemeMode.AMOLED -> true') &&
       ime.includes('val isAmoled = settings.themeMode == ThemeMode.AMOLED') &&
-      ime.includes('resolveBerryTokens(context, settings.monetSeed, isDark, isAmoled)'),
+      ime.includes('resolveBerryTokens(context, settings.monetSeed, isDark, isAmoled, settings.customAccentHex)'),
     'BerryImeService must wire ThemeMode.AMOLED to resolveBerryTokens'
   );
   assert.ok(
@@ -865,3 +875,180 @@ test('Android template includes separate key font and engraving sub-label settin
   assert.ok(tests.includes('fun keyTypographyResolvesModesAndClampsScale()'));
 });
 
+test('Android template includes manual accent color override on top of Monet', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+
+  const prefs = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryPrefs.kt')!;
+  const theme = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryTheme.kt')!;
+  const engine = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryEngine.kt')!;
+  const ime = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryImeService.kt')!;
+  const activity = byPath.get('android/app/src/main/java/dev/berrytype/ime/MainActivity.kt')!;
+  const tests = byPath.get('android/app/src/test/java/dev/berrytype/ime/BerryEngineTest.kt')!;
+
+  assert.ok(prefs.includes('val customAccentHex: String = ""'));
+  assert.ok(prefs.includes('"custom_accent_hex"'));
+  assert.ok(prefs.includes('put("customAccentHex"'));
+
+  assert.ok(engine.includes('data class AccentPreset('));
+  assert.ok(engine.includes('data class AccentPalette('));
+  assert.ok(engine.includes('fun normalizeAccentHex(raw: String?): String?'));
+  assert.ok(engine.includes('fun deriveAccentPalette(rawHex: String?, isDark: Boolean): AccentPalette?'));
+
+  assert.ok(theme.includes('customAccentHex: String = ""'));
+  assert.ok(theme.includes('BerryEngine.deriveAccentPalette(customAccentHex, dark)'));
+
+  assert.ok(ime.includes('resolveBerryTokens(context, settings.monetSeed, isDark, isAmoled, settings.customAccentHex)'));
+
+  assert.ok(activity.includes('import androidx.compose.material.icons.rounded.Check'));
+  assert.ok(activity.includes('Ручной акцент поверх Monet'));
+  assert.ok(activity.includes('BerryEngine.ACCENT_PRESETS'));
+  assert.ok(activity.includes('BerryEngine.deriveAccentPalette(settings.customAccentHex, isDark)'));
+  assert.ok(activity.includes('onUpdate(settings.copy(monetSeed = seed, customAccentHex = ""))'));
+  assert.ok(activity.includes('MonetSeed.SYSTEM to systemSwatch'));
+
+  assert.ok(tests.includes('fun manualAccentNormalizesAndMaintainsContrast()'));
+});
+
+test('Android template includes long-press forget word flow with inline confirmation bar', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+
+  const prefs = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryPrefs.kt')!;
+  const engine = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryEngine.kt')!;
+  const ime = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryImeService.kt')!;
+  const activity = byPath.get('android/app/src/main/java/dev/berrytype/ime/MainActivity.kt')!;
+  const tests = byPath.get('android/app/src/test/java/dev/berrytype/ime/BerryEngineTest.kt')!;
+
+  assert.ok(prefs.includes('"blocked_words"'));
+  assert.ok(prefs.includes('fun blockWord(context: Context, word: String)'));
+  assert.ok(prefs.includes('fun unblockWord(context: Context, word: String)'));
+  assert.ok(prefs.includes('fun removeWordFromBigrams(context: Context, word: String)'));
+  assert.ok(prefs.includes('put("blockedWords", JSONArray(blocked))'));
+
+  assert.ok(engine.includes('blockedWords: Set<String> = emptySet()'));
+
+  assert.ok(ime.includes('import androidx.compose.foundation.ExperimentalFoundationApi'));
+  assert.ok(ime.includes('import androidx.compose.foundation.combinedClickable'));
+  assert.ok(ime.includes('pendingForgetWord'));
+  assert.ok(ime.includes('Забыть «'));
+  assert.ok(ime.includes('onConfirmForgetWord'));
+  assert.ok(!ime.includes('AlertDialog('), 'IME must use inline strip confirmation instead of AlertDialog');
+
+  assert.ok(activity.includes('Скрытые ('));
+  assert.ok(activity.includes('BerryPrefs.unblockWord(context, w)'));
+  assert.ok(activity.includes('BerryPrefs.clearBlockedWords(context)'));
+
+  assert.ok(tests.includes('fun blockedWordsSuppressPredictionsT9AndAutocorrect()'));
+});
+
+test('Android template includes backup diff preview before import confirmation', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+
+  const prefs = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryPrefs.kt')!;
+  const engine = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryEngine.kt')!;
+  const activity = byPath.get('android/app/src/main/java/dev/berrytype/ime/MainActivity.kt')!;
+  const tests = byPath.get('android/app/src/test/java/dev/berrytype/ime/BerryEngineTest.kt')!;
+
+  assert.ok(engine.includes('fun ruPlural(n: Int, one: String, few: String, many: String): String'));
+  assert.ok(engine.includes('fun formatBackupDiffSummary('));
+  assert.ok(engine.includes('data class BackupDiffMetric('));
+  assert.ok(engine.includes('data class BackupDiffPreview('));
+
+  assert.ok(prefs.includes('fun previewBackupDiff(context: Context, rawJson: String, merge: Boolean)'));
+
+  assert.ok(activity.includes('pendingBackupPreview'));
+  assert.ok(activity.includes('recomputeBackupPreview('));
+  assert.ok(activity.includes('confirmPendingBackupImport()'));
+  assert.ok(activity.includes('Предпросмотр:'));
+  assert.ok(activity.includes('Применить (Объединить)'));
+  assert.ok(activity.includes('Применить (Заменить)'));
+
+  assert.ok(tests.includes('fun backupDiffSummaryFormatsRussianPluralsAndDeltas()'));
+});
+
+test('Android template skips AI requests during T9 composing with smart debounce, cache, and 429 cooldown', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+
+  const engine = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryEngine.kt')!;
+  const ime = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryImeService.kt')!;
+  const tests = byPath.get('android/app/src/test/java/dev/berrytype/ime/BerryEngineTest.kt')!;
+
+  assert.ok(engine.includes('data class AiGateDecision('));
+  assert.ok(engine.includes('fun evaluateAiPredictionGate('));
+  assert.ok(engine.includes('fun buildAiContextKey('));
+  assert.ok(engine.includes('fun computeRateLimitCooldownMs('));
+  assert.ok(engine.includes('private val predictionCache = LinkedHashMap<String, CachedPrediction>()'));
+  assert.ok(engine.includes('fun getCachedPrediction('));
+  assert.ok(engine.includes('val rateLimited: Boolean = false'));
+
+  assert.ok(ime.includes('BerryEngine.evaluateAiPredictionGate('));
+  assert.ok(ime.includes('hasActiveT9Session = t9Digits.isNotEmpty()'));
+  assert.ok(ime.includes('hasActiveMultitap = multitapDigit.isNotEmpty()'));
+  assert.ok(ime.includes('BerryAiClient.getCachedPrediction(cacheKey)'));
+  assert.ok(ime.includes('delay(gate.delayMs)'));
+
+  assert.ok(tests.includes('fun aiPredictionGateSkipsT9AndRespectsCooldown()'));
+});
+
+test('Android template includes multi-engine translator (Gemini, Google online, ML Kit offline, and Intent)', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+
+  const gradle = byPath.get('android/app/build.gradle.kts')!;
+  const proguard = byPath.get('android/app/proguard-rules.pro')!;
+  const manifest = byPath.get('android/app/src/main/AndroidManifest.xml')!;
+  const prefs = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryPrefs.kt')!;
+  const engine = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryEngine.kt')!;
+  const drawers = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryDrawers.kt')!;
+  const activity = byPath.get('android/app/src/main/java/dev/berrytype/ime/MainActivity.kt')!;
+  const tests = byPath.get('android/app/src/test/java/dev/berrytype/ime/BerryEngineTest.kt')!;
+
+  assert.ok(gradle.includes('com.google.mlkit:translate:17.0.3'));
+  assert.ok(proguard.includes('-keep class com.google.mlkit.** { *; }'));
+  assert.ok(manifest.includes('com.google.android.apps.translate'));
+  assert.ok(manifest.includes('android.intent.action.PROCESS_TEXT'));
+
+  assert.ok(prefs.includes('val translatorAiEnabled: Boolean = true'));
+  assert.ok(prefs.includes('val translatorGoogleWebEnabled: Boolean = true'));
+  assert.ok(prefs.includes('val translatorMlKitEnabled: Boolean = false'));
+  assert.ok(prefs.includes('val translatorPriority: String = "ai_first"'));
+  assert.ok(prefs.includes('val translatorExternalIntentEnabled: Boolean = true'));
+
+  assert.ok(engine.includes('fun buildTranslatorChain('));
+  assert.ok(engine.includes('fun parseGoogleTranslateResponse('));
+  assert.ok(engine.includes('suspend fun translateWithGoogleWeb('));
+
+  assert.ok(drawers.includes('object BerryMlKitTranslator'));
+  assert.ok(drawers.includes('openGoogleTranslateExternal('));
+  assert.ok(drawers.includes('BerryEngine.buildTranslatorChain('));
+
+  assert.ok(activity.includes('Движки и порядок перевода'));
+  assert.ok(activity.includes('ML Kit офлайн'));
+  assert.ok(activity.includes('Скачать RU+EN'));
+
+  assert.ok(tests.includes('fun translatorChainAndGoogleResponseParsing()'));
+});
+
+test('Android template replaces deprecated gemini-2.5-flash with selectable Free Tier models and fallback', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+
+  const prefs = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryPrefs.kt')!;
+  const engine = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryEngine.kt')!;
+  const ime = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryImeService.kt')!;
+  const activity = byPath.get('android/app/src/main/java/dev/berrytype/ime/MainActivity.kt')!;
+  const tests = byPath.get('android/app/src/test/java/dev/berrytype/ime/BerryEngineTest.kt')!;
+
+  assert.ok(prefs.includes('val aiModel: String = "gemini-helium"'));
+  assert.ok(prefs.includes('val aiAutoFallback: Boolean = true'));
+  assert.ok(!engine.includes('private const val MODEL = "gemini-2.5-flash"'));
+  assert.ok(engine.includes('fun buildGeminiModelChain('));
+  assert.ok(engine.includes('fun callGeminiPartsJsonWithFallback('));
+  assert.ok(ime.includes('model = settings.aiModel'));
+  assert.ok(activity.includes('Модель Gemini (Free Tier)'));
+  assert.ok(activity.includes('Автопереключение при 429 / 404'));
+  assert.ok(tests.includes('fun geminiModelNormalizationAndFallback()'));
+});

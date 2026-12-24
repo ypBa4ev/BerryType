@@ -20,6 +20,7 @@ import {
   Keyboard,
   VolumeX,
   SlidersHorizontal,
+  Check,
 } from 'lucide-react';
 import {
   FLICK_CHIP_FONT_MAX,
@@ -45,6 +46,16 @@ import {
   type KeyboardSettings,
 } from '../engine/keyboardSettings';
 import { parseReleaseNotes } from '../engine/releaseNotes';
+import {
+  buildTranslatorChain,
+  formatTranslatorChainLabel,
+  type TranslatorPriority,
+} from '../engine/translatorProviders';
+import {
+  GEMINI_MODEL_OPTIONS,
+  formatGeminiModelChainLabel,
+  getGeminiModelOption,
+} from '../engine/geminiModels';
 import type { ExternalDictionary } from '../engine/userDictionary';
 import {
   computeKeyboardMetrics,
@@ -54,7 +65,9 @@ import {
   type LanguageCode,
 } from '../engine/keyboardLayouts';
 import {
+  ACCENT_PRESETS,
   MONET_THEMES,
+  normalizeAccentHex,
   type MonetSeedId,
   type ThemeVariant,
   type MonetTokens,
@@ -68,7 +81,12 @@ import {
   normalizeGithubRepo,
 } from '../data/appVersion';
 import type { TextShortcut } from '../engine/textShortcuts';
-import type { BackupCounts, BackupImportMode } from '../engine/backup';
+import {
+  ruPlural,
+  type BackupCounts,
+  type BackupDiffReport,
+  type BackupImportMode,
+} from '../engine/backup';
 import { DictionaryManagerPanel } from './DictionaryManagerPanel';
 import { TextShortcutsPanel } from './TextShortcutsPanel';
 
@@ -114,6 +132,9 @@ interface BlackBerrySettingsCardProps {
   onToggleExternalDictionary: (id: string) => void;
   onRemoveExternalDictionary: (id: string) => void;
   onUpdateExternalDictionaryWords: (id: string, words: string[]) => void;
+  blockedWords?: string[];
+  onUnblockWord?: (word: string) => void;
+  onClearBlockedWords?: () => void;
   aiEnabled: boolean;
   onToggleAi: () => void;
   aiTone: SettingsAiTone;
@@ -128,6 +149,10 @@ interface BlackBerrySettingsCardProps {
   onResetTextShortcuts: () => void;
   backupSummary: Omit<BackupCounts, 'settingsCount'>;
   onExportBackup: () => BackupCounts;
+  onPreviewBackup?: (
+    rawJson: string,
+    mode: BackupImportMode
+  ) => { ok: true; diff: BackupDiffReport } | { ok: false; error: string };
   onImportBackup: (
     rawJson: string,
     mode: BackupImportMode
@@ -223,6 +248,9 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
   onToggleExternalDictionary,
   onRemoveExternalDictionary,
   onUpdateExternalDictionaryWords,
+  blockedWords = [],
+  onUnblockWord,
+  onClearBlockedWords,
   aiEnabled,
   onToggleAi,
   aiTone,
@@ -237,17 +265,33 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
   onResetTextShortcuts,
   backupSummary,
   onExportBackup,
+  onPreviewBackup,
   onImportBackup,
   previewOrientation = 'portrait',
   onChangePreviewOrientation,
 }) => {
   const [tab, setTab] = useState<SettingsTab>('prediction');
+  const [accentHexDraft, setAccentHexDraft] = useState<string>(
+    settings.customAccentHex || ''
+  );
+  React.useEffect(() => {
+    setAccentHexDraft(settings.customAccentHex || '');
+  }, [settings.customAccentHex]);
   const [backupMode, setBackupMode] = useState<BackupImportMode>('merge');
+  const [pendingBackup, setPendingBackup] = useState<{
+    fileName: string;
+    rawJson: string;
+  } | null>(null);
   const [backupStatus, setBackupStatus] = useState<{
     kind: 'idle' | 'ok' | 'error';
     message: string;
   }>({ kind: 'idle', message: '' });
   const backupFileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const pendingBackupDiff = React.useMemo(() => {
+    if (!pendingBackup || !onPreviewBackup) return null;
+    const res = onPreviewBackup(pendingBackup.rawJson, backupMode);
+    return res.ok ? res.diff : null;
+  }, [pendingBackup, backupMode, onPreviewBackup]);
   const [githubRepo, setGithubRepo] = useState<string>(() => {
     try {
       return localStorage.getItem('berrytype_github_repo') || DEFAULT_GITHUB_REPO;
@@ -775,7 +819,7 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
           />
           <SettingsToggleRow
             label="Переводчик RU ↔ EN в панели инструментов"
-            description="Показывать кнопку быстрого перевода текста через Gemini прямо над клавиатурой"
+            description="Показывать кнопку быстрого перевода текста прямо над клавиатурой"
             checked={settings.translatorEnabled}
             onToggle={() =>
               onUpdateSetting('translatorEnabled', !settings.translatorEnabled)
@@ -783,6 +827,118 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
             accentColor={activeTokens.primary}
             darkMode={darkMode}
           />
+          {settings.translatorEnabled && (
+            <div
+              data-testid="translator-providers-panel"
+              className="my-2 rounded-xl border border-slate-200 dark:border-slate-700/80 bg-slate-50/80 dark:bg-slate-800/45 px-3 py-2.5 space-y-2"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Приоритет движков перевода
+                  </div>
+                  <div
+                    data-testid="translator-chain-summary"
+                    className="text-[11px] text-slate-500 dark:text-slate-400"
+                  >
+                    Порядок (Android):{' '}
+                    <span className="font-medium text-slate-700 dark:text-slate-200">
+                      {formatTranslatorChainLabel(
+                        buildTranslatorChain(settings, {
+                          platform: 'android',
+                          aiAllowed: true,
+                          hasGeminiKey: true,
+                        })
+                      )}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {(
+                    [
+                      { id: 'ai_first', label: 'Сначала ИИ' },
+                      { id: 'online_first', label: 'Сначала Google' },
+                      { id: 'offline_first', label: 'Сначала офлайн' },
+                    ] as Array<{ id: TranslatorPriority; label: string }>
+                  ).map((opt) => {
+                    const active = settings.translatorPriority === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`translator-priority-${opt.id}`}
+                        aria-pressed={active}
+                        onClick={() =>
+                          onUpdateSetting('translatorPriority', opt.id)
+                        }
+                        className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors whitespace-nowrap ${
+                          active
+                            ? 'text-white border-transparent'
+                            : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                        style={
+                          active
+                            ? { backgroundColor: activeTokens.primary, color: activeTokens.onPrimary }
+                            : undefined
+                        }
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="divide-y divide-slate-200/70 dark:divide-slate-700/60">
+                <SettingsToggleRow
+                  label="Gemini ИИ"
+                  description="Перевод с учётом тона, цифр и эмодзи (при наличии API-ключа)"
+                  checked={settings.translatorAiEnabled}
+                  onToggle={() =>
+                    onUpdateSetting('translatorAiEnabled', !settings.translatorAiEnabled)
+                  }
+                  accentColor={activeTokens.primary}
+                  darkMode={darkMode}
+                />
+                <SettingsToggleRow
+                  label="Google Переводчик онлайн (без ключа)"
+                  description="Быстрый неофициальный endpoint translate.googleapis.com как основной или резервный вариант"
+                  checked={settings.translatorGoogleWebEnabled}
+                  onToggle={() =>
+                    onUpdateSetting(
+                      'translatorGoogleWebEnabled',
+                      !settings.translatorGoogleWebEnabled
+                    )
+                  }
+                  accentColor={activeTokens.primary}
+                  darkMode={darkMode}
+                />
+                <SettingsToggleRow
+                  label="ML Kit офлайн (только Android APK)"
+                  description="Локальный перевод на устройстве без сети и ключей (потребует разовой загрузки пакетов RU/EN ~30 МБ)"
+                  checked={settings.translatorMlKitEnabled}
+                  onToggle={() =>
+                    onUpdateSetting('translatorMlKitEnabled', !settings.translatorMlKitEnabled)
+                  }
+                  accentColor={activeTokens.primary}
+                  darkMode={darkMode}
+                />
+                <SettingsToggleRow
+                  label="Кнопка «Открыть в Google Переводчике»"
+                  description="Запасной переход в приложение/сайт Google Переводчика прямо из шторки"
+                  checked={settings.translatorExternalIntentEnabled}
+                  onToggle={() =>
+                    onUpdateSetting(
+                      'translatorExternalIntentEnabled',
+                      !settings.translatorExternalIntentEnabled
+                    )
+                  }
+                  accentColor={activeTokens.primary}
+                  darkMode={darkMode}
+                />
+              </div>
+            </div>
+          )}
           <SettingsToggleRow
             label="Постоянный верхний ряд цифр (1–0)"
             description="Закрепить компактный ряд цифр над буквами без свайпа вниз"
@@ -935,6 +1091,9 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
           onToggleExternalDictionary={onToggleExternalDictionary}
           onRemoveExternalDictionary={onRemoveExternalDictionary}
           onUpdateExternalDictionaryWords={onUpdateExternalDictionaryWords}
+          blockedWords={blockedWords}
+          onUnblockWord={onUnblockWord}
+          onClearBlockedWords={onClearBlockedWords}
           accentColor={activeTokens.primary}
           darkMode={darkMode}
         />
@@ -1021,6 +1180,165 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                   </button>
                 );
               })}
+            </div>
+
+            {/* Ручной акцент-цвет поверх Monet */}
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                    Ручной акцент поверх Monet
+                  </div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Перекрывает акцент выбранной темы Monet. Выбор другой темы Monet сбрасывает ручной акцент
+                  </div>
+                </div>
+                {normalizeAccentHex(settings.customAccentHex) && (
+                  <button
+                    type="button"
+                    data-testid="custom-accent-reset"
+                    onClick={() => {
+                      setAccentHexDraft('');
+                      onUpdateSetting('customAccentHex', '');
+                    }}
+                    className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2.5 py-1 rounded-lg border border-slate-300/80 dark:border-slate-600 bg-white dark:bg-slate-800 shrink-0"
+                  >
+                    Сбросить
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
+                {ACCENT_PRESETS.map((preset) => {
+                  const normalizedCurrent = normalizeAccentHex(settings.customAccentHex);
+                  const active = normalizedCurrent === preset.hex;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      data-testid={`custom-accent-preset-${preset.id}`}
+                      aria-label={`Акцент ${preset.name} (${preset.hex})`}
+                      aria-pressed={active}
+                      onClick={() => {
+                        setAccentHexDraft(preset.hex);
+                        onUpdateSetting('customAccentHex', preset.hex);
+                      }}
+                      className={`flex flex-col items-center gap-1 py-1.5 px-1 rounded-xl border transition-all ${
+                        active
+                          ? 'border-slate-900 dark:border-slate-100 bg-white dark:bg-slate-900 shadow-xs'
+                          : 'border-transparent hover:border-slate-300/80 dark:hover:border-slate-700 hover:bg-white/70 dark:hover:bg-slate-800/70'
+                      }`}
+                    >
+                      <span
+                        className="w-6 h-6 rounded-full border border-black/15 flex items-center justify-center"
+                        style={{ backgroundColor: preset.hex }}
+                      >
+                        {active && (
+                          <Check
+                            className="w-3.5 h-3.5"
+                            style={{ color: activeTokens.onPrimary }}
+                            strokeWidth={2.75}
+                            aria-hidden="true"
+                          />
+                        )}
+                      </span>
+                      <span className="text-[10px] font-medium text-slate-700 dark:text-slate-300 truncate max-w-full">
+                        {preset.name}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
+                <div className="flex items-center gap-2">
+                  <label
+                    className="relative w-9 h-9 rounded-xl border border-slate-300 dark:border-slate-600 overflow-hidden shrink-0 cursor-pointer"
+                    title="Выбрать произвольный акцент"
+                  >
+                    <input
+                      type="color"
+                      aria-label="Выбрать произвольный акцент-цвет"
+                      data-testid="custom-accent-color-picker"
+                      value={normalizeAccentHex(settings.customAccentHex) ?? MONET_THEMES[monetSeed].swatchHex}
+                      onChange={(e) => {
+                        const next = normalizeAccentHex(e.target.value);
+                        if (next) {
+                          setAccentHexDraft(next);
+                          onUpdateSetting('customAccentHex', next);
+                        }
+                      }}
+                      className="absolute -inset-2 w-14 h-14 cursor-pointer border-0 p-0"
+                    />
+                  </label>
+                  <input
+                    type="text"
+                    value={accentHexDraft}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setAccentHexDraft(val);
+                      if (val.trim() === '') {
+                        onUpdateSetting('customAccentHex', '');
+                        return;
+                      }
+                      const normalized = normalizeAccentHex(val);
+                      if (normalized && val.trim().replace(/^#/, '').length === 6) {
+                        onUpdateSetting('customAccentHex', normalized);
+                      }
+                    }}
+                    onBlur={() => {
+                      const normalized = normalizeAccentHex(accentHexDraft);
+                      if (accentHexDraft.trim() === '') {
+                        setAccentHexDraft('');
+                        onUpdateSetting('customAccentHex', '');
+                      } else if (normalized) {
+                        setAccentHexDraft(normalized);
+                        onUpdateSetting('customAccentHex', normalized);
+                      } else {
+                        setAccentHexDraft(normalizeAccentHex(settings.customAccentHex) ?? '');
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        const normalized = normalizeAccentHex(accentHexDraft);
+                        if (normalized) {
+                          setAccentHexDraft(normalized);
+                          onUpdateSetting('customAccentHex', normalized);
+                        }
+                      }
+                    }}
+                    placeholder="#RRGGBB (из Monet)"
+                    aria-label="HEX код ручного акцента"
+                    data-testid="custom-accent-hex-input"
+                    className="w-44 px-2.5 py-1.5 text-xs font-mono rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-400/50"
+                  />
+                </div>
+
+                <div
+                  className="flex items-center gap-1.5"
+                  aria-label="Превью контраста акцента"
+                  data-testid="custom-accent-preview"
+                >
+                  <span
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold"
+                    style={{
+                      backgroundColor: activeTokens.primary,
+                      color: activeTokens.onPrimary,
+                    }}
+                  >
+                    {normalizeAccentHex(settings.customAccentHex) ? 'Свой акцент' : 'Monet'}
+                  </span>
+                  <span
+                    className="px-2 py-1 rounded-lg text-[11px] font-medium"
+                    style={{
+                      backgroundColor: activeTokens.primaryContainer,
+                      color: activeTokens.onPrimaryContainer,
+                    }}
+                  >
+                    Подсказка
+                  </span>
+                </div>
+              </div>
             </div>
 
             <hr className="border-slate-100 dark:border-slate-800" />
@@ -1885,6 +2203,82 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
             darkMode={darkMode}
           />
 
+          {aiEnabled && (
+            <div
+              data-testid="ai-model-panel"
+              className="my-2.5 p-3 rounded-2xl border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/70 dark:bg-slate-800/40 space-y-2.5"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    Модель Gemini (Free Tier)
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {getGeminiModelOption(settings.aiModel).description}
+                  </div>
+                </div>
+                <div
+                  role="group"
+                  aria-label="Модель Gemini (Free Tier)"
+                  className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700/60 self-start sm:self-auto"
+                >
+                  {GEMINI_MODEL_OPTIONS.map((opt) => {
+                    const active = settings.aiModel === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`ai-model-${opt.id}`}
+                        aria-pressed={active}
+                        onClick={() => onUpdateSetting('aiModel', opt.id)}
+                        className={`px-2.5 py-1 min-h-[28px] rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                          active
+                            ? 'text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                        style={
+                          active
+                            ? { backgroundColor: activeTokens.primary }
+                            : undefined
+                        }
+                      >
+                        {opt.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/60">
+                <SettingsToggleRow
+                  label="Автопереключение при 429 / 404"
+                  description="Если выбранная модель упёрлась в лимит или недоступна, запрос автоматически уйдёт на следующую модель из списка"
+                  checked={settings.aiAutoFallback}
+                  onToggle={() =>
+                    onUpdateSetting('aiAutoFallback', !settings.aiAutoFallback)
+                  }
+                  accentColor={activeTokens.primary}
+                  darkMode={darkMode}
+                />
+                <div
+                  data-testid="ai-model-chain-summary"
+                  className="text-[11px] font-medium text-slate-600 dark:text-slate-300 mt-1"
+                >
+                  Цепочка:{' '}
+                  <span className="font-semibold text-slate-900 dark:text-slate-100">
+                    {formatGeminiModelChainLabel(
+                      settings.aiModel,
+                      settings.aiAutoFallback
+                    )}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">
+                  На бесплатном тарифе AI Studio запросы могут использоваться Google для улучшения моделей. Для приватных текстов можно отключить ИИ или перевести текст через ML Kit на Android.
+                </div>
+              </div>
+            </div>
+          )}
+
           <div
             className={`py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
               !aiEnabled ? 'opacity-45 pointer-events-none' : ''
@@ -2191,6 +2585,17 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                 const reader = new FileReader();
                 reader.onload = () => {
                   const text = typeof reader.result === 'string' ? reader.result : '';
+                  if (onPreviewBackup) {
+                    const preview = onPreviewBackup(text, backupMode);
+                    if (preview.ok) {
+                      setPendingBackup({ fileName: file.name, rawJson: text });
+                      setBackupStatus({ kind: 'idle', message: '' });
+                    } else {
+                      setPendingBackup(null);
+                      setBackupStatus({ kind: 'error', message: preview.error });
+                    }
+                    return;
+                  }
                   const res = onImportBackup(text, backupMode);
                   if (res.ok) {
                     const c = res.counts;
@@ -2203,6 +2608,7 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                   }
                 };
                 reader.onerror = () => {
+                  setPendingBackup(null);
                   setBackupStatus({
                     kind: 'error',
                     message: 'Не удалось прочитать выбранный файл.',
@@ -2242,6 +2648,156 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                 <span>Импорт JSON</span>
               </button>
             </div>
+
+            {pendingBackup && pendingBackupDiff && (() => {
+              const changedRows = pendingBackupDiff.metrics.filter(
+                (m) => m.added > 0 || m.removed > 0 || m.updated > 0
+              );
+              const exportDateLabel = (() => {
+                const parsed = new Date(pendingBackupDiff.exportedAt);
+                return Number.isNaN(parsed.getTime())
+                  ? ''
+                  : parsed.toLocaleDateString('ru-RU');
+              })();
+              const totalRemoved = pendingBackupDiff.metrics.reduce(
+                (acc, m) => acc + m.removed,
+                0
+              );
+              return (
+                <div
+                  data-testid="backup-diff-preview"
+                  className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-800/60 p-3 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        Предпросмотр: {pendingBackup.fileName}
+                      </div>
+                      <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                        v{pendingBackupDiff.appVersion}
+                        {exportDateLabel ? ` · ${exportDateLabel}` : ''}
+                        {' · '}
+                        {backupMode === 'replace' ? 'замена' : 'объединение'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div
+                    data-testid="backup-diff-summary"
+                    className="text-xs font-semibold text-slate-900 dark:text-slate-50"
+                  >
+                    {pendingBackupDiff.shortSummary}
+                  </div>
+
+                  {changedRows.length > 0 || pendingBackupDiff.changedSettingsCount > 0 ? (
+                    <div className="rounded-lg border border-slate-200/80 dark:border-slate-700/80 bg-white dark:bg-slate-900/70 divide-y divide-slate-100 dark:divide-slate-800 text-[11px]">
+                      {changedRows.map((m) => (
+                        <div
+                          key={m.key}
+                          data-testid={`backup-diff-row-${m.key}`}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5"
+                        >
+                          <span className="text-slate-700 dark:text-slate-200 truncate">
+                            {m.label}
+                          </span>
+                          <div className="flex items-center gap-2 shrink-0 tabular-nums font-mono">
+                            <span className="text-slate-400 dark:text-slate-500">
+                              {m.current} → {m.result}
+                            </span>
+                            {m.added > 0 && (
+                              <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                                +{m.added}
+                              </span>
+                            )}
+                            {m.updated > 0 && (
+                              <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                                ~{m.updated}
+                              </span>
+                            )}
+                            {m.removed > 0 && (
+                              <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                                −{m.removed}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                      {pendingBackupDiff.changedSettingsCount > 0 && (
+                        <div
+                          data-testid="backup-diff-row-settings"
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5"
+                        >
+                          <span className="text-slate-700 dark:text-slate-200">
+                            Настройки клавиатуры
+                          </span>
+                          <span className="text-amber-600 dark:text-amber-400 font-semibold tabular-nums font-mono">
+                            ~{pendingBackupDiff.changedSettingsCount}{' '}
+                            {ruPlural(
+                              pendingBackupDiff.changedSettingsCount,
+                              'изм.',
+                              'изм.',
+                              'изм.'
+                            )}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Данные в файле совпадают с текущими.
+                    </div>
+                  )}
+
+                  {backupMode === 'replace' && totalRemoved > 0 && (
+                    <div className="text-[10.5px] text-rose-600 dark:text-rose-400 leading-snug">
+                      В режиме «Заменить» будут удалены записи, которых нет в файле (незакреплённый буфер и API-ключ сохранятся).
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      data-testid="backup-diff-confirm"
+                      onClick={() => {
+                        const res = onImportBackup(pendingBackup.rawJson, backupMode);
+                        if (res.ok) {
+                          setBackupStatus({
+                            kind: 'ok',
+                            message: `Применено (${backupMode === 'replace' ? 'замена' : 'объединение'}): ${pendingBackupDiff.shortSummary}.`,
+                          });
+                        } else {
+                          setBackupStatus({ kind: 'error', message: res.error });
+                        }
+                        setPendingBackup(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] rounded-xl text-xs font-semibold text-white hover:opacity-90 transition-opacity whitespace-nowrap"
+                      style={{ backgroundColor: activeTokens.primary }}
+                    >
+                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>
+                        {backupMode === 'replace'
+                          ? 'Применить (Заменить)'
+                          : 'Применить (Объединить)'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="backup-diff-cancel"
+                      onClick={() => {
+                        setPendingBackup(null);
+                        setBackupStatus({
+                          kind: 'idle',
+                          message: 'Импорт отменён — текущие данные не изменены.',
+                        });
+                      }}
+                      className="px-3 py-1.5 min-h-[34px] rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
+                    >
+                      Отмена
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
 
             {backupStatus.message && (
               <div

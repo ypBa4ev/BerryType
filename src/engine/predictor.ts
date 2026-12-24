@@ -16,6 +16,7 @@ import {
   getXt9SloppyPredictions,
   type LearnedBigramsMap,
 } from './xt9';
+import { buildBlockedSet } from './userDictionary';
 
 export interface PredictionCandidate {
   word: string;
@@ -285,23 +286,29 @@ export function correctTypo(
   learnedWords: string[] = [],
   contactNames: string[] = [],
   shiftMode: ShiftMode = 'off',
-  externalWords: string[] = []
+  externalWords: string[] = [],
+  blockedWords: string[] = []
 ): string | null {
   const clean = rawWord.trim();
   if (clean.length < 2) return null;
 
   const lower = clean.toLowerCase();
+  const blockedSet = buildBlockedSet(blockedWords);
   const lexicon = lang === 'ru' ? RU_LEXICON : EN_LEXICON;
   const lexSet = lang === 'ru' ? RU_SET : EN_SET;
-  const learnedSet = new Set(learnedWords.map((w) => w.toLowerCase()));
+  const filteredLearned = learnedWords.filter(
+    (w) => !blockedSet.has(w.trim().toLowerCase())
+  );
+  const learnedSet = new Set(filteredLearned.map((w) => w.toLowerCase()));
   const normalizedExternal = externalWords
     .map((w) => w.trim().toLowerCase())
-    .filter((w) => w.length >= 2);
+    .filter((w) => w.length >= 2 && !blockedSet.has(w));
   const externalSet = new Set(normalizedExternal);
   const contactMap = new Map<string, string>();
   for (const name of contactNames) {
     const t = name.trim();
-    if (t.length >= 2) contactMap.set(t.toLowerCase(), t);
+    const tl = t.toLowerCase();
+    if (t.length >= 2 && !blockedSet.has(tl)) contactMap.set(tl, t);
   }
 
   if (lexSet.has(lower) || learnedSet.has(lower) || externalSet.has(lower)) {
@@ -315,12 +322,12 @@ export function correctTypo(
 
   // 1. Check direct common typo map & wrong keyboard layout (e.g. "ghbdtn" -> "привет")
   const directTypo = (lang === 'ru' ? RU_TYPOS : EN_TYPOS)[lower];
-  if (directTypo) {
+  if (directTypo && !blockedSet.has(directTypo.toLowerCase())) {
     return preserveCase(clean, directTypo, shiftMode);
   }
 
   const converted = convertWrongLayout(lower, lang);
-  if (converted) {
+  if (converted && !blockedSet.has(converted.toLowerCase())) {
     if (contactMap.has(converted)) {
       const canonical = contactMap.get(converted)!;
       return shiftMode === 'caps' ? canonical.toUpperCase() : canonical;
@@ -337,8 +344,8 @@ export function correctTypo(
   const firstBuckets = lang === 'ru' ? RU_BY_FIRST_CHAR : EN_BY_FIRST_CHAR;
   const bucket = firstBuckets.get(lower[0]);
   const hasPrefixMatch =
-    (bucket ? bucket.some((w) => w.startsWith(lower)) : false) ||
-    learnedWords.some((w) => w.toLowerCase().startsWith(lower)) ||
+    (bucket ? bucket.some((w) => !blockedSet.has(w) && w.startsWith(lower)) : false) ||
+    filteredLearned.some((w) => w.toLowerCase().startsWith(lower)) ||
     normalizedExternal.some((w) => w.startsWith(lower)) ||
     Array.from(contactMap.keys()).some((k) => k.startsWith(lower));
   if (hasPrefixMatch) {
@@ -350,13 +357,14 @@ export function correctTypo(
   let bestScore = Infinity;
   const priorityPool = [
     ...Array.from(contactMap.keys()),
-    ...learnedWords.map((w) => w.toLowerCase()),
+    ...filteredLearned.map((w) => w.toLowerCase()),
     ...normalizedExternal,
   ];
   const lowerMask = computeWordMask(lower);
   const lexMasks = lang === 'ru' ? RU_MASKS : EN_MASKS;
 
   const evalCandidate = (candidate: string, candMask: number, freqPenalty: number) => {
+    if (blockedSet.has(candidate)) return;
     if (Math.abs(candidate.length - lower.length) > 2) return;
     if (
       popcount32(lowerMask & ~candMask) > 2 ||
@@ -386,6 +394,7 @@ export function correctTypo(
   if (!bestWord && lower.length >= 5) {
     let bestPrefixScore = Infinity;
     const evalStemCandidate = (candidate: string, candMask: number, freqPenalty: number) => {
+      if (blockedSet.has(candidate)) return;
       if (candidate.length < 5 || candidate.length >= lower.length) return;
       const tailLen = lower.length - candidate.length;
       if (tailLen > 3) return;
@@ -429,6 +438,7 @@ export function getFlickPredictions(params: {
   learnedWords?: string[];
   externalWords?: string[];
   contactNames?: string[];
+  blockedWords?: string[];
   learnedBigrams?: LearnedBigramsMap;
   xt9Enabled?: boolean;
   emojiPrediction?: boolean;
@@ -444,6 +454,7 @@ export function getFlickPredictions(params: {
     learnedWords = [],
     externalWords = [],
     contactNames = [],
+    blockedWords = [],
     learnedBigrams,
     xt9Enabled = true,
     emojiPrediction = true,
@@ -451,7 +462,10 @@ export function getFlickPredictions(params: {
     allowAutocorrect = true,
   } = params;
 
-  const activeLearned = userDictionaries ? learnedWords : [];
+  const blockedSet = buildBlockedSet(blockedWords);
+  const activeLearned = userDictionaries
+    ? learnedWords.filter((w) => !blockedSet.has(w.trim().toLowerCase()))
+    : [];
   const lower = currentWord.toLowerCase();
   const lexicon = lang === 'ru' ? RU_LEXICON : EN_LEXICON;
   const bigrams = lang === 'ru' ? RU_BIGRAMS : EN_BIGRAMS;
@@ -474,7 +488,7 @@ export function getFlickPredictions(params: {
     const norm = word.trim();
     if (!norm) return;
     const key = norm.toLowerCase();
-    if (seen.has(key)) return;
+    if (blockedSet.has(key) || seen.has(key)) return;
     seen.add(key);
     candidates.push({ word: norm, score, source });
   };
@@ -487,7 +501,8 @@ export function getFlickPredictions(params: {
         activeLearned,
         contactNames,
         shiftMode,
-        externalWords
+        externalWords,
+        blockedWords
       )
     : null;
   if (autocorrect && autocorrect.toLowerCase() !== lower) {

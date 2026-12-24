@@ -9,6 +9,7 @@ import {
   RU_LEXICON,
 } from './lexicons';
 import { getLearnedNextWords, type LearnedBigramsMap } from './xt9';
+import { buildBlockedSet } from './userDictionary';
 
 export interface GlidePoint {
   x: number;
@@ -28,6 +29,7 @@ export interface DecodeGlideOptions {
   prevWord?: string;
   learnedWords?: string[];
   externalWords?: string[];
+  blockedWords?: string[];
   learnedBigrams?: LearnedBigramsMap;
   maxResults?: number;
 }
@@ -278,11 +280,13 @@ export function decodeGlidePath(options: DecodeGlideOptions): GlideCandidate[] {
     prevWord = '',
     learnedWords = [],
     externalWords = [],
+    blockedWords = [],
     learnedBigrams,
     maxResults = 4,
   } = options;
 
   if (points.length < 2) return [];
+  const blockedSet = buildBlockedSet(blockedWords);
 
   const rawCenters = options.keyCenters ?? getKeyCoordMap(lang);
   const unit = options.keyUnitPx && options.keyUnitPx > 0
@@ -440,5 +444,9 @@ export function decodeGlidePath(options: DecodeGlideOptions): GlideCandidate[] {
   }
 
   results.sort((a, b) => a.cost - b.cost);
-  return results.slice(0, maxResults);
+  const filtered =
+    blockedSet.size > 0
+      ? results.filter((c) => !blockedSet.has(c.word.toLowerCase()))
+      : results;
+  return filtered.slice(0, maxResults);
 }

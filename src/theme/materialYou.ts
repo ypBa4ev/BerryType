@@ -1,6 +1,23 @@
 export type MonetSeedId = 'sage' | 'cobalt' | 'terracotta' | 'amethyst' | 'obsidian';
 export type ThemeVariant = 'light' | 'dark' | 'amoled';
 
+export interface AccentPreset {
+  id: string;
+  name: string;
+  hex: string;
+}
+
+export const ACCENT_PRESETS: AccentPreset[] = [
+  { id: 'emerald', name: 'Изумруд', hex: '#00A878' },
+  { id: 'sapphire', name: 'Сапфир', hex: '#2563EB' },
+  { id: 'cyan', name: 'Бирюза', hex: '#06B6D4' },
+  { id: 'crimson', name: 'Малина', hex: '#E11D48' },
+  { id: 'amber', name: 'Мандарин', hex: '#F97316' },
+  { id: 'violet', name: 'Ультра', hex: '#7C3AED' },
+  { id: 'rose', name: 'Фуксия', hex: '#EC4899' },
+  { id: 'gold', name: 'Золото', hex: '#EAB308' },
+];
+
 export interface MonetTokens {
   id: MonetSeedId;
   name: string;
@@ -299,24 +316,178 @@ export const MONET_THEMES: Record<MonetSeedId, MonetTokens> = {
   },
 };
 
-export function resolveMonetTokens(
-  seedId: MonetSeedId,
-  variant: ThemeVariant
-): MonetTokens['light'] {
-  const palette = MONET_THEMES[seedId];
-  if (variant === 'light') return palette.light;
-  if (variant === 'dark') return palette.dark;
+export function normalizeAccentHex(raw?: string | null): string | null {
+  if (typeof raw !== 'string') return null;
+  let cleaned = raw.trim();
+  if (!cleaned) return null;
+  if (cleaned.startsWith('#')) cleaned = cleaned.slice(1);
+  if (/^[0-9a-fA-F]{3}$/.test(cleaned)) {
+    cleaned = cleaned
+      .split('')
+      .map((ch) => ch + ch)
+      .join('');
+  }
+  if (!/^[0-9a-fA-F]{6}$/.test(cleaned)) return null;
+  return `#${cleaned.toUpperCase()}`;
+}
+
+interface Rgb {
+  r: number;
+  g: number;
+  b: number;
+}
+
+function hexToRgb(hex: string): Rgb {
+  const n = parseInt(hex.slice(1), 16);
+  return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+}
+
+function rgbToHex({ r, g, b }: Rgb): string {
+  const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
+  const toHex = (v: number) => clamp(v).toString(16).padStart(2, '0').toUpperCase();
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
+  const k = Math.max(0, Math.min(1, t));
   return {
-    ...palette.dark,
-    keyboardBg: '#000000',
-    stripBg: '#000000',
-    keyBg: '#0B0B0D',
-    keyBorder: '#232327',
-    keyShadow: '#000000',
-    actionKeyBg: '#16161A',
-    fretBar: 'linear-gradient(180deg, #2D2D32 0%, #000000 60%, #17171A 100%)',
-    phoneHeaderBg: '#000000',
-    bubbleIncoming: '#121215',
+    r: a.r + (b.r - a.r) * k,
+    g: a.g + (b.g - a.g) * k,
+    b: a.b + (b.b - a.b) * k,
   };
 }
 
+function srgbToLinear(channel: number): number {
+  const c = channel / 255;
+  return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+export function getRelativeLuminance(hex: string): number {
+  const normalized = normalizeAccentHex(hex);
+  if (!normalized) return 0;
+  const { r, g, b } = hexToRgb(normalized);
+  return 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b);
+}
+
+export function getContrastRatio(hexA: string, hexB: string): number {
+  const lumA = getRelativeLuminance(hexA);
+  const lumB = getRelativeLuminance(hexB);
+  const light = Math.max(lumA, lumB);
+  const dark = Math.min(lumA, lumB);
+  return (light + 0.05) / (dark + 0.05);
+}
+
+function pickReadableOnColor(bgHex: string): string {
+  const whiteContrast = getContrastRatio(bgHex, '#FFFFFF');
+  const darkContrast = getContrastRatio(bgHex, '#111315');
+  return darkContrast >= whiteContrast ? '#111315' : '#FFFFFF';
+}
+
+export interface DerivedAccentTokens {
+  primary: string;
+  onPrimary: string;
+  primaryContainer: string;
+  onPrimaryContainer: string;
+  flickBg: string;
+  flickText: string;
+  bubbleOutgoing: string;
+  bubbleOutgoingText: string;
+}
+
+export function deriveAccentTokens(
+  rawHex: string,
+  isDark: boolean
+): DerivedAccentTokens | null {
+  const hex = normalizeAccentHex(rawHex);
+  if (!hex) return null;
+
+  const base = hexToRgb(hex);
+  const white: Rgb = { r: 255, g: 255, b: 255 };
+  const black: Rgb = { r: 14, g: 16, b: 20 };
+
+  if (!isDark) {
+    // Keep saturated colors crisp while ensuring strong readability on light surfaces
+    let primaryRgb = base;
+    let primaryHex = rgbToHex(primaryRgb);
+    if (getRelativeLuminance(primaryHex) > 0.42) {
+      primaryRgb = mixRgb(base, black, 0.34);
+      primaryHex = rgbToHex(primaryRgb);
+    }
+    const onPrimary = pickReadableOnColor(primaryHex);
+    const primaryContainer = rgbToHex(mixRgb(base, white, 0.78));
+    const onPrimaryContainer = rgbToHex(mixRgb(base, black, 0.72));
+    return {
+      primary: primaryHex,
+      onPrimary,
+      primaryContainer,
+      onPrimaryContainer,
+      flickBg: primaryHex,
+      flickText: onPrimary,
+      bubbleOutgoing: primaryHex,
+      bubbleOutgoingText: onPrimary,
+    };
+  }
+
+  // Dark / AMOLED mode: gently lift very dark colors so the accent stays vivid against #000/#141816
+  let primaryRgb = base;
+  let primaryHex = rgbToHex(primaryRgb);
+  if (getRelativeLuminance(primaryHex) < 0.16) {
+    primaryRgb = mixRgb(base, white, 0.42);
+    primaryHex = rgbToHex(primaryRgb);
+  }
+  const onPrimary = pickReadableOnColor(primaryHex);
+  const primaryContainer = rgbToHex(mixRgb(base, black, 0.58));
+  const onPrimaryContainer = rgbToHex(mixRgb(base, white, 0.8));
+  const bubbleOutgoing = rgbToHex(mixRgb(base, black, 0.35));
+  const bubbleOutgoingText = pickReadableOnColor(bubbleOutgoing);
+  return {
+    primary: primaryHex,
+    onPrimary,
+    primaryContainer,
+    onPrimaryContainer,
+    flickBg: primaryHex,
+    flickText: onPrimary,
+    bubbleOutgoing,
+    bubbleOutgoingText,
+  };
+}
+
+export function resolveMonetTokens(
+  seedId: MonetSeedId,
+  variant: ThemeVariant,
+  customAccentHex?: string
+): MonetTokens['light'] {
+  const palette = MONET_THEMES[seedId];
+  const base =
+    variant === 'light'
+      ? palette.light
+      : variant === 'dark'
+        ? palette.dark
+        : {
+            ...palette.dark,
+            keyboardBg: '#000000',
+            stripBg: '#000000',
+            keyBg: '#0B0B0D',
+            keyBorder: '#232327',
+            keyShadow: '#000000',
+            actionKeyBg: '#16161A',
+            fretBar: 'linear-gradient(180deg, #2D2D32 0%, #000000 60%, #17171A 100%)',
+            phoneHeaderBg: '#000000',
+            bubbleIncoming: '#121215',
+          };
+
+  const accent = deriveAccentTokens(customAccentHex ?? '', variant !== 'light');
+  if (!accent) return base;
+
+  return {
+    ...base,
+    primary: accent.primary,
+    onPrimary: accent.onPrimary,
+    primaryContainer: accent.primaryContainer,
+    onPrimaryContainer: accent.onPrimaryContainer,
+    flickBg: accent.flickBg,
+    flickText: accent.flickText,
+    bubbleOutgoing: accent.bubbleOutgoing,
+    bubbleOutgoingText: accent.bubbleOutgoingText,
+  };
+}

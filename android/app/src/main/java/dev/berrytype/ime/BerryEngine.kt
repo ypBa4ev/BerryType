@@ -2204,6 +2204,144 @@ object BerryEngine {
         return rounded.coerceIn(minSize, maxSize)
     }
 
+    data class AccentPreset(
+        val id: String,
+        val name: String,
+        val hex: String,
+        val argb: Long
+    )
+
+    val ACCENT_PRESETS = listOf(
+        AccentPreset("emerald", "Изумруд", "#00A878", 0xFF00A878L),
+        AccentPreset("sapphire", "Сапфир", "#2563EB", 0xFF2563EBL),
+        AccentPreset("cyan", "Бирюза", "#06B6D4", 0xFF06B6D4L),
+        AccentPreset("crimson", "Малина", "#E11D48", 0xFFE11D48L),
+        AccentPreset("amber", "Мандарин", "#F97316", 0xFFF97316L),
+        AccentPreset("violet", "Ультра", "#7C3AED", 0xFF7C3AEDL),
+        AccentPreset("rose", "Фуксия", "#EC4899", 0xFFEC4899L),
+        AccentPreset("gold", "Золото", "#EAB308", 0xFFEAB308L)
+    )
+
+    data class AccentPalette(
+        val primaryArgb: Long,
+        val onPrimaryArgb: Long,
+        val primaryContainerArgb: Long,
+        val onPrimaryContainerArgb: Long,
+        val flickBgArgb: Long,
+        val flickTextArgb: Long
+    )
+
+    fun normalizeAccentHex(raw: String?): String? {
+        if (raw == null) return null
+        var cleaned = raw.trim()
+        if (cleaned.isEmpty()) return null
+        if (cleaned.startsWith("#")) cleaned = cleaned.substring(1)
+        if (cleaned.length == 3 && cleaned.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }) {
+            cleaned = buildString(6) {
+                for (ch in cleaned) {
+                    append(ch)
+                    append(ch)
+                }
+            }
+        }
+        if (cleaned.length != 6 || !cleaned.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' }) {
+            return null
+        }
+        return "#" + cleaned.uppercase()
+    }
+
+    private fun parseHexToRgb(hex: String): Triple<Int, Int, Int> {
+        val value = hex.substring(1).toInt(16)
+        return Triple((value shr 16) and 0xFF, (value shr 8) and 0xFF, value and 0xFF)
+    }
+
+    private fun packArgb(r: Int, g: Int, b: Int): Long {
+        val rr = r.coerceIn(0, 255).toLong()
+        val gg = g.coerceIn(0, 255).toLong()
+        val bb = b.coerceIn(0, 255).toLong()
+        return (0xFFL shl 24) or (rr shl 16) or (gg shl 8) or bb
+    }
+
+    private fun mixRgb(a: Triple<Int, Int, Int>, b: Triple<Int, Int, Int>, t: Double): Triple<Int, Int, Int> {
+        val k = t.coerceIn(0.0, 1.0)
+        return Triple(
+            Math.round(a.first + (b.first - a.first) * k).toInt().coerceIn(0, 255),
+            Math.round(a.second + (b.second - a.second) * k).toInt().coerceIn(0, 255),
+            Math.round(a.third + (b.third - a.third) * k).toInt().coerceIn(0, 255)
+        )
+    }
+
+    private fun srgbToLinear(channel: Int): Double {
+        val c = channel / 255.0
+        return if (c <= 0.03928) c / 12.92 else java.lang.Math.pow((c + 0.055) / 1.055, 2.4)
+    }
+
+    fun relativeLuminance(argb: Long): Double {
+        val r = ((argb shr 16) and 0xFFL).toInt()
+        val g = ((argb shr 8) and 0xFFL).toInt()
+        val b = (argb and 0xFFL).toInt()
+        return 0.2126 * srgbToLinear(r) + 0.7152 * srgbToLinear(g) + 0.0722 * srgbToLinear(b)
+    }
+
+    fun contrastRatio(argbA: Long, argbB: Long): Double {
+        val lumA = relativeLuminance(argbA)
+        val lumB = relativeLuminance(argbB)
+        val light = if (lumA >= lumB) lumA else lumB
+        val dark = if (lumA >= lumB) lumB else lumA
+        return (light + 0.05) / (dark + 0.05)
+    }
+
+    private fun pickReadableOnArgb(bgArgb: Long): Long {
+        val white = 0xFFFFFFFFL
+        val dark = 0xFF111315L
+        return if (contrastRatio(bgArgb, dark) >= contrastRatio(bgArgb, white)) dark else white
+    }
+
+    fun deriveAccentPalette(rawHex: String?, isDark: Boolean): AccentPalette? {
+        val hex = normalizeAccentHex(rawHex) ?: return null
+        val base = parseHexToRgb(hex)
+        val white = Triple(255, 255, 255)
+        val black = Triple(14, 16, 20)
+
+        if (!isDark) {
+            var primaryRgb = base
+            var primaryArgb = packArgb(primaryRgb.first, primaryRgb.second, primaryRgb.third)
+            if (relativeLuminance(primaryArgb) > 0.42) {
+                primaryRgb = mixRgb(base, black, 0.34)
+                primaryArgb = packArgb(primaryRgb.first, primaryRgb.second, primaryRgb.third)
+            }
+            val onPrimary = pickReadableOnArgb(primaryArgb)
+            val contRgb = mixRgb(base, white, 0.78)
+            val onContRgb = mixRgb(base, black, 0.72)
+            return AccentPalette(
+                primaryArgb = primaryArgb,
+                onPrimaryArgb = onPrimary,
+                primaryContainerArgb = packArgb(contRgb.first, contRgb.second, contRgb.third),
+                onPrimaryContainerArgb = packArgb(onContRgb.first, onContRgb.second, onContRgb.third),
+                flickBgArgb = primaryArgb,
+                flickTextArgb = onPrimary
+            )
+        }
+
+        var primaryRgb = base
+        var primaryArgb = packArgb(primaryRgb.first, primaryRgb.second, primaryRgb.third)
+        if (relativeLuminance(primaryArgb) < 0.16) {
+            primaryRgb = mixRgb(base, white, 0.42)
+            primaryArgb = packArgb(primaryRgb.first, primaryRgb.second, primaryRgb.third)
+        }
+        val onPrimary = pickReadableOnArgb(primaryArgb)
+        val contRgb = mixRgb(base, black, 0.58)
+        val onContRgb = mixRgb(base, white, 0.8)
+        return AccentPalette(
+            primaryArgb = primaryArgb,
+            onPrimaryArgb = onPrimary,
+            primaryContainerArgb = packArgb(contRgb.first, contRgb.second, contRgb.third),
+            onPrimaryContainerArgb = packArgb(onContRgb.first, onContRgb.second, onContRgb.third),
+            flickBgArgb = primaryArgb,
+            flickTextArgb = onPrimary
+        )
+    }
+
     data class FormFactorLayout(
         val compactLandscape: Boolean,
         val splitActive: Boolean,
@@ -2427,13 +2565,16 @@ object BerryEngine {
         learned: List<String>,
         contacts: List<String>,
         shiftMode: String = "off",
-        externalWords: List<String> = emptyList()
+        externalWords: List<String> = emptyList(),
+        blockedWords: Set<String> = emptySet()
     ): String? {
         if (rawWord.length < 2) return null
         val lower = rawWord.lowercase()
+        val blocked = if (blockedWords.isEmpty()) emptySet() else blockedWords.map { it.trim().lowercase() }.toSet()
+        fun isBlocked(w: String): Boolean = blocked.isNotEmpty() && blocked.contains(w.trim().lowercase())
         val typoMap = if (isRussian) RU_TYPOS else EN_TYPOS
         val direct = typoMap[lower]
-        if (direct != null) return matchCase(rawWord, direct, shiftMode)
+        if (direct != null && !isBlocked(direct)) return matchCase(rawWord, direct, shiftMode)
 
         val index = if (isRussian) activeRuIndex else activeEnIndex
         val lexSet = index.wordSet
@@ -2443,7 +2584,7 @@ object BerryEngine {
         if (isKnownWord(rawWord, isRussian, learned, contacts, externalWords)) {
             return null
         }
-        if (converted.isNotEmpty() && (lexSet.contains(converted) ||
+        if (converted.isNotEmpty() && !isBlocked(converted) && (lexSet.contains(converted) ||
                 learned.any { it.equals(converted, ignoreCase = true) } ||
                 externalWords.any { it.equals(converted, ignoreCase = true) } ||
                 contacts.any { it.equals(converted, ignoreCase = true) })
@@ -2453,13 +2594,13 @@ object BerryEngine {
 
         if (lower.length < 3) return null
         val bucket = index.byFirstChar[lower[0]].orEmpty()
-        val isPrefix = bucket.any { it.startsWith(lower) } ||
-            learned.any { it.lowercase().startsWith(lower) } ||
-            externalWords.any { it.lowercase().startsWith(lower) } ||
-            contacts.any { it.lowercase().startsWith(lower) }
+        val isPrefix = bucket.any { !isBlocked(it) && it.startsWith(lower) } ||
+            learned.any { !isBlocked(it) && it.lowercase().startsWith(lower) } ||
+            externalWords.any { !isBlocked(it) && it.lowercase().startsWith(lower) } ||
+            contacts.any { !isBlocked(it) && it.lowercase().startsWith(lower) }
         if (isPrefix) return null
 
-        val priority = learned + externalWords + contacts
+        val priority = (learned + externalWords + contacts).filterNot { isBlocked(it) }
         val maxAllowed = if (lower.length <= 4) 1 else 2
         val lowerMask = computeWordMask(lower)
         var best: String? = null
@@ -2482,6 +2623,7 @@ object BerryEngine {
         if (bestDist > 1) {
             for (i in lexicon.indices) {
                 val cand = lexicon[i]
+                if (isBlocked(cand)) continue
                 if (abs(cand.length - lower.length) > maxAllowed) continue
                 val cm = masks[i]
                 if (Integer.bitCount(lowerMask and cm.inv()) > maxAllowed ||
@@ -2516,6 +2658,7 @@ object BerryEngine {
             if (best == null) {
                 for (i in lexicon.indices) {
                     val cand = lexicon[i]
+                    if (isBlocked(cand)) continue
                     if (cand.length < 5 || cand.length >= lower.length) continue
                     val tailLen = lower.length - cand.length
                     if (tailLen > 3) continue
@@ -2664,11 +2807,13 @@ object BerryEngine {
         contactNames: List<String> = emptyList(),
         learnedBigrams: Map<String, Map<String, Int>> = emptyMap(),
         userDictionaries: Boolean = true,
-        limit: Int = 8
+        limit: Int = 8,
+        blockedWords: Set<String> = emptySet()
     ): List<T9Candidate> {
         val cleanDigits = digits.filter { it in '2'..'9' }
         if (cleanDigits.isEmpty()) return emptyList()
 
+        val blocked = if (blockedWords.isEmpty()) emptySet() else blockedWords.map { it.trim().lowercase() }.toSet()
         val index = if (isRussian) activeRuIndex else activeEnIndex
         val prevLower = prevWord.trim().lowercase()
         val staticBigrams = (if (isRussian) RU_BIGRAMS else EN_BIGRAMS)[prevLower].orEmpty()
@@ -2682,6 +2827,7 @@ object BerryEngine {
                 capitalizeFirst(rawWord)
             } else rawWord
             val key = formatted.lowercase()
+            if (blocked.isNotEmpty() && blocked.contains(key)) return
             val prev = results[key]
             if (prev == null || score > prev.score) {
                 results[key] = T9Candidate(formatted, score, isBigram || prev?.isBigram == true)
@@ -2783,17 +2929,25 @@ object BerryEngine {
         externalWords: List<String> = emptyList(),
         contactNames: List<String> = emptyList(),
         policy: InputPolicy = InputPolicy(),
-        learnedBigrams: Map<String, Map<String, Int>> = emptyMap()
+        learnedBigrams: Map<String, Map<String, Int>> = emptyMap(),
+        blockedWords: Set<String> = emptySet()
     ): PredictionResult {
         if (!policy.allowSuggestions) {
             return PredictionResult(emptyList(), emptyMap(), null)
         }
+        val blocked = if (blockedWords.isEmpty()) emptySet() else blockedWords.map { it.trim().lowercase() }.toSet()
         val (currentWord, prevWord) = extractToken(beforeCursor)
         val lower = currentWord.lowercase()
         val prevLower = prevWord.lowercase()
-        val activeLearned = if (settings.userDictionaries && policy.allowUserDictionary) learnedWords else emptyList()
-        val activeExternal = if (settings.userDictionaries && policy.allowUserDictionary) externalWords else emptyList()
-        val activeContacts = if (settings.suggestContactNames && policy.allowUserDictionary) contactNames else emptyList()
+        val activeLearned = if (settings.userDictionaries && policy.allowUserDictionary) {
+            learnedWords.filterNot { blocked.contains(it.trim().lowercase()) }
+        } else emptyList()
+        val activeExternal = if (settings.userDictionaries && policy.allowUserDictionary) {
+            externalWords.filterNot { blocked.contains(it.trim().lowercase()) }
+        } else emptyList()
+        val activeContacts = if (settings.suggestContactNames && policy.allowUserDictionary) {
+            contactNames.filterNot { blocked.contains(it.trim().lowercase()) }
+        } else emptyList()
         val activeBgMap = if (settings.userDictionaries && policy.allowUserDictionary) {
             learnedBigrams[prevLower].orEmpty()
         } else emptyMap()
@@ -2801,18 +2955,19 @@ object BerryEngine {
         val lexicon = index.words
         val bigrams = if (isRussian) RU_BIGRAMS else EN_BIGRAMS
 
-        val rawAiFix = if (policy.allowAi) aiCorrection?.takeIf { it.isNotBlank() } else null
+        val rawAiFix = if (policy.allowAi) aiCorrection?.takeIf { it.isNotBlank() && !blocked.contains(it.trim().lowercase()) } else null
         val autocorrect = if (!policy.allowAutocorrect) {
             null
         } else if (rawAiFix != null) {
             matchCase(currentWord, rawAiFix, shiftMode)
         } else if (settings.autoCorrect && currentWord.length >= 2) {
-            correctTypo(currentWord, isRussian, activeLearned, activeContacts, shiftMode, activeExternal)
+            correctTypo(currentWord, isRussian, activeLearned, activeContacts, shiftMode, activeExternal, blocked)
         } else null
 
         val list = mutableListOf<PredictionCandidate>()
         fun add(word: String, score: Int, isAuto: Boolean = false, isEmoji: Boolean = false) {
             if (word.isBlank()) return
+            if (!isEmoji && blocked.isNotEmpty() && blocked.contains(word.trim().lowercase())) return
             if (list.any { it.word.equals(word, ignoreCase = true) }) return
             list.add(PredictionCandidate(word, score, isAuto, isEmoji))
         }
@@ -3176,9 +3331,11 @@ object BerryEngine {
         learnedWords: List<String> = emptyList(),
         externalWords: List<String> = emptyList(),
         learnedBigrams: Map<String, Map<String, Int>> = emptyMap(),
-        maxResults: Int = 4
+        maxResults: Int = 4,
+        blockedWords: Set<String> = emptySet()
     ): List<String> {
         if (points.size < 2 || keyCenters.size < 2) return emptyList()
+        val blocked = if (blockedWords.isEmpty()) emptySet() else blockedWords.map { it.trim().lowercase() }.toSet()
 
         // Estimate average nearest-neighbor spacing between rendered key centers
         var spacingSum = 0f
@@ -3244,7 +3401,7 @@ object BerryEngine {
 
         fun evalWord(rawWord: String, isLearned: Boolean, isExternal: Boolean) {
             val w = rawWord.lowercase().trim()
-            if (w.length < 2 || !seen.add(w)) return
+            if (w.length < 2 || blocked.contains(w) || !seen.add(w)) return
             val firstPos = normCenters[w[0]] ?: return
             val lastPos = normCenters[w[w.length - 1]] ?: return
             val startDist = hypot(firstPos.first - startPt.first, firstPos.second - startPt.second)
@@ -3363,34 +3520,327 @@ object BerryEngine {
         }
         return result
     }
+
+    fun ruPlural(n: Int, one: String, few: String, many: String): String {
+        val abs = kotlin.math.abs(n)
+        val mod100 = abs % 100
+        val mod10 = abs % 10
+        if (mod100 in 11..19) return many
+        if (mod10 == 1) return one
+        if (mod10 in 2..4) return few
+        return many
+    }
+
+    fun formatBackupDiffSummary(
+        metrics: List<BackupDiffMetric>,
+        changedSettingsCount: Int,
+        isMerge: Boolean
+    ): String {
+        val byKey = metrics.associateBy { it.key }
+        val parts = mutableListOf<String>()
+        fun pushDelta(key: String, one: String, few: String, many: String) {
+            val m = byKey[key] ?: return
+            when {
+                m.added > 0 -> parts.add("+${m.added} ${ruPlural(m.added, one, few, many)}")
+                m.updated > 0 -> parts.add("~${m.updated} ${ruPlural(m.updated, one, few, many)}")
+                !isMerge && m.removed > 0 -> parts.add("−${m.removed} ${ruPlural(m.removed, one, few, many)}")
+            }
+        }
+        pushDelta("learnedWords", "слово", "слова", "слов")
+        pushDelta("pinnedClipboard", "шаблон", "шаблона", "шаблонов")
+        pushDelta("textShortcuts", "сокращение", "сокращения", "сокращений")
+        pushDelta("bigrams", "биграмма", "биграммы", "биграмм")
+        pushDelta("externalDictionaries", "словарь", "словаря", "словарей")
+        pushDelta("quickPhrases", "фраза", "фразы", "фраз")
+        pushDelta("blockedWords", "скрытое слово", "скрытых слова", "скрытых слов")
+        if (changedSettingsCount > 0) {
+            parts.add("$changedSettingsCount ${ruPlural(changedSettingsCount, "настройка", "настройки", "настроек")}")
+        }
+        return if (parts.isNotEmpty()) parts.joinToString(", ") else "Без изменений"
+    }
+
+    const val AI_DEBOUNCE_AFTER_BOUNDARY_MS = 550L
+    const val AI_DEBOUNCE_INITIAL_CONTEXT_MS = 650L
+    const val AI_DEBOUNCE_WORD_PAUSE_MS = 1400L
+    const val AI_MIN_WORD_LENGTH_FOR_PAUSE = 3
+    const val AI_COOLDOWN_BASE_MS = 15_000L
+    const val AI_COOLDOWN_MAX_MS = 60_000L
+
+    private val AI_NUMERIC_ONLY_CHARS = "0123456789.,:;!?@#$%^&*()-+=/\\[]{}<>\"'«»—–• \t\n".toSet()
+    private val AI_BOUNDARY_PUNCT_CHARS = ".!?,;:)}]»\"'\n".toSet()
+
+    fun buildAiContextKey(
+        isRussian: Boolean,
+        tone: String,
+        beforeCursor: String,
+        currentWord: String
+    ): String {
+        val normBefore = beforeCursor.replace(Regex("[ \t]+"), " ").takeLast(240)
+        val normWord = currentWord.trim().lowercase().take(48)
+        val lang = if (isRussian) "ru" else "en"
+        return "$lang|$tone|$normWord|$normBefore"
+    }
+
+    fun evaluateAiPredictionGate(
+        aiEnabled: Boolean,
+        allowAi: Boolean,
+        beforeCursor: String,
+        currentWord: String,
+        isT9Layout: Boolean,
+        t9InputMode: String,
+        hasActiveT9Session: Boolean,
+        hasActiveMultitap: Boolean,
+        cooldownUntilMs: Long = 0L,
+        nowMs: Long = 0L
+    ): AiGateDecision {
+        if (!aiEnabled || !allowAi) return AiGateDecision(false, 0L, "disabled")
+        if (cooldownUntilMs > nowMs) return AiGateDecision(false, 0L, "cooldown")
+
+        if (isT9Layout) {
+            if (t9InputMode == "numpad") return AiGateDecision(false, 0L, "t9_numpad")
+            if (hasActiveT9Session) return AiGateDecision(false, 0L, "t9_composing")
+            if (hasActiveMultitap) return AiGateDecision(false, 0L, "multitap_composing")
+        }
+
+        val trimmed = beforeCursor.trim()
+        if (trimmed.isEmpty()) return AiGateDecision(false, 0L, "empty_no_context")
+
+        if (beforeCursor.endsWith(' ') || beforeCursor.endsWith('\t') || beforeCursor.endsWith('\n')) {
+            return AiGateDecision(true, AI_DEBOUNCE_AFTER_BOUNDARY_MS, "after_space")
+        }
+        if (trimmed.last() in AI_BOUNDARY_PUNCT_CHARS) {
+            return AiGateDecision(true, AI_DEBOUNCE_AFTER_BOUNDARY_MS, "after_punctuation")
+        }
+
+        val word = currentWord.trim()
+        if (word.isNotEmpty() && word.all { it in AI_NUMERIC_ONLY_CHARS }) {
+            return AiGateDecision(false, 0L, "numeric_token")
+        }
+        if (word.length < AI_MIN_WORD_LENGTH_FOR_PAUSE) {
+            return AiGateDecision(false, 0L, "mid_word")
+        }
+        if (isT9Layout) {
+            return AiGateDecision(false, 0L, "mid_word")
+        }
+        return AiGateDecision(true, AI_DEBOUNCE_WORD_PAUSE_MS, "word_pause")
+    }
+
+    fun computeRateLimitCooldownMs(consecutive429s: Int): Long {
+        val step = (consecutive429s - 1).coerceIn(0, 4)
+        var mult = 1L
+        repeat(step) { mult *= 2L }
+        return (AI_COOLDOWN_BASE_MS * mult).coerceAtMost(AI_COOLDOWN_MAX_MS)
+    }
+
+    const val DEFAULT_GEMINI_MODEL = "gemini-helium"
+    private val GEMINI_FALLBACK_ORDER = listOf("gemini-helium", "gemini-3.5-flash-lite", "gemini-4-hydrogen")
+
+    fun normalizeGeminiModelId(raw: String?): String = when (raw?.trim()) {
+        "gemini-3.5-flash-lite", "gemini-helium", "gemini-4-hydrogen" -> raw.trim()
+        "gemini-2.5-flash-lite" -> "gemini-3.5-flash-lite"
+        "gemini-2.5-flash" -> DEFAULT_GEMINI_MODEL
+        else -> DEFAULT_GEMINI_MODEL
+    }
+
+    fun getGeminiModelShortLabel(modelId: String): String = when (normalizeGeminiModelId(modelId)) {
+        "gemini-3.5-flash-lite" -> "Flash-Lite"
+        "gemini-4-hydrogen" -> "Hydrogen"
+        else -> "Helium"
+    }
+
+    fun buildGeminiModelChain(primary: String?, autoFallback: Boolean): List<String> {
+        val safePrimary = normalizeGeminiModelId(primary)
+        if (!autoFallback) return listOf(safePrimary)
+        return listOf(safePrimary) + GEMINI_FALLBACK_ORDER.filter { it != safePrimary }
+    }
+
+    fun formatGeminiModelChainLabel(primary: String?, autoFallback: Boolean): String =
+        buildGeminiModelChain(primary, autoFallback).joinToString(" → ") { getGeminiModelShortLabel(it) }
+
+    fun isFallbackableGeminiError(httpCode: Int, message: String?): Boolean {
+        if (httpCode == 429 || httpCode == 404 || httpCode == 503) return true
+        if (message.isNullOrBlank()) return false
+        return message.contains("429") ||
+            message.contains("404") ||
+            message.contains("503") ||
+            message.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
+            message.contains("NOT_FOUND", ignoreCase = true) ||
+            message.contains("UNAVAILABLE", ignoreCase = true) ||
+            message.contains("quota", ignoreCase = true)
+    }
+
+    fun normalizeTranslatorPriority(raw: String?): String = when (raw) {
+        "online_first", "offline_first", "ai_first" -> raw
+        else -> "ai_first"
+    }
+
+    fun getTranslatorProviderLabel(provider: String): String = when (provider) {
+        "ai" -> "Gemini"
+        "google_web" -> "Google"
+        "mlkit" -> "ML Kit"
+        else -> provider
+    }
+
+    fun buildTranslatorChain(
+        settings: BerrySettings,
+        aiAllowed: Boolean,
+        hasGeminiKey: Boolean
+    ): List<String> {
+        if (!settings.translatorEnabled) return emptyList()
+        val ordered = when (normalizeTranslatorPriority(settings.translatorPriority)) {
+            "online_first" -> listOf("google_web", "ai", "mlkit")
+            "offline_first" -> listOf("mlkit", "google_web", "ai")
+            else -> listOf("ai", "google_web", "mlkit")
+        }
+        val out = mutableListOf<String>()
+        for (id in ordered) {
+            when (id) {
+                "ai" -> if (settings.translatorAiEnabled && aiAllowed && hasGeminiKey) out.add("ai")
+                "google_web" -> if (settings.translatorGoogleWebEnabled) out.add("google_web")
+                "mlkit" -> if (settings.translatorMlKitEnabled) out.add("mlkit")
+            }
+        }
+        return out
+    }
+
+    fun formatTranslatorChainLabel(chain: List<String>): String =
+        if (chain.isEmpty()) "Нет активных движков"
+        else chain.joinToString(" → ") { getTranslatorProviderLabel(it) }
+
+    fun parseGoogleTranslateResponse(rawJson: String): String? {
+        return runCatching {
+            val root = JSONArray(rawJson)
+            val sentences = root.optJSONArray(0) ?: return@runCatching null
+            val sb = StringBuilder()
+            for (i in 0 until sentences.length()) {
+                val seg = sentences.optJSONArray(i) ?: continue
+                val piece = seg.optString(0, "")
+                if (piece.isNotEmpty()) sb.append(piece)
+            }
+            sb.toString().trim().ifEmpty { null }
+        }.getOrNull()
+    }
+
+    fun buildGoogleTranslateWebUrl(text: String, source: String, target: String): String {
+        val encoded = java.net.URLEncoder.encode(text.trim().take(800), "UTF-8")
+        return "https://translate.google.com/?sl=$source&tl=$target&text=$encoded&op=translate"
+    }
 }
+
+data class AiGateDecision(
+    val shouldRequest: Boolean,
+    val delayMs: Long,
+    val reason: String
+)
+
+data class BackupDiffMetric(
+    val key: String,
+    val label: String,
+    val current: Int,
+    val added: Int,
+    val removed: Int,
+    val updated: Int,
+    val result: Int
+)
+
+data class BackupDiffPreview(
+    val appVersion: String,
+    val exportedAt: String,
+    val isMerge: Boolean,
+    val metrics: List<BackupDiffMetric>,
+    val changedSettingsCount: Int,
+    val hasChanges: Boolean,
+    val shortSummary: String
+)
 
 data class AiTranslateResult(
     val translatedText: String? = null,
     val sourceLang: String = "ru",
     val targetLang: String = "en",
-    val error: String? = null
+    val error: String? = null,
+    val usedProvider: String? = null
 )
 
 data class AiPredictionResponse(
     val nextWords: List<String> = emptyList(),
     val smartCorrection: String? = null,
     val quickReplies: List<String> = emptyList(),
-    val error: String? = null
+    val error: String? = null,
+    val rateLimited: Boolean = false
 )
 
 object BerryAiClient {
-    private const val MODEL = "gemini-2.5-flash"
+    private const val CACHE_MAX_ENTRIES = 32
+    private const val CACHE_TTL_MS = 3 * 60_000L
+
+    private data class CachedPrediction(val response: AiPredictionResponse, val expiresAtMs: Long)
+
+    private val predictionCache = LinkedHashMap<String, CachedPrediction>()
+    private var cooldownUntilMs: Long = 0L
+    private var consecutive429s: Int = 0
+
+    @Synchronized
+    fun activeCooldownUntilMs(): Long = cooldownUntilMs
+
+    @Synchronized
+    fun getCachedPrediction(cacheKey: String, nowMs: Long = System.currentTimeMillis()): AiPredictionResponse? {
+        val entry = predictionCache[cacheKey] ?: return null
+        if (nowMs > entry.expiresAtMs) {
+            predictionCache.remove(cacheKey)
+            return null
+        }
+        // Refresh recency (LRU)
+        predictionCache.remove(cacheKey)
+        predictionCache[cacheKey] = entry
+        return entry.response
+    }
+
+    @Synchronized
+    private fun putCachedPrediction(cacheKey: String, response: AiPredictionResponse, nowMs: Long = System.currentTimeMillis()) {
+        predictionCache.remove(cacheKey)
+        predictionCache[cacheKey] = CachedPrediction(response, nowMs + CACHE_TTL_MS)
+        while (predictionCache.size > CACHE_MAX_ENTRIES) {
+            val firstKey = predictionCache.keys.firstOrNull() ?: break
+            predictionCache.remove(firstKey)
+        }
+    }
+
+    @Synchronized
+    private fun recordRateLimit(nowMs: Long = System.currentTimeMillis()) {
+        consecutive429s += 1
+        cooldownUntilMs = nowMs + BerryEngine.computeRateLimitCooldownMs(consecutive429s)
+    }
+
+    @Synchronized
+    private fun clearRateLimit() {
+        consecutive429s = 0
+        cooldownUntilMs = 0L
+    }
 
     suspend fun fetchPredictions(
         apiKey: String,
         beforeCursor: String,
         isRussian: Boolean,
-        tone: String
+        tone: String,
+        force: Boolean = false,
+        model: String = BerryEngine.DEFAULT_GEMINI_MODEL,
+        autoFallback: Boolean = true
     ): AiPredictionResponse = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) return@withContext AiPredictionResponse()
+        val safeModel = BerryEngine.normalizeGeminiModelId(model)
         val (curWord, _) = BerryEngine.extractToken(beforeCursor)
+        val cacheKey = BerryEngine.buildAiContextKey(isRussian, tone, beforeCursor, curWord) + "|m:$safeModel:${if (autoFallback) 1 else 0}"
+        val nowMs = System.currentTimeMillis()
+        if (!force) {
+            getCachedPrediction(cacheKey, nowMs)?.let { return@withContext it }
+        }
+        if (activeCooldownUntilMs() > nowMs) {
+            return@withContext AiPredictionResponse(
+                error = "Лимит запросов ИИ — работает локальный словарь",
+                rateLimited = true
+            )
+        }
         val langLabel = if (isRussian) "Russian" else "English"
         val toneLabel = when (tone) {
             "work" -> "polite professional"
@@ -3404,7 +3854,7 @@ object BerryAiClient {
             appendLine("Return strict JSON with keys: nextWords (array of up to 4 single words), smartCorrection (string or null), quickReplies (array of up to 2 short 2-4 word phrases).")
         }
         try {
-            val raw = callGeminiJson(cleanKey, prompt) ?: return@withContext AiPredictionResponse(error = "Нет ответа от Gemini")
+            val raw = callGeminiJson(cleanKey, prompt, safeModel, autoFallback) ?: return@withContext AiPredictionResponse(error = "Нет ответа от Gemini")
             val json = JSONObject(raw)
             val nextArr = json.optJSONArray("nextWords")
             val nextWords = mutableListOf<String>()
@@ -3423,9 +3873,19 @@ object BerryAiClient {
                 }
             }
             val sc = json.optString("smartCorrection", "").trim().ifEmpty { null }
-            AiPredictionResponse(nextWords.take(4), sc, replies.take(2), null)
+            val result = AiPredictionResponse(nextWords.take(4), sc, replies.take(2), null, false)
+            clearRateLimit()
+            putCachedPrediction(cacheKey, result)
+            result
         } catch (e: Exception) {
-            AiPredictionResponse(error = e.localizedMessage ?: "Ошибка Gemini API")
+            val msg = e.localizedMessage ?: "Ошибка Gemini API"
+            val is429 = msg.contains("429") || msg.contains("RESOURCE_EXHAUSTED", ignoreCase = true) || msg.contains("quota", ignoreCase = true)
+            if (is429) {
+                recordRateLimit()
+                AiPredictionResponse(error = "Лимит запросов ИИ — пауза, работает локальный словарь", rateLimited = true)
+            } else {
+                AiPredictionResponse(error = msg)
+            }
         }
     }
 
@@ -3433,7 +3893,9 @@ object BerryAiClient {
         apiKey: String,
         text: String,
         isRussian: Boolean,
-        tone: String
+        tone: String,
+        model: String = BerryEngine.DEFAULT_GEMINI_MODEL,
+        autoFallback: Boolean = true
     ): Pair<String?, String?> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) return@withContext null to "Добавьте Gemini API-ключ в настройках"
@@ -3447,7 +3909,7 @@ object BerryAiClient {
         }
         val prompt = "Proofread, fix typos and punctuation, and polish in $langLabel ($toneLabel). Return strict JSON {\"improvedText\": \"...\"}:\n\n\"$cleanText\""
         try {
-            val raw = callGeminiJson(cleanKey, prompt) ?: return@withContext null to "Ошибка ответа Gemini"
+            val raw = callGeminiJson(cleanKey, prompt, model, autoFallback) ?: return@withContext null to "Ошибка ответа Gemini"
             val json = JSONObject(raw)
             val improved = json.optString("improvedText", "").trim()
             if (improved.isNotEmpty()) improved to null else null to "Пустой ответ от ИИ"
@@ -3462,7 +3924,9 @@ object BerryAiClient {
         beforeCursor: String,
         isRussian: Boolean,
         tone: String,
-        contactNames: List<String> = emptyList()
+        contactNames: List<String> = emptyList(),
+        model: String = BerryEngine.DEFAULT_GEMINI_MODEL,
+        autoFallback: Boolean = true
     ): Pair<String?, String?> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         val cleanTranscript = rawTranscript.trim().take(1200)
@@ -3484,7 +3948,7 @@ object BerryAiClient {
             appendLine("Return strict JSON: {\"refinedText\": \"...\"}")
         }
         try {
-            val raw = callGeminiJson(cleanKey, prompt) ?: return@withContext null to "Ошибка ответа Gemini"
+            val raw = callGeminiJson(cleanKey, prompt, model, autoFallback) ?: return@withContext null to "Ошибка ответа Gemini"
             val refined = JSONObject(raw).optString("refinedText", "").trim()
             if (refined.isNotEmpty()) refined to null else null to null
         } catch (e: Exception) {
@@ -3498,7 +3962,9 @@ object BerryAiClient {
         beforeCursor: String,
         isRussian: Boolean,
         tone: String,
-        contactNames: List<String> = emptyList()
+        contactNames: List<String> = emptyList(),
+        model: String = BerryEngine.DEFAULT_GEMINI_MODEL,
+        autoFallback: Boolean = true
     ): Pair<String?, String?> = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         if (cleanKey.isEmpty()) return@withContext null to "Добавьте Gemini API-ключ в настройках"
@@ -3526,7 +3992,7 @@ object BerryAiClient {
                     put("data", b64Audio)
                 }))
                 .put(JSONObject().put("text", prompt))
-            val raw = callGeminiPartsJson(cleanKey, parts) ?: return@withContext null to "Нет ответа от Gemini"
+            val raw = callGeminiPartsJsonWithFallback(cleanKey, parts, model, autoFallback) ?: return@withContext null to "Нет ответа от Gemini"
             val refined = JSONObject(raw).optString("refinedText", "").trim()
             if (refined.isNotEmpty()) refined to null else null to "Речь не распознана"
         } catch (e: Exception) {
@@ -3537,7 +4003,9 @@ object BerryAiClient {
     suspend fun translateText(
         apiKey: String,
         text: String,
-        sourceLang: String = "auto"
+        sourceLang: String = "auto",
+        model: String = BerryEngine.DEFAULT_GEMINI_MODEL,
+        autoFallback: Boolean = true
     ): AiTranslateResult = withContext(Dispatchers.IO) {
         val cleanKey = apiKey.trim()
         val trimmed = text.trim()
@@ -3566,7 +4034,7 @@ object BerryAiClient {
             append(trimmed.take(1500))
         }
         try {
-            val raw = callGeminiJson(cleanKey, prompt)
+            val raw = callGeminiJson(cleanKey, prompt, model, autoFallback)
                 ?: return@withContext AiTranslateResult(
                     sourceLang = resolvedSource,
                     targetLang = resolvedTarget,
@@ -3577,7 +4045,8 @@ object BerryAiClient {
                 AiTranslateResult(
                     translatedText = translated,
                     sourceLang = resolvedSource,
-                    targetLang = resolvedTarget
+                    targetLang = resolvedTarget,
+                    usedProvider = "ai"
                 )
             } else {
                 AiTranslateResult(
@@ -3595,13 +4064,106 @@ object BerryAiClient {
         }
     }
 
-    private fun callGeminiJson(apiKey: String, prompt: String): String? {
-        val parts = JSONArray().put(JSONObject().put("text", prompt))
-        return callGeminiPartsJson(apiKey, parts)
+    suspend fun translateWithGoogleWeb(
+        text: String,
+        sourceLang: String = "auto"
+    ): AiTranslateResult = withContext(Dispatchers.IO) {
+        val trimmed = text.trim().take(800)
+        val (resolvedSource, resolvedTarget) = BerryEngine.resolveTranslatePair(trimmed, sourceLang)
+        if (trimmed.isEmpty()) {
+            return@withContext AiTranslateResult(
+                sourceLang = resolvedSource,
+                targetLang = resolvedTarget,
+                error = "Введите текст для перевода"
+            )
+        }
+        try {
+            val encoded = java.net.URLEncoder.encode(trimmed, "UTF-8")
+            val endpoint = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=$resolvedSource&tl=$resolvedTarget&dt=t&q=$encoded"
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                setRequestProperty("Accept", "application/json")
+                connectTimeout = 6000
+                readTimeout = 8000
+            }
+            val code = conn.responseCode
+            val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+                ?.bufferedReader()?.use { it.readText() }
+            if (code !in 200..299 || body.isNullOrBlank()) {
+                return@withContext AiTranslateResult(
+                    sourceLang = resolvedSource,
+                    targetLang = resolvedTarget,
+                    error = "Google Переводчик недоступен (HTTP $code)"
+                )
+            }
+            val parsed = BerryEngine.parseGoogleTranslateResponse(body)
+            if (parsed != null) {
+                AiTranslateResult(
+                    translatedText = parsed,
+                    sourceLang = resolvedSource,
+                    targetLang = resolvedTarget,
+                    usedProvider = "google_web"
+                )
+            } else {
+                AiTranslateResult(
+                    sourceLang = resolvedSource,
+                    targetLang = resolvedTarget,
+                    error = "Пустой ответ от Google Переводчика"
+                )
+            }
+        } catch (e: Exception) {
+            AiTranslateResult(
+                sourceLang = resolvedSource,
+                targetLang = resolvedTarget,
+                error = e.localizedMessage ?: "Ошибка сети Google Переводчика"
+            )
+        }
     }
 
-    private fun callGeminiPartsJson(apiKey: String, parts: JSONArray): String? {
-        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$MODEL:generateContent"
+    private fun callGeminiJson(
+        apiKey: String,
+        prompt: String,
+        model: String,
+        autoFallback: Boolean
+    ): String? {
+        val parts = JSONArray().put(JSONObject().put("text", prompt))
+        return callGeminiPartsJsonWithFallback(apiKey, parts, model, autoFallback)
+    }
+
+    private fun callGeminiPartsJsonWithFallback(
+        apiKey: String,
+        parts: JSONArray,
+        preferredModel: String,
+        autoFallback: Boolean
+    ): String? {
+        val chain = BerryEngine.buildGeminiModelChain(preferredModel, autoFallback)
+        var lastError: Exception? = null
+        for ((idx, modelId) in chain.withIndex()) {
+            try {
+                return callGeminiPartsJson(apiKey, parts, modelId)
+            } catch (e: GeminiHttpException) {
+                lastError = e
+                val hasNext = idx < chain.lastIndex
+                if (!hasNext || !BerryEngine.isFallbackableGeminiError(e.code, e.message)) {
+                    throw e
+                }
+            } catch (e: Exception) {
+                lastError = e
+                val hasNext = idx < chain.lastIndex
+                if (!hasNext || !BerryEngine.isFallbackableGeminiError(0, e.message)) {
+                    throw e
+                }
+            }
+        }
+        if (lastError != null) throw lastError
+        return null
+    }
+
+    private class GeminiHttpException(val code: Int, message: String) : RuntimeException(message)
+
+    private fun callGeminiPartsJson(apiKey: String, parts: JSONArray, modelId: String): String? {
+        val safeModel = BerryEngine.normalizeGeminiModelId(modelId)
+        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$safeModel:generateContent"
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
@@ -3614,7 +4176,6 @@ object BerryAiClient {
             put("contents", JSONArray().put(JSONObject().put("parts", parts)))
             put("generationConfig", JSONObject().apply {
                 put("responseMimeType", "application/json")
-                put("temperature", 0.25)
             })
         }
         conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
@@ -3623,7 +4184,7 @@ object BerryAiClient {
         val body = stream?.bufferedReader()?.use { it.readText() } ?: return null
         if (code !in 200..299) {
             val errMsg = runCatching { JSONObject(body).optJSONObject("error")?.optString("message") }.getOrNull()
-            throw RuntimeException(errMsg ?: "HTTP $code")
+            throw GeminiHttpException(code, errMsg ?: "HTTP $code")
         }
         val root = JSONObject(body)
         return root.optJSONArray("candidates")

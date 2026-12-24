@@ -56,8 +56,11 @@ import {
   type PendingAutocorrectUndo,
 } from './engine/keyboardSettings';
 import {
+  BLOCKED_WORDS_STORAGE_KEY,
   EXTERNAL_DICTS_STORAGE_KEY,
+  addBlockedWord,
   collectActiveExternalWords,
+  removeBlockedWord,
   type ExternalDictionary,
 } from './engine/userDictionary';
 import {
@@ -73,6 +76,13 @@ import {
   applyVoiceCommands,
   buildVoiceInsertion,
 } from './engine/voiceDictation';
+import {
+  AiContextCache,
+  buildAiContextKey,
+  computeRateLimitCooldownMs,
+  evaluateAiPredictionGate,
+  type AiPredictionSnapshot,
+} from './engine/aiRequestGate';
 import { resolveInputPolicy } from './engine/inputPolicy';
 import {
   cycleSelectionCase,
@@ -97,6 +107,7 @@ import {
   normalizeLearnedBigrams,
   queryT9Digits,
   recordBigramTransition,
+  removeWordFromBigrams,
   type LearnedBigramsMap,
   type MultitapSession,
   type T9InputMode,
@@ -111,10 +122,12 @@ import {
   applyBackupToState,
   buildBackupFilename,
   buildBackupPayload,
+  computeBackupDiff,
   parseAndValidateBackup,
   serializeBackup,
   summarizeBackup,
   type BackupCounts,
+  type BackupDiffReport,
   type BackupImportMode,
 } from './engine/backup';
 import { APP_VERSION } from './data/appVersion';
@@ -326,6 +339,13 @@ export default function App() {
     []
   );
 
+  const handleSelectMonet = useCallback((seed: MonetSeedId) => {
+    setMonetSeed(seed);
+    setSettings((prev) =>
+      prev.customAccentHex ? { ...prev, customAccentHex: '' } : prev
+    );
+  }, []);
+
   const [quickPhrasesByLang, setQuickPhrasesByLang] = useState<
     Record<LanguageCode, string[]>
   >(() => {
@@ -359,6 +379,19 @@ export default function App() {
     try {
       const raw = localStorage.getItem(LEARNED_STORAGE_KEY);
       return raw ? (JSON.parse(raw) as string[]) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [blockedWords, setBlockedWords] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(BLOCKED_WORDS_STORAGE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as unknown;
+      return Array.isArray(parsed)
+        ? parsed.filter((w): w is string => typeof w === 'string')
+        : [];
     } catch {
       return [];
     }
@@ -471,6 +504,10 @@ export default function App() {
     otp: null,
   });
   const aiAbortRef = useRef<AbortController | null>(null);
+  const aiCacheRef = useRef<AiContextCache<AiPredictionSnapshot>>(new AiContextCache());
+  const aiCooldownUntilRef = useRef<number>(0);
+  const aiConsecutive429Ref = useRef<number>(0);
+  const aiInFlightKeyRef = useRef<string | null>(null);
   const lastSpaceTapRef = useRef<number>(0);
   const pendingAutocorrectUndoRef = useRef<PendingAutocorrectUndo | null>(null);
   const voiceUndoRef = useRef<{
@@ -524,7 +561,7 @@ export default function App() {
   }, []);
 
   const palette = MONET_THEMES[monetSeed];
-  const tokens = resolveMonetTokens(monetSeed, themeMode);
+  const tokens = resolveMonetTokens(monetSeed, themeMode, settings.customAccentHex);
 
   // Sync Tailwind dark/amoled classes on <html> and persist selection
   useEffect(() => {
@@ -545,6 +582,15 @@ export default function App() {
       // ignore storage quota errors
     }
   }, [learnedWords]);
+
+  // Persist blocked words list
+  useEffect(() => {
+    try {
+      localStorage.setItem(BLOCKED_WORDS_STORAGE_KEY, JSON.stringify(blockedWords));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [blockedWords]);
 
   // Persist external dictionaries
   useEffect(() => {
@@ -699,10 +745,12 @@ export default function App() {
       activeLang: LanguageCode,
       tone: AiTone,
       incoming: string,
-      scenarioTitle: string
+      scenarioTitle: string,
+      options?: { force?: boolean }
     ) => {
       if (!aiEnabled || !inputPolicy.allowAi) {
         aiAbortRef.current?.abort();
+        aiInFlightKeyRef.current = null;
         setAiSuggestions([]);
         setQuickReplies([]);
         setAiSmartCorrection(null);
@@ -711,9 +759,43 @@ export default function App() {
         return;
       }
 
+      const now = Date.now();
+      const cacheKey = `${buildAiContextKey({
+        language: activeLang,
+        tone,
+        scenarioTitle,
+        lastIncomingMessage: incoming,
+        textBeforeCursor: currentTextBefore,
+        currentWord: activePartial,
+      })}|m:${settings.aiModel}:${settings.aiAutoFallback ? 1 : 0}`;
+
+      if (!options?.force) {
+        const cached = aiCacheRef.current.get(cacheKey, now);
+        if (cached) {
+          aiAbortRef.current?.abort();
+          aiInFlightKeyRef.current = null;
+          setAiSuggestions(cached.nextWords);
+          setQuickReplies(cached.quickReplies);
+          setAiSmartCorrection(cached.smartCorrection);
+          setAiError(null);
+          setAiLoading(false);
+          return;
+        }
+        if (aiInFlightKeyRef.current === cacheKey) {
+          return;
+        }
+      }
+
+      if (aiCooldownUntilRef.current > now) {
+        setAiLoading(false);
+        setAiError('Лимит запросов ИИ — работает локальный словарь');
+        return;
+      }
+
       aiAbortRef.current?.abort();
       const controller = new AbortController();
       aiAbortRef.current = controller;
+      aiInFlightKeyRef.current = cacheKey;
       setAiLoading(true);
       setAiError(null);
 
@@ -729,6 +811,8 @@ export default function App() {
             scenarioTitle,
             language: activeLang,
             tone,
+            model: settings.aiModel,
+            autoFallback: settings.aiAutoFallback,
           }),
         });
 
@@ -740,28 +824,58 @@ export default function App() {
         };
 
         if (!res.ok) {
-          setAiError(data.error || 'Не удалось получить ИИ-подсказку');
+          if (res.status === 429) {
+            aiConsecutive429Ref.current += 1;
+            const retryAfterSec = Number(res.headers.get('Retry-After'));
+            const waitMs =
+              Number.isFinite(retryAfterSec) && retryAfterSec > 0
+                ? Math.min(60_000, Math.round(retryAfterSec * 1000))
+                : computeRateLimitCooldownMs(aiConsecutive429Ref.current);
+            aiCooldownUntilRef.current = Date.now() + waitMs;
+            setAiError('Лимит запросов ИИ — пауза, работает локальный словарь');
+          } else {
+            setAiError(data.error || 'Не удалось получить ИИ-подсказку');
+          }
           setAiLoading(false);
           return;
         }
 
-        setAiSuggestions(data.nextWords ?? []);
-        setQuickReplies(data.quickReplies ?? []);
-        setAiSmartCorrection(data.smartCorrection ?? null);
+        aiConsecutive429Ref.current = 0;
+        aiCooldownUntilRef.current = 0;
+        const snapshot: AiPredictionSnapshot = {
+          nextWords: data.nextWords ?? [],
+          quickReplies: data.quickReplies ?? [],
+          smartCorrection: data.smartCorrection ?? null,
+        };
+        aiCacheRef.current.set(cacheKey, snapshot);
+        setAiSuggestions(snapshot.nextWords);
+        setQuickReplies(snapshot.quickReplies);
+        setAiSmartCorrection(snapshot.smartCorrection);
       } catch (err: unknown) {
         if (err instanceof Error && err.name === 'AbortError') return;
         setAiError('Нет связи с сервером ИИ — работает локальный словарь');
       } finally {
-        setAiLoading(false);
+        if (aiInFlightKeyRef.current === cacheKey) {
+          aiInFlightKeyRef.current = null;
+        }
+        if (aiAbortRef.current === controller) {
+          setAiLoading(false);
+        }
       }
     },
-    [aiEnabled, inputPolicy.allowAi]
+    [aiEnabled, inputPolicy.allowAi, settings.aiModel, settings.aiAutoFallback]
   );
 
-  // Debounced AI contextual prediction on typing pause or scenario change
+  // Smart debounced AI prediction: skips active T9/multitap/numpad typing,
+  // serves cached contexts immediately, and respects 429 cooldown backoff.
+  const isT9Layout = settings.keyboardLayoutMode === 't9';
+  const hasActiveT9Session = Boolean(t9Session && t9Session.digits.length > 0);
+  const hasActiveMultitap = Boolean(multitapState);
+
   useEffect(() => {
     if (!aiEnabled || !inputPolicy.allowAi) {
       aiAbortRef.current?.abort();
+      aiInFlightKeyRef.current = null;
       setAiSuggestions([]);
       setQuickReplies([]);
       setAiSmartCorrection(null);
@@ -769,6 +883,47 @@ export default function App() {
       setAiLoading(false);
       return;
     }
+
+    const decision = evaluateAiPredictionGate({
+      aiEnabled,
+      allowAi: inputPolicy.allowAi,
+      textBeforeCursor,
+      currentWord,
+      lastIncomingMessage,
+      isT9Layout,
+      t9InputMode,
+      hasActiveT9Session,
+      hasActiveMultitap,
+      cooldownUntilMs: aiCooldownUntilRef.current,
+    });
+
+    if (!decision.shouldRequest) {
+      aiAbortRef.current?.abort();
+      aiInFlightKeyRef.current = null;
+      setAiLoading(false);
+      return;
+    }
+
+    const cacheKey = `${buildAiContextKey({
+      language: lang,
+      tone: aiTone,
+      scenarioTitle: activeScenario.title,
+      lastIncomingMessage,
+      textBeforeCursor,
+      currentWord,
+    })}|m:${settings.aiModel}:${settings.aiAutoFallback ? 1 : 0}`;
+    const cached = aiCacheRef.current.get(cacheKey);
+    if (cached) {
+      aiAbortRef.current?.abort();
+      aiInFlightKeyRef.current = null;
+      setAiSuggestions(cached.nextWords);
+      setQuickReplies(cached.quickReplies);
+      setAiSmartCorrection(cached.smartCorrection);
+      setAiError(null);
+      setAiLoading(false);
+      return;
+    }
+
     const timer = window.setTimeout(() => {
       fetchAiPredictions(
         textBeforeCursor,
@@ -778,7 +933,7 @@ export default function App() {
         lastIncomingMessage,
         activeScenario.title
       );
-    }, 700);
+    }, decision.delayMs);
     return () => window.clearTimeout(timer);
   }, [
     aiEnabled,
@@ -789,6 +944,12 @@ export default function App() {
     aiTone,
     lastIncomingMessage,
     activeScenario.title,
+    isT9Layout,
+    t9InputMode,
+    hasActiveT9Session,
+    hasActiveMultitap,
+    settings.aiModel,
+    settings.aiAutoFallback,
     fetchAiPredictions,
   ]);
 
@@ -883,11 +1044,13 @@ export default function App() {
           : [],
       contactNames,
       learnedBigrams: activeLearnedBigrams,
+      blockedWords,
     }).candidates;
   }, [
     activeExternalWords,
     activeLearnedBigrams,
     aiSuggestions,
+    blockedWords,
     contactNames,
     draft,
     inputPolicy.allowAi,
@@ -949,10 +1112,12 @@ export default function App() {
       allowAutocorrect: inputPolicy.allowAutocorrect,
       learnedBigrams: activeLearnedBigrams,
       xt9Enabled: settings.xt9Enabled,
+      blockedWords,
     });
   }, [
     activeExternalWords,
     activeLearnedBigrams,
+    blockedWords,
     currentWord,
     prevWord,
     lang,
@@ -1001,6 +1166,7 @@ export default function App() {
   const handleAddLearnedWordManual = useCallback((word: string): boolean => {
     const clean = word.trim().toLowerCase();
     if (clean.length < 2 || clean.includes(' ')) return false;
+    setBlockedWords((prev) => removeBlockedWord(prev, clean));
     let added = false;
     setLearnedWords((prev) => {
       if (prev.includes(clean)) return prev;
@@ -1436,7 +1602,8 @@ export default function App() {
           activeLearned,
           contactNames,
           shiftMode,
-          activeExt
+          activeExt,
+          blockedWords
         );
         const fix =
           localFix ??
@@ -2240,6 +2407,32 @@ export default function App() {
     }, 2200);
   }, []);
 
+  const handleForgetWord = useCallback(
+    (word: string) => {
+      const target = word.trim().toLowerCase();
+      if (!target) return;
+      setLearnedWords((prev) => prev.filter((w) => w.toLowerCase() !== target));
+      setLearnedBigrams((prev) => removeWordFromBigrams(prev, target));
+      setBlockedWords((prev) => addBlockedWord(prev, target).next);
+      showNotice(`Слово «${target}» забыто и скрыто из подсказок`);
+    },
+    [showNotice]
+  );
+
+  const handleUnblockWord = useCallback(
+    (word: string) => {
+      const target = word.trim().toLowerCase();
+      setBlockedWords((prev) => removeBlockedWord(prev, target));
+      showNotice(`Слово «${target}» возвращено в подсказки`);
+    },
+    [showNotice]
+  );
+
+  const handleClearBlockedWords = useCallback(() => {
+    setBlockedWords([]);
+    showNotice('Список скрытых слов очищен');
+  }, [showNotice]);
+
   const handleInsertText = useCallback(
     (text: string) => {
       if (!text) return;
@@ -2392,12 +2585,12 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'berrytype-github-project-v0.0.29.zip';
+      link.download = 'berrytype-github-project-v0.0.30.zip';
       document.body.appendChild(link);
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      showNotice('Архив berrytype-github-project-v0.0.29.zip загружен');
+      showNotice('Архив berrytype-github-project-v0.0.30.zip загружен');
     } catch {
       showNotice('Не удалось сформировать ZIP-архив');
     } finally {
@@ -2421,6 +2614,7 @@ export default function App() {
       learnedWords,
       learnedBigrams,
       externalDictionaries,
+      blockedWords,
       textShortcuts,
       quickPhrases: quickPhrasesByLang,
       clipboardItems,
@@ -2441,6 +2635,7 @@ export default function App() {
   }, [
     aiEnabled,
     aiTone,
+    blockedWords,
     clipboardItems,
     externalDictionaries,
     keyboardHeight,
@@ -2457,6 +2652,59 @@ export default function App() {
     textShortcuts,
     themeMode,
   ]);
+
+  const handlePreviewBackup = useCallback(
+    (
+      rawJson: string,
+      mode: BackupImportMode
+    ): { ok: true; diff: BackupDiffReport } | { ok: false; error: string } => {
+      const parsed = parseAndValidateBackup(rawJson);
+      if (!parsed.ok) return parsed;
+      const diff = computeBackupDiff(
+        {
+          settings,
+          physicalEmulation,
+          keyboardHeight,
+          langSwitchMode,
+          soundEnabled,
+          themeMode,
+          monetSeed,
+          lang,
+          aiEnabled,
+          aiTone,
+          learnedWords,
+          learnedBigrams,
+          externalDictionaries,
+          blockedWords,
+          textShortcuts,
+          quickPhrases: quickPhrasesByLang,
+          clipboardItems,
+        },
+        parsed.backup,
+        mode
+      );
+      return { ok: true, diff };
+    },
+    [
+      aiEnabled,
+      aiTone,
+      blockedWords,
+      clipboardItems,
+      externalDictionaries,
+      keyboardHeight,
+      lang,
+      langSwitchMode,
+      learnedBigrams,
+      learnedWords,
+      monetSeed,
+      physicalEmulation,
+      quickPhrasesByLang,
+      settings,
+      soundEnabled,
+      textShortcuts,
+      themeMode,
+    ]
+  );
 
   const handleImportBackup = useCallback(
     (
@@ -2480,6 +2728,7 @@ export default function App() {
           learnedWords,
           learnedBigrams,
           externalDictionaries,
+          blockedWords,
           textShortcuts,
           quickPhrases: quickPhrasesByLang,
           clipboardItems,
@@ -2502,6 +2751,7 @@ export default function App() {
       setLearnedWords(next.learnedWords);
       setLearnedBigrams(next.learnedBigrams);
       setExternalDictionaries(next.externalDictionaries);
+      setBlockedWords(next.blockedWords ?? []);
       setTextShortcuts(next.textShortcuts);
       setQuickPhrasesByLang(next.quickPhrases);
       setClipboardItems(next.clipboardItems);
@@ -2515,6 +2765,7 @@ export default function App() {
     [
       aiEnabled,
       aiTone,
+      blockedWords,
       clipboardItems,
       externalDictionaries,
       keyboardHeight,
@@ -2730,6 +2981,8 @@ export default function App() {
           text: draft,
           language: lang,
           tone: aiTone,
+          model: settings.aiModel,
+          autoFallback: settings.aiAutoFallback,
         }),
       });
       const data = (await res.json()) as { improvedText?: string; error?: string };
@@ -2793,6 +3046,8 @@ export default function App() {
             language: lang,
             tone: aiTone,
             contactNames: contactNames.slice(0, 30),
+            model: settings.aiModel,
+            autoFallback: settings.aiAutoFallback,
           }),
         });
         if (!res.ok) return;
@@ -2838,6 +3093,8 @@ export default function App() {
       inputPolicy.allowAi,
       lang,
       lastIncomingMessage,
+      settings.aiModel,
+      settings.aiAutoFallback,
       setProgrammaticCursor,
       showNotice,
     ]
@@ -2864,6 +3121,8 @@ export default function App() {
             language: lang,
             tone: aiTone,
             contactNames: contactNames.slice(0, 30),
+            model: settings.aiModel,
+            autoFallback: settings.aiAutoFallback,
           }),
         });
         const data = (await res.json()) as { refinedText?: string; error?: string };
@@ -3764,6 +4023,8 @@ export default function App() {
                           : []
                       }
                       learnedBigrams={activeLearnedBigrams}
+                      blockedWords={blockedWords}
+                      onForgetWord={handleForgetWord}
                       onGlideCommit={handleGlideCommit}
                       onCursorMove={handleCursorMove}
                       onCursorLineMove={handleCursorLineMove}
@@ -3854,7 +4115,7 @@ export default function App() {
 
                 <StudioControls
                   monetSeed={monetSeed}
-                  onSelectMonet={setMonetSeed}
+                  onSelectMonet={handleSelectMonet}
                   darkMode={darkMode}
                   themeMode={themeMode}
                   onSelectThemeMode={setThemeMode}
@@ -3880,6 +4141,9 @@ export default function App() {
                   onToggleExternalDictionary={handleToggleExternalDictionary}
                   onRemoveExternalDictionary={handleRemoveExternalDictionary}
                   onUpdateExternalDictionaryWords={handleUpdateExternalDictionaryWords}
+                  blockedWords={blockedWords}
+                  onUnblockWord={handleUnblockWord}
+                  onClearBlocked={handleClearBlockedWords}
                   onInsertDemoText={handleInsertDemoText}
                   onTriggerAiRefresh={() =>
                     fetchAiPredictions(
@@ -3888,7 +4152,8 @@ export default function App() {
                       lang,
                       aiTone,
                       lastIncomingMessage,
-                      activeScenario.title
+                      activeScenario.title,
+                      { force: true }
                     )
                   }
                   aiLoading={aiLoading}
@@ -3909,6 +4174,7 @@ export default function App() {
                       0
                     ),
                     externalDictionariesCount: externalDictionaries.length,
+                    blockedWordsCount: blockedWords.length,
                     textShortcutsCount: textShortcuts.length,
                     pinnedClipboardCount: clipboardItems.filter((c) => c.pinned).length,
                     quickPhrasesCount:
@@ -3916,6 +4182,7 @@ export default function App() {
                       (quickPhrasesByLang.en?.length ?? 0),
                   }}
                   onExportBackup={handleExportBackup}
+                  onPreviewBackup={handlePreviewBackup}
                   onImportBackup={handleImportBackup}
                   previewOrientation={previewOrientation}
                   onChangePreviewOrientation={setPreviewOrientation}

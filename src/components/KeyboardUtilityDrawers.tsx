@@ -8,6 +8,7 @@ import {
   ChevronUp,
   Clipboard,
   Copy,
+  ExternalLink,
   Languages,
   Loader2,
   Mic,
@@ -33,6 +34,14 @@ import {
   type TranslateSourceLang,
   type TranslateTargetLang,
 } from '../engine/releaseNotes';
+import {
+  buildGoogleTranslateWebUrl,
+  buildTranslatorChain,
+  formatTranslatorChainLabel,
+  getTranslatorProviderLabel,
+  type TranslatorConfig,
+  type TranslatorProviderId,
+} from '../engine/translatorProviders';
 import type { MonetTokens } from '../theme/materialYou';
 
 export type KeyboardDrawer =
@@ -1488,6 +1497,10 @@ export const QuickSettingsDrawer: React.FC<QuickSettingsDrawerProps> = ({
 interface TranslateDrawerProps {
   tokens: MonetTokens['light'];
   initialText: string;
+  translatorConfig: TranslatorConfig;
+  aiAllowed: boolean;
+  aiModel?: string;
+  aiAutoFallback?: boolean;
   onInsertText: (text: string) => void;
   onReplaceText?: (text: string) => void;
   onClose: () => void;
@@ -1496,6 +1509,10 @@ interface TranslateDrawerProps {
 export const TranslateDrawer: React.FC<TranslateDrawerProps> = ({
   tokens,
   initialText,
+  translatorConfig,
+  aiAllowed,
+  aiModel,
+  aiAutoFallback,
   onInsertText,
   onReplaceText,
   onClose,
@@ -1505,6 +1522,7 @@ export const TranslateDrawer: React.FC<TranslateDrawerProps> = ({
   );
   const [direction, setDirection] = useState<TranslateSourceLang>('auto');
   const [resultText, setResultText] = useState<string>('');
+  const [usedProvider, setUsedProvider] = useState<TranslatorProviderId | null>(null);
   const [detectedPair, setDetectedPair] = useState<{
     source: TranslateTargetLang;
     target: TranslateTargetLang;
@@ -1512,6 +1530,12 @@ export const TranslateDrawer: React.FC<TranslateDrawerProps> = ({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+
+  const webProviders = buildTranslatorChain(translatorConfig, {
+    platform: 'web',
+    aiAllowed,
+    hasGeminiKey: true,
+  });
 
   const handleSwap = () => {
     const nextDir: TranslateSourceLang =
@@ -1537,8 +1561,17 @@ export const TranslateDrawer: React.FC<TranslateDrawerProps> = ({
       setErrorMsg('Введите текст для перевода.');
       return;
     }
+    if (webProviders.length === 0) {
+      setErrorMsg(
+        translatorConfig.translatorMlKitEnabled
+          ? 'ML Kit офлайн работает только в Android APK. Для веба включите Gemini или Google онлайн.'
+          : 'Все движки перевода отключены. Включите нужный вариант в «Расширениях».'
+      );
+      return;
+    }
     setLoading(true);
     setErrorMsg(null);
+    setUsedProvider(null);
     const pair = resolveTranslatePair(clean, direction);
     try {
       const res = await fetch('/api/translate', {
@@ -1548,12 +1581,16 @@ export const TranslateDrawer: React.FC<TranslateDrawerProps> = ({
           text: clean,
           sourceLang: direction,
           targetLang: pair.target,
+          providers: webProviders,
+          model: aiModel,
+          autoFallback: aiAutoFallback,
         }),
       });
       const data = (await res.json()) as {
         translatedText?: string;
         detectedSourceLang?: TranslateTargetLang;
         targetLang?: TranslateTargetLang;
+        usedProvider?: TranslatorProviderId;
         error?: string;
       };
       if (!res.ok || !data.translatedText) {
@@ -1561,6 +1598,7 @@ export const TranslateDrawer: React.FC<TranslateDrawerProps> = ({
         return;
       }
       setResultText(data.translatedText);
+      setUsedProvider(data.usedProvider ?? null);
       setDetectedPair({
         source: data.detectedSourceLang ?? pair.source,
         target: data.targetLang ?? pair.target,
@@ -1718,8 +1756,18 @@ export const TranslateDrawer: React.FC<TranslateDrawerProps> = ({
               {resultText}
             </p>
             {detectedPair && (
-              <span className="text-[9px] font-bold uppercase opacity-75 shrink-0">
-                {detectedPair.source}→{detectedPair.target}
+              <span className="inline-flex items-center gap-1 text-[9px] font-bold uppercase opacity-80 shrink-0">
+                {usedProvider && (
+                  <span
+                    data-testid="translate-used-provider"
+                    className="px-1 py-0.5 rounded bg-black/10 dark:bg-white/15 normal-case font-semibold"
+                  >
+                    {getTranslatorProviderLabel(usedProvider)}
+                  </span>
+                )}
+                <span>
+                  {detectedPair.source}→{detectedPair.target}
+                </span>
               </span>
             )}
           </div>
@@ -1778,10 +1826,29 @@ export const TranslateDrawer: React.FC<TranslateDrawerProps> = ({
 
       {!resultText && !errorMsg && !loading && (
         <div
-          className="text-[10px] px-1 opacity-75 leading-snug"
+          className="text-[10px] px-1 opacity-75 leading-snug flex flex-wrap items-center justify-between gap-1.5"
           style={{ color: tokens.keySubText }}
         >
-          Gemini переводит текст на лету с сохранением тона, цифр и эмодзи.
+          <span>
+            Активно: {formatTranslatorChainLabel(webProviders)}
+          </span>
+          {translatorConfig.translatorExternalIntentEnabled && sourceText.trim() && (
+            <a
+              data-testid="translate-open-google"
+              href={buildGoogleTranslateWebUrl(
+                sourceText,
+                direction,
+                resolveTranslatePair(sourceText, direction).target
+              )}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-semibold underline underline-offset-2"
+              style={{ color: tokens.primary }}
+            >
+              <ExternalLink className="w-3 h-3" aria-hidden="true" />
+              <span>Открыть в Google</span>
+            </a>
+          )}
         </div>
       )}
     </div>

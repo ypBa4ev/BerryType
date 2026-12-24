@@ -11,6 +11,10 @@
     *;
 }
 
+# Keep ML Kit on-device translation models and native wrappers
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
+
 # Preserve readable line numbers without leaking local source file paths
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile

@@ -454,4 +454,44 @@ test('externalWords enable specialized completions, autocorrect, and known-word 
   assert.equal(pred.stripSuggestions.some((s) => s.word === 'кубернетес'), true);
 });
 
+test('blockedWords suppress suggestions, flick targets, learned words, AI, and autocorrect', () => {
+  const blocked = ['привет', 'суперслово'];
+
+  assert.notEqual(correctTypo('приыет', 'ru', [], [], 'off', [], blocked), 'привет');
+  assert.notEqual(correctTypo('ghbdtn', 'ru', [], [], 'off', [], blocked), 'привет');
+
+  const pred = getFlickPredictions({
+    currentWord: 'прив',
+    prevWord: '',
+    lang: 'ru',
+    aiSuggestions: ['привет'],
+    learnedWords: ['суперслово'],
+    blockedWords: blocked,
+  });
+  assert.equal(
+    pred.stripSuggestions.some((s) => s.word.toLowerCase() === 'привет'),
+    false
+  );
+  assert.equal(
+    Object.values(pred.flickMap).some((f) => f.word.toLowerCase() === 'привет'),
+    false
+  );
+
+  const starterPred = getFlickPredictions({
+    currentWord: '',
+    prevWord: '',
+    lang: 'ru',
+    learnedWords: ['суперслово'],
+    blockedWords: blocked,
+  });
+  assert.equal(
+    starterPred.stripSuggestions.some((s) => s.word.toLowerCase() === 'привет'),
+    false
+  );
+  assert.equal(
+    starterPred.stripSuggestions.some((s) => s.word.toLowerCase() === 'суперслово'),
+    false
+  );
+});
+
 

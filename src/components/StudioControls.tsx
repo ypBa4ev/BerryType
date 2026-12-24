@@ -20,7 +20,11 @@ import type { KeyboardSettings } from '../engine/keyboardSettings';
 import type { ExternalDictionary } from '../engine/userDictionary';
 import type { TextShortcut } from '../engine/textShortcuts';
 import { BlackBerrySettingsCard } from './BlackBerrySettingsCard';
-import type { BackupCounts, BackupImportMode } from '../engine/backup';
+import type {
+  BackupCounts,
+  BackupDiffReport,
+  BackupImportMode,
+} from '../engine/backup';
 
 export type AiTone = 'casual' | 'work' | 'concise';
 
@@ -59,6 +63,9 @@ interface StudioControlsProps {
   onToggleExternalDictionary: (id: string) => void;
   onRemoveExternalDictionary: (id: string) => void;
   onUpdateExternalDictionaryWords: (id: string, words: string[]) => void;
+  blockedWords?: string[];
+  onUnblockWord?: (word: string) => void;
+  onClearBlocked?: () => void;
   onInsertDemoText: (text: string, targetLang?: LanguageCode) => void;
   onTriggerAiRefresh: () => void;
   aiLoading: boolean;
@@ -77,6 +84,10 @@ interface StudioControlsProps {
   onResetTextShortcuts: () => void;
   backupSummary: Omit<BackupCounts, 'settingsCount'>;
   onExportBackup: () => BackupCounts;
+  onPreviewBackup?: (
+    rawJson: string,
+    mode: BackupImportMode
+  ) => { ok: true; diff: BackupDiffReport } | { ok: false; error: string };
   onImportBackup: (
     rawJson: string,
     mode: BackupImportMode
@@ -113,6 +124,9 @@ export const StudioControls: React.FC<StudioControlsProps> = ({
   onToggleExternalDictionary,
   onRemoveExternalDictionary,
   onUpdateExternalDictionaryWords,
+  blockedWords = [],
+  onUnblockWord,
+  onClearBlocked,
   onInsertDemoText,
   onTriggerAiRefresh,
   aiLoading,
@@ -128,11 +142,16 @@ export const StudioControls: React.FC<StudioControlsProps> = ({
   onResetTextShortcuts,
   backupSummary,
   onExportBackup,
+  onPreviewBackup,
   onImportBackup,
   previewOrientation,
   onChangePreviewOrientation,
 }) => {
-  const activeTokens = resolveMonetTokens(monetSeed, themeMode);
+  const activeTokens = resolveMonetTokens(
+    monetSeed,
+    themeMode,
+    settings.customAccentHex
+  );
 
   return (
     <div className="flex flex-col gap-6">
@@ -211,6 +230,9 @@ export const StudioControls: React.FC<StudioControlsProps> = ({
         onToggleExternalDictionary={onToggleExternalDictionary}
         onRemoveExternalDictionary={onRemoveExternalDictionary}
         onUpdateExternalDictionaryWords={onUpdateExternalDictionaryWords}
+        blockedWords={blockedWords}
+        onUnblockWord={onUnblockWord}
+        onClearBlockedWords={onClearBlocked}
         aiEnabled={aiEnabled}
         onToggleAi={onToggleAi}
         aiTone={aiTone}
@@ -225,6 +247,7 @@ export const StudioControls: React.FC<StudioControlsProps> = ({
         onResetTextShortcuts={onResetTextShortcuts}
         backupSummary={backupSummary}
         onExportBackup={onExportBackup}
+        onPreviewBackup={onPreviewBackup}
         onImportBackup={onImportBackup}
         previewOrientation={previewOrientation}
         onChangePreviewOrientation={onChangePreviewOrientation}

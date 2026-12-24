@@ -6,7 +6,9 @@ import {
   applyBackupToState,
   buildBackupFilename,
   buildBackupPayload,
+  computeBackupDiff,
   parseAndValidateBackup,
+  ruPlural,
   serializeBackup,
   type BackupApplyState,
 } from './backup';
@@ -65,6 +67,7 @@ test('buildBackupPayload excludes unpinned clipboard items and secrets', () => {
       keySubLabelFontPercent: 90,
       keySubLabelMode: 'primary',
       keyFontBold: true,
+      customAccentHex: '#e11d48',
     },
     now: new Date('2026-12-20T09:58:00.000Z'),
   });
@@ -80,6 +83,7 @@ test('buildBackupPayload excludes unpinned clipboard items and secrets', () => {
   assert.equal(payload.settings.keySubLabelFontPercent, 90);
   assert.equal(payload.settings.keySubLabelMode, 'primary');
   assert.equal(payload.settings.keyFontBold, true);
+  assert.equal(payload.settings.customAccentHex, '#E11D48');
 
   const json = serializeBackup(payload);
   assert.equal(json.includes('Временный код 123456'), false);
@@ -130,8 +134,10 @@ test('parseAndValidateBackup clamps invalid values and strips secret keys', () =
       oneHandedMode: 'invalid',
       themeMode: 'amoled',
       monetSeed: 'obsidian',
+      customAccentHex: '#0af',
     },
     learnedWords: ['Берри', '  берри  ', 'x', 'two words'],
+    blockedWords: ['Очепятка', '  очепятка  ', 'x'],
     learnedBigrams: {
       привет: { мир: 5, bad: -1, zero: 0 },
     },
@@ -151,7 +157,9 @@ test('parseAndValidateBackup clamps invalid values and strips secret keys', () =
   assert.equal(parsed.backup.settings.oneHandedMode, undefined);
   assert.equal(parsed.backup.settings.themeMode, 'amoled');
   assert.equal(parsed.backup.settings.monetSeed, 'obsidian');
+  assert.equal(parsed.backup.settings.customAccentHex, '#00AAFF');
   assert.deepEqual(parsed.backup.learnedWords, ['берри']);
+  assert.deepEqual(parsed.backup.blockedWords, ['очепятка']);
   assert.deepEqual(parsed.backup.learnedBigrams, { привет: { мир: 5 } });
   assert.equal(parsed.backup.textShortcuts.length, 1);
   assert.equal(parsed.backup.textShortcuts[0].trigger, 'тел');
@@ -225,4 +233,83 @@ test('applyBackupToState supports both merge and replace modes while preserving 
     replaced.clipboardItems.filter((c) => !c.pinned).map((c) => c.text),
     ['Временный код 123456']
   );
+});
+
+test('computeBackupDiff accurately previews merge additions, updates, replace removals, and Russian summary', () => {
+  assert.equal(ruPlural(1, 'слово', 'слова', 'слов'), 'слово');
+  assert.equal(ruPlural(2, 'слово', 'слова', 'слов'), 'слова');
+  assert.equal(ruPlural(18, 'слово', 'слова', 'слов'), 'слов');
+  assert.equal(ruPlural(21, 'шаблон', 'шаблона', 'шаблонов'), 'шаблон');
+  assert.equal(ruPlural(3, 'шаблон', 'шаблона', 'шаблонов'), 'шаблона');
+  assert.equal(ruPlural(2, 'сокращение', 'сокращения', 'сокращений'), 'сокращения');
+
+  const current = makeBaseState();
+  const parsed = parseAndValidateBackup(
+    JSON.stringify({
+      format: BACKUP_FORMAT,
+      schemaVersion: 1,
+      appVersion: '0.0.29',
+      exportedAt: '2026-12-23T10:00:00.000Z',
+      settings: {
+        themeMode: 'amoled',
+        keyboardHeightPercent: 112,
+      },
+      learnedWords: ['привет', 'альфа', 'бета'],
+      blockedWords: ['опечатка'],
+      learnedBigrams: { привет: { алина: 5, мир: 3 } },
+      externalDictionaries: [
+        {
+          id: 'ext-2',
+          name: 'IT',
+          lang: 'en',
+          enabled: true,
+          sourceType: 'custom',
+          words: ['kotlin'],
+        },
+      ],
+      textShortcuts: [
+        { id: 'sc-1', trigger: 'почт', replacement: 'new@example.com' },
+        { id: 'sc-2', trigger: 'адр', replacement: 'ул. Мира, 1' },
+      ],
+      quickPhrases: { ru: ['Скоро буду', 'На месте'], en: ['On my way'] },
+      pinnedClipboard: ['Закреплённый шаблон 1', 'Шаблон 2', 'Шаблон 3'],
+    })
+  );
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+
+  const mergeDiff = computeBackupDiff(current, parsed.backup, 'merge');
+  assert.equal(mergeDiff.hasChanges, true);
+  assert.equal(mergeDiff.changedSettingsCount, 2);
+  const byKeyMerge = new Map(mergeDiff.metrics.map((m) => [m.key, m]));
+  assert.equal(byKeyMerge.get('learnedWords')?.added, 2);
+  assert.equal(byKeyMerge.get('learnedWords')?.removed, 0);
+  assert.equal(byKeyMerge.get('learnedWords')?.result, 4);
+  assert.equal(byKeyMerge.get('pinnedClipboard')?.added, 2);
+  assert.equal(byKeyMerge.get('pinnedClipboard')?.result, 3);
+  assert.equal(byKeyMerge.get('textShortcuts')?.added, 1);
+  assert.equal(byKeyMerge.get('textShortcuts')?.updated, 1);
+  assert.equal(byKeyMerge.get('bigrams')?.added, 1);
+  assert.equal(byKeyMerge.get('bigrams')?.updated, 1);
+  assert.equal(byKeyMerge.get('blockedWords')?.added, 1);
+  assert.equal(byKeyMerge.get('quickPhrases')?.added, 1);
+  assert.equal(byKeyMerge.get('externalDictionaries')?.added, 1);
+  assert.equal(mergeDiff.shortSummary.includes('+2 слова'), true);
+  assert.equal(mergeDiff.shortSummary.includes('+2 шаблона'), true);
+  assert.equal(mergeDiff.shortSummary.includes('+1 сокращение'), true);
+  assert.equal(mergeDiff.shortSummary.includes('2 настройки'), true);
+
+  const replaceDiff = computeBackupDiff(current, parsed.backup, 'replace');
+  const byKeyReplace = new Map(replaceDiff.metrics.map((m) => [m.key, m]));
+  assert.equal(byKeyReplace.get('learnedWords')?.removed, 1);
+  assert.equal(byKeyReplace.get('learnedWords')?.result, 3);
+  assert.equal(byKeyReplace.get('externalDictionaries')?.removed, 1);
+  assert.equal(byKeyReplace.get('externalDictionaries')?.result, 1);
+  assert.equal(byKeyReplace.get('pinnedClipboard')?.removed, 0);
+
+  // Self-export vs current state => zero changes
+  const selfPayload = buildBackupPayload({ appVersion: '0.0.29', ...current });
+  const selfDiff = computeBackupDiff(current, selfPayload, 'merge');
+  assert.equal(selfDiff.hasChanges, false);
+  assert.equal(selfDiff.shortSummary, 'Без изменений');
 });
