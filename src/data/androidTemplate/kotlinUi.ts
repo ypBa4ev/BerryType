@@ -1159,6 +1159,9 @@ private fun EditorRepeatableArrowButton(
 fun BerryClipboardDrawer(
     tokens: BerryTokens,
     items: List<ClipboardEntry>,
+    searchQuery: String = "",
+    onOpenSearch: (() -> Unit)? = null,
+    onClearSearch: (() -> Unit)? = null,
     onPasteItem: (String) -> Unit,
     onTogglePinItem: (String) -> Unit,
     onRemoveItem: (String) -> Unit,
@@ -1166,8 +1169,16 @@ fun BerryClipboardDrawer(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val pinnedItems = remember(items) { items.filter { it.pinned } }
-    val unpinnedItems = remember(items) { items.filter { !it.pinned } }
+    var filterMode by remember { mutableStateOf("all") }
+    val allUnpinnedCount = remember(items) { items.count { !it.pinned } }
+    val pinnedCount = items.size - allUnpinnedCount
+    val emailCount = remember(items) { items.count { BerryEngine.extractEmailAddress(it.text) != null } }
+    val urlCount = remember(items) { items.count { BerryEngine.isLikelyUrlEntry(it.text) } }
+    val filteredItems = remember(items, searchQuery, filterMode) {
+        BerryEngine.filterClipboardEntries(items, searchQuery, filterMode)
+    }
+    val pinnedItems = remember(filteredItems) { filteredItems.filter { it.pinned } }
+    val unpinnedItems = remember(filteredItems) { filteredItems.filter { !it.pinned } }
 
     Column(
         modifier = modifier
@@ -1208,7 +1219,7 @@ fun BerryClipboardDrawer(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (unpinnedItems.isNotEmpty()) {
+                if (allUnpinnedCount > 0) {
                     Box(
                         modifier = Modifier
                             .height(24.dp)
@@ -1240,6 +1251,91 @@ fun BerryClipboardDrawer(
             }
         }
 
+        if (items.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(26.dp)
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (onOpenSearch != null) {
+                    Row(
+                        modifier = Modifier
+                            .height(25.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(tokens.keyBg)
+                            .border(
+                                1.dp,
+                                if (searchQuery.isNotBlank()) tokens.primary else tokens.keyBorder,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .clickable { onOpenSearch() }
+                            .padding(horizontal = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Search,
+                            contentDescription = "Поиск по буферу",
+                            tint = if (searchQuery.isNotBlank()) tokens.primary else tokens.keySubText,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = if (searchQuery.isNotBlank()) searchQuery else "Поиск…",
+                            fontSize = 10.5.sp,
+                            color = if (searchQuery.isNotBlank()) tokens.keyText else tokens.keySubText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 110.dp)
+                        )
+                        if (searchQuery.isNotBlank() && onClearSearch != null) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Очистить поиск",
+                                tint = tokens.keySubText,
+                                modifier = Modifier
+                                    .size(13.dp)
+                                    .clickable { onClearSearch() }
+                            )
+                        }
+                    }
+                }
+                val chips = listOf(
+                    Triple("all", "Все", items.size),
+                    Triple("pinned", "Закреп.", pinnedCount),
+                    Triple("email", "Почта", emailCount),
+                    Triple("url", "Ссылки", urlCount)
+                )
+                chips.forEach { (id, label, count) ->
+                    val active = filterMode == id
+                    Box(
+                        modifier = Modifier
+                            .height(25.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) tokens.primaryContainer else tokens.keyBg)
+                            .border(
+                                1.dp,
+                                if (active) tokens.primary else tokens.keyBorder,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .clickable { filterMode = id }
+                            .padding(horizontal = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (id != "all" && count > 0) "$label $count" else label,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (active) tokens.onPrimaryContainer else tokens.keySubText,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
         if (items.isEmpty()) {
             Surface(
                 modifier = Modifier
@@ -1259,6 +1355,45 @@ fun BerryClipboardDrawer(
                         fontSize = 12.sp,
                         color = tokens.keySubText
                     )
+                }
+            }
+        } else if (filteredItems.isEmpty()) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                color = tokens.keyBg
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)
+                ) {
+                    Text(
+                        text = "По текущему фильтру ничего не найдено",
+                        fontSize = 12.sp,
+                        color = tokens.keySubText
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(tokens.primaryContainer)
+                            .clickable {
+                                filterMode = "all"
+                                onClearSearch?.invoke()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "Сбросить фильтр",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.onPrimaryContainer
+                        )
+                    }
                 }
             }
         } else {
@@ -1282,6 +1417,11 @@ fun BerryClipboardDrawer(
                     }
                     items(pinnedItems, key = { entry -> "pin-" + entry.text }) { entry ->
                         val hasVars = BerryEngine.hasTemplateVariables(entry.text)
+                        val isMailto = BerryEngine.isMailtoUri(entry.text)
+                        val emailAddr = BerryEngine.extractEmailAddress(entry.text)
+                        val mailtoUri = emailAddr?.let { BerryEngine.buildMailtoUri(entry.text) }
+                        val displayText = if (isMailto && emailAddr != null) emailAddr else entry.text
+                        val primaryPasteText = if (isMailto && emailAddr != null) emailAddr else entry.text
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1292,19 +1432,37 @@ fun BerryClipboardDrawer(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onPasteItem(entry.text) }
+                                    .clickable { onPasteItem(primaryPasteText) }
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    text = entry.text,
+                                    text = displayText,
                                     fontSize = 12.sp,
                                     color = tokens.keyText,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
+                                if (mailtoUri != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(tokens.keyBg)
+                                            .border(0.5.dp, tokens.keyBorder, RoundedCornerShape(6.dp))
+                                            .clickable { onPasteItem(mailtoUri) }
+                                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "mailto:",
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tokens.primary
+                                        )
+                                    }
+                                }
                                 if (hasVars) {
                                     Box(
                                         modifier = Modifier
@@ -1355,6 +1513,11 @@ fun BerryClipboardDrawer(
                         )
                     }
                     items(unpinnedItems, key = { entry -> "hist-" + entry.text }) { entry ->
+                        val isMailto = BerryEngine.isMailtoUri(entry.text)
+                        val emailAddr = BerryEngine.extractEmailAddress(entry.text)
+                        val mailtoUri = emailAddr?.let { BerryEngine.buildMailtoUri(entry.text) }
+                        val displayText = if (isMailto && emailAddr != null) emailAddr else entry.text
+                        val primaryPasteText = if (isMailto && emailAddr != null) emailAddr else entry.text
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(11.dp),
@@ -1363,18 +1526,37 @@ fun BerryClipboardDrawer(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onPasteItem(entry.text) }
+                                    .clickable { onPasteItem(primaryPasteText) }
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    text = entry.text,
+                                    text = displayText,
                                     fontSize = 12.sp,
                                     color = tokens.keyText,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
+                                if (mailtoUri != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(tokens.stripBg)
+                                            .border(0.5.dp, tokens.keyBorder, RoundedCornerShape(6.dp))
+                                            .clickable { onPasteItem(mailtoUri) }
+                                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "mailto:",
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tokens.primary
+                                        )
+                                    }
+                                }
                                 Box(
                                     modifier = Modifier
                                         .size(26.dp)
@@ -2675,6 +2857,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     private var serviceAudioRecord: AudioRecord? = null
     private var primaryClipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
     @Volatile private var lastCapturedClip: String? = null
+    private var quickPasteClip by mutableStateOf<QuickPasteClip?>(null)
+    @Volatile private var dismissedQuickPasteKey: String? = null
     @Volatile private var audioCaptureActive: Boolean = false
     private var inputComposeView: AbstractComposeView? = null
 
@@ -2704,9 +2888,56 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             ?.trim()
             .orEmpty()
         if (raw.isEmpty() || raw == lastCapturedClip) return false
+        val activeSettings = BerryPrefs.loadSettings(this)
+        if (activeSettings.clipboardFilterSensitive && BerryEngine.detectSensitiveClipboardKind(raw) != null) {
+            lastCapturedClip = raw
+            return false
+        }
         lastCapturedClip = raw
         BerryPrefs.pushClipboardItem(this, raw)
         return true
+    }
+
+    private fun captureQuickPasteClip(cm: ClipboardManager?, fromListener: Boolean) {
+        val manager = cm ?: return
+        val policy = BerryEngine.resolveInputPolicy(activeEditorInfo)
+        if (policy.fieldKind == "password" || policy.isIncognito) {
+            quickPasteClip = null
+            return
+        }
+        val clip = runCatching { manager.primaryClip }.getOrNull() ?: return
+        if (isClipSensitive(clip)) {
+            quickPasteClip = null
+            return
+        }
+        val raw = clip.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)
+            ?.coerceToText(this)
+            ?.toString()
+            ?.trim()
+            .orEmpty()
+        if (raw.isEmpty()) return
+        val nowMs = System.currentTimeMillis()
+        val clipTs = clip.description?.timestamp ?: 0L
+        val effectiveTs = if (clipTs > 0L) clipTs else if (fromListener) nowMs else 0L
+        if (!BerryEngine.isQuickPasteFresh(effectiveTs, nowMs)) {
+            val existing = quickPasteClip
+            if (existing != null && !BerryEngine.isQuickPasteFresh(existing.copiedAt, nowMs)) {
+                quickPasteClip = null
+            }
+            return
+        }
+        val key = "$effectiveTs:$raw"
+        if (key == dismissedQuickPasteKey) return
+        val next = BerryEngine.createQuickPasteClip(raw, effectiveTs) ?: return
+        quickPasteClip = next
+    }
+
+    private fun dismissQuickPaste(clip: QuickPasteClip?) {
+        if (clip != null) {
+            dismissedQuickPasteKey = "\${clip.copiedAt}:\${clip.text}"
+        }
+        quickPasteClip = null
     }
 
     private fun releaseServiceVoiceHardware() {
@@ -2767,6 +2998,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         if (cm != null && primaryClipListener == null) {
             val listener = ClipboardManager.OnPrimaryClipChangedListener {
+                captureQuickPasteClip(cm, fromListener = true)
                 if (tryCapturePrimaryClip(cm)) {
                     reloadTick++
                 }
@@ -2779,6 +3011,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         activeEditorInfo = attribute
+        captureQuickPasteClip(getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager, fromListener = false)
         inputSessionToken++
         reloadTick++
     }
@@ -2787,6 +3020,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         super.onStartInputView(info, restarting)
         activeEditorInfo = info
         ensureImeResumed()
+        captureQuickPasteClip(getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager, fromListener = false)
         inputSessionToken++
         reloadTick++
         syncWindowLayoutPass()
@@ -2800,6 +3034,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     override fun onWindowShown() {
         super.onWindowShown()
         ensureImeResumed()
+        captureQuickPasteClip(getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager, fromListener = false)
         reloadTick++
         syncWindowLayoutPass()
     }
@@ -2945,6 +3180,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 var activeDrawer by remember { mutableStateOf("none") } // "none" | "voice" | "emoji" | "translate" | "settings" | "editor" | "clipboard"
                 var emojiSearchMode by remember { mutableStateOf(false) }
                 var emojiSearchQuery by remember { mutableStateOf("") }
+                var clipboardSearchMode by remember { mutableStateOf(false) }
+                var clipboardSearchQuery by remember { mutableStateOf("") }
                 var extensionPanel by remember { mutableStateOf("keys") } // "keys" | "numpad" | "phrases"
                 var pressedKeyId by remember { mutableStateOf<String?>(null) }
                 var popupKey by remember { mutableStateOf<KeyDef?>(null) }
@@ -3055,6 +3292,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     lastT9PunctMs = 0L
                     emojiSearchMode = false
                     emojiSearchQuery = ""
+                    clipboardSearchMode = false
+                    clipboardSearchQuery = ""
                     if (settings.swipeExtensionsEnabled) {
                         if (inputPolicy.preferNumpad) {
                             extensionPanel = "numpad"
@@ -3494,6 +3733,12 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                         emojiSearchQuery += firstCh
                         return
                     }
+                    if (clipboardSearchMode) {
+                        val keySpec = BerryEngine.getT9Keypad(settings.isRussian).find { it.digit == digit }
+                        val firstCh = keySpec?.letters?.firstOrNull()?.toString() ?: digit
+                        clipboardSearchQuery += firstCh
+                        return
+                    }
                     if (t9InputMode == "multitap") {
                         handleMultitapDigitTap(digit)
                         return
@@ -3533,6 +3778,10 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     val ic = currentInputConnection ?: return
                     if (emojiSearchMode) {
                         emojiSearchQuery += "."
+                        return
+                    }
+                    if (clipboardSearchMode) {
+                        clipboardSearchQuery += "."
                         return
                     }
                     commitMultitapPending()
@@ -3752,6 +4001,10 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                         emojiSearchQuery = emojiSearchQuery.replace(Regex("\\\\S+\\\\s*$"), "")
                         return
                     }
+                    if (clipboardSearchMode) {
+                        clipboardSearchQuery = clipboardSearchQuery.replace(Regex("\\\\S+\\\\s*$"), "")
+                        return
+                    }
                     lastSpaceTapMs = 0L
                     pendingAutocorrectUndo = null
                     suppressedAutocorrectWord = null
@@ -3782,6 +4035,9 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 LaunchedEffect(activeDrawer) {
                     if (activeDrawer != "none" && emojiSearchMode) {
                         emojiSearchMode = false
+                    }
+                    if (activeDrawer != "none" && clipboardSearchMode) {
+                        clipboardSearchMode = false
                     }
                     if (activeDrawer != "voice") {
                         audioCaptureActive = false
@@ -4119,6 +4375,15 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                         }
                         return
                     }
+                    if (clipboardSearchMode) {
+                        if (clipboardSearchQuery.isNotEmpty()) {
+                            clipboardSearchQuery = clipboardSearchQuery.dropLast(1)
+                        } else {
+                            clipboardSearchMode = false
+                            activeDrawer = "clipboard"
+                        }
+                        return
+                    }
                     if (multitapDigit.isNotEmpty()) {
                         multitapCommitJob?.cancel()
                         multitapCommitJob = null
@@ -4184,6 +4449,10 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 fun handleSpace() {
                     if (emojiSearchMode) {
                         emojiSearchQuery += " "
+                        return
+                    }
+                    if (clipboardSearchMode) {
+                        clipboardSearchQuery += " "
                         return
                     }
                     if (multitapDigit.isNotEmpty()) {
@@ -4299,6 +4568,11 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                 if (shiftMode == "once") shiftMode = "off"
                                 return
                             }
+                            if (clipboardSearchMode) {
+                                clipboardSearchQuery += ch
+                                if (shiftMode == "once") shiftMode = "off"
+                                return
+                            }
                             val ic = currentInputConnection
                             if (ic != null) {
                                 val selectedText = ic.getSelectedText(0)?.toString() ?: ""
@@ -4402,6 +4676,11 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                             if (emojiSearchMode) {
                                 emojiSearchMode = false
                                 activeDrawer = "emoji"
+                                return
+                            }
+                            if (clipboardSearchMode) {
+                                clipboardSearchMode = false
+                                activeDrawer = "clipboard"
                                 return
                             }
                             clearT9Composing(commitCurrent = true)
@@ -4627,14 +4906,72 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
+                            val activeQuickPaste = quickPasteClip
+                            LaunchedEffect(activeQuickPaste) {
+                                if (activeQuickPaste != null) {
+                                    val remaining = BerryEngine.getQuickPasteRemainingMs(
+                                        activeQuickPaste.copiedAt,
+                                        System.currentTimeMillis()
+                                    )
+                                    if (remaining <= 0L) {
+                                        quickPasteClip = null
+                                    } else {
+                                        delay(remaining)
+                                        if (quickPasteClip == activeQuickPaste) {
+                                            quickPasteClip = null
+                                        }
+                                    }
+                                }
+                            }
+                            val isMidWordForQuickPaste = remember(beforeCursorSnapshot) {
+                                BerryEngine.extractToken(beforeCursorSnapshot).first.isNotBlank()
+                            }
+
                             // 2. Compact Material You Suggestion Strip OR Live Emoji Search Results Strip
                             BerrySuggestionStrip(
                                 tokens = tokens,
                                 metrics = metrics,
                                 settings = settings,
                                 inputPolicy = inputPolicy,
+                                quickPasteClip = activeQuickPaste,
+                                isMidWord = isMidWordForQuickPaste,
+                                onAcceptQuickPaste = { clip ->
+                                    emitFeedback(settings, isFlick = true, hostView = hostView)
+                                    lastSpaceTapMs = 0L
+                                    currentInputConnection?.commitText(clip.text, 1)
+                                    refreshContext(beforeCursorSnapshot + clip.text)
+                                    dismissQuickPaste(clip)
+                                },
+                                onDismissQuickPaste = { clip ->
+                                    emitFeedback(settings, hostView = hostView)
+                                    dismissQuickPaste(clip)
+                                },
                                 emojiSearchMode = emojiSearchMode,
                                 emojiSearchQuery = emojiSearchQuery,
+                                clipboardSearchMode = clipboardSearchMode,
+                                clipboardSearchQuery = clipboardSearchQuery,
+                                clipboardItems = clipboardItems,
+                                onCloseClipboardSearch = {
+                                    emitFeedback(settings, hostView = hostView)
+                                    clipboardSearchMode = false
+                                    activeDrawer = "clipboard"
+                                },
+                                onClearClipboardSearch = {
+                                    emitFeedback(settings, hostView = hostView)
+                                    clipboardSearchQuery = ""
+                                },
+                                onPickClipboardSearchItem = { clip ->
+                                    lastSpaceTapMs = 0L
+                                    emitFeedback(settings, isFlick = true, hostView = hostView)
+                                    val isPinned = clipboardItems.any { it.text == clip && it.pinned }
+                                    val resolved = if (isPinned) {
+                                        BerryEngine.expandClipboardTemplate(clip, System.currentTimeMillis(), settings.isRussian)
+                                    } else clip
+                                    currentInputConnection?.commitText(resolved, 1)
+                                    clipboardSearchMode = false
+                                    clipboardSearchQuery = ""
+                                    refreshContext(beforeCursorSnapshot + resolved)
+                                },
                                 recentEmojis = recentEmojis,
                                 t9InputMode = t9InputMode,
                                 isSymbols = isSymbols,
@@ -4877,8 +5214,10 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                             if (inputPolicy.allowClipboardRecord) {
                                                 if (tryCapturePrimaryClip(clipboardManager)) {
                                                     clipboardItems = BerryPrefs.loadClipboardEntries(context)
+                                                    flashBanner("Скопировано")
+                                                } else {
+                                                    flashBanner("Скопировано (без сохранения в историю)")
                                                 }
-                                                flashBanner("Скопировано")
                                             } else {
                                                 flashBanner("Скопировано (без сохранения в историю)")
                                             }
@@ -4902,6 +5241,17 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                     activeDrawer == "clipboard" -> BerryClipboardDrawer(
                                         tokens = tokens,
                                         items = clipboardItems,
+                                        searchQuery = clipboardSearchQuery,
+                                        onOpenSearch = {
+                                            emitFeedback(settings, hostView = hostView)
+                                            emojiSearchMode = false
+                                            clipboardSearchMode = true
+                                            activeDrawer = "none"
+                                        },
+                                        onClearSearch = {
+                                            emitFeedback(settings, hostView = hostView)
+                                            clipboardSearchQuery = ""
+                                        },
                                         onPasteItem = { clip ->
                                             lastSpaceTapMs = 0L
                                             emitFeedback(settings, isFlick = true)
@@ -6286,8 +6636,18 @@ private fun BerrySuggestionStrip(
     metrics: BerryMetrics,
     settings: BerrySettings,
     inputPolicy: InputPolicy,
+    quickPasteClip: QuickPasteClip? = null,
+    isMidWord: Boolean = false,
+    onAcceptQuickPaste: ((QuickPasteClip) -> Unit)? = null,
+    onDismissQuickPaste: ((QuickPasteClip) -> Unit)? = null,
     emojiSearchMode: Boolean,
     emojiSearchQuery: String,
+    clipboardSearchMode: Boolean = false,
+    clipboardSearchQuery: String = "",
+    clipboardItems: List<ClipboardEntry> = emptyList(),
+    onCloseClipboardSearch: (() -> Unit)? = null,
+    onClearClipboardSearch: (() -> Unit)? = null,
+    onPickClipboardSearchItem: ((String) -> Unit)? = null,
     recentEmojis: List<String>,
     t9InputMode: String,
     isSymbols: Boolean,
@@ -6405,6 +6765,109 @@ private fun BerrySuggestionStrip(
                 }
             }
         }
+    } else if (clipboardSearchMode) {
+        val matchedClips = remember(clipboardItems, clipboardSearchQuery) {
+            BerryEngine.filterClipboardEntries(clipboardItems, clipboardSearchQuery, "all")
+        }
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tokens.stripBg)
+                    .border(1.dp, tokens.primary.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onCloseClipboardSearch?.invoke() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "К буферу", tint = tokens.keyText, modifier = Modifier.size(14.dp))
+                }
+                Icon(Icons.Rounded.Search, null, tint = tokens.primary, modifier = Modifier.size(14.dp))
+                Text(
+                    text = if (clipboardSearchQuery.isNotEmpty()) clipboardSearchQuery else "Поиск по буферу или mailto…",
+                    fontSize = 12.sp,
+                    fontWeight = if (clipboardSearchQuery.isNotEmpty()) FontWeight.Medium else FontWeight.Normal,
+                    color = if (clipboardSearchQuery.isNotEmpty()) tokens.keyText else tokens.keySubText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (clipboardSearchQuery.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onClearClipboardSearch?.invoke() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Close, "Очистить поиск", tint = tokens.keySubText, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(metrics.stripHeight)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tokens.stripBg)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (matchedClips.isEmpty()) {
+                    item(key = "no-clip") {
+                        Text(
+                            text = "Ничего не найдено по «$clipboardSearchQuery»",
+                            fontSize = 11.sp,
+                            color = tokens.keySubText,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+                    }
+                } else {
+                    items(matchedClips, key = { entry -> "csrch-" + entry.text }) { entry ->
+                        val isMailto = BerryEngine.isMailtoUri(entry.text)
+                        val emailAddr = BerryEngine.extractEmailAddress(entry.text)
+                        val pasteValue = if (isMailto && emailAddr != null) emailAddr else entry.text
+                        val label = if (isMailto && emailAddr != null) emailAddr else entry.text.replace("\\n", " ")
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (entry.pinned) tokens.primaryContainer else tokens.keyBg)
+                                .border(
+                                    0.5.dp,
+                                    if (entry.pinned) tokens.primary.copy(alpha = 0.35f) else tokens.keyBorder,
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .clickable { onPickClipboardSearchItem?.invoke(pasteValue) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (entry.pinned) tokens.onPrimaryContainer else tokens.keyText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 170.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
     } else {
         Row(
             modifier = Modifier
@@ -6446,6 +6909,97 @@ private fun BerrySuggestionStrip(
                     )
                 }
             }
+            val showQuickPasteChip = quickPasteClip != null &&
+                onAcceptQuickPaste != null &&
+                BerryEngine.isQuickPasteFresh(quickPasteClip.copiedAt, System.currentTimeMillis()) &&
+                !isMidWord &&
+                t9Digits.isEmpty() &&
+                multitapCycleChars.isEmpty() &&
+                !glideActive &&
+                glidePostCandidates.size <= 1 &&
+                pendingForgetWord == null &&
+                BerryEngine.canShowQuickPasteInField(
+                    fieldKind = inputPolicy.fieldKind,
+                    isIncognito = inputPolicy.isIncognito,
+                    clipKind = quickPasteClip.kind
+                )
+            if (showQuickPasteChip && quickPasteClip != null && onAcceptQuickPaste != null) {
+                val chipLabel = remember(quickPasteClip.text, quickPasteClip.kind) {
+                    BerryEngine.formatQuickPasteChipLabel(quickPasteClip.text, quickPasteClip.kind)
+                }
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(tokens.primaryContainer)
+                            .border(0.5.dp, tokens.primary.copy(alpha = 0.25f), RoundedCornerShape(8.dp)),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clickable { onAcceptQuickPaste(quickPasteClip) }
+                                .padding(start = 7.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentPaste,
+                                contentDescription = "Быстрая вставка",
+                                tint = tokens.onPrimaryContainer,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = chipLabel,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 200.dp)
+                            )
+                        }
+                        if (onDismissQuickPaste != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clickable { onDismissQuickPaste(quickPasteClip) }
+                                    .padding(horizontal = 5.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Скрыть",
+                                    tint = tokens.onPrimaryContainer.copy(alpha = 0.78f),
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (!inputPolicy.allowSuggestions && inputPolicy.fieldKind == "otp") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = tokens.primary,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = "OTP",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = tokens.primary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            } else {
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -6697,6 +7251,7 @@ private fun BerrySuggestionStrip(
                         }
                     }
                 }
+            }
             }
 
             if (pendingForgetWord == null && aiLoading && inputPolicy.allowAi) {
@@ -8161,6 +8716,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -9369,7 +9925,12 @@ class MainActivity : ComponentActivity() {
                                             fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
                                             FilterChip(
                                                 selected = dictSubTab == 0,
                                                 onClick = { dictSubTab = 0 },
@@ -9886,6 +10447,14 @@ class MainActivity : ComponentActivity() {
                                                             }
                                                         }
                                                     }
+                                                    if (filteredBlocked.size > 60) {
+                                                        Text(
+                                                            text = "Показаны первые 60 из \${filteredBlocked.size}. Уточните поиск.",
+                                                            fontSize = 11.sp,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -9987,6 +10556,25 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             },
                                             modifier = Modifier.fillMaxWidth()
+                                        )
+
+                                        val keyStorageStatus = remember(settings.geminiApiKey) {
+                                            BerryPrefs.getGeminiKeyStorageStatus(context)
+                                        }
+                                        val keyStorageHint = when (keyStorageStatus) {
+                                            "encrypted" -> "Ключ зашифрован локально (Android Keystore, AES-256-GCM)"
+                                            "legacy" -> "Ожидает шифрования в Android Keystore — сохраните ключ повторно"
+                                            "error" -> "Не удалось зашифровать ключ через Android Keystore — введите его заново"
+                                            else -> "После ввода ключ шифруется локально (Android Keystore, AES-256-GCM) и не попадает в резервные копии"
+                                        }
+                                        Text(
+                                            text = keyStorageHint,
+                                            fontSize = 10.sp,
+                                            color = if (keyStorageStatus == "error") {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
                                         )
 
                                         Row(
@@ -10923,6 +11511,45 @@ private fun SettingsExtensionsTab(
             }
         }
     }
+
+    HorizontalDivider()
+
+    val clipContext = LocalContext.current
+    SettingSwitchRow(
+        "Не запоминать коды и номера карт",
+        "Пропускает одноразовые 2FA/SMS-коды и номера карт при копировании",
+        settings.clipboardFilterSensitive
+    ) { onUpdate(settings.copy(clipboardFilterSensitive = it)) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "Автоочистка незакреплённого буфера",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            BerryEngine.CLIPBOARD_TTL_HOURS_OPTIONS.forEach { hours ->
+                FilterChip(
+                    selected = BerryEngine.normalizeClipboardTtlHours(settings.clipboardTtlHours) == hours,
+                    onClick = {
+                        onUpdate(settings.copy(clipboardTtlHours = hours))
+                        BerryPrefs.pruneClipboardHistoryNow(clipContext)
+                    },
+                    label = { Text(BerryEngine.formatClipboardTtlLabel(hours), fontSize = 11.sp) }
+                )
+            }
+        }
+        Text(
+            text = "Закреплённые шаблоны хранятся бессрочно и не удаляются автоматически.",
+            fontSize = 10.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
 }
 
 @Composable
@@ -11052,60 +11679,158 @@ private fun SettingsThemesTab(
                 }
             }
 
-            BerryEngine.ACCENT_PRESETS.chunked(4).forEach { rowPresets ->
+            val mPrimary = MaterialTheme.colorScheme.primary
+            val effectiveAccentArgb: Long = activeAccentHex?.let { norm ->
+                val clean = norm.removePrefix("#").toLongOrNull(16) ?: 0x00A878L
+                0xFF000000L or clean
+            } ?: (
+                0xFF000000L or
+                    ((mPrimary.red * 255f).roundToInt().toLong() shl 16) or
+                    ((mPrimary.green * 255f).roundToInt().toLong() shl 8) or
+                    (mPrimary.blue * 255f).roundToInt().toLong()
+            )
+            val (accentHue, accentSatRaw, accentLightRaw) = BerryEngine.argbToHsl(effectiveAccentArgb)
+            val sliderSat = if (accentSatRaw < 12f) 90f else accentSatRaw
+            val sliderLight = accentLightRaw.coerceIn(15f, 92f)
+            val hueBrush = Brush.horizontalGradient(
+                listOf(
+                    Color(0xFFFF0000),
+                    Color(0xFFFFFF00),
+                    Color(0xFF00FF00),
+                    Color(0xFF00FFFF),
+                    Color(0xFF0000FF),
+                    Color(0xFFFF00FF),
+                    Color(0xFFFF0000)
+                )
+            )
+            val lightBrush = Brush.horizontalGradient(
+                listOf(
+                    Color(BerryEngine.hslToArgb(accentHue, sliderSat, 15f).toInt()),
+                    Color(BerryEngine.hslToArgb(accentHue, sliderSat, 50f).toInt()),
+                    Color(BerryEngine.hslToArgb(accentHue, sliderSat, 92f).toInt())
+                )
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    rowPresets.forEach { preset ->
-                        val isSelected = activeAccentHex == preset.hex
-                        val swatchColor = Color(preset.argb.toInt())
-                        val onSwatch = if (BerryEngine.contrastRatio(preset.argb, 0xFF111315L) >= BerryEngine.contrastRatio(preset.argb, 0xFFFFFFFFL)) {
-                            Color(0xFF111315)
-                        } else {
-                            Color.White
-                        }
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .border(
-                                    width = if (isSelected) 2.dp else 1.dp,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                .background(
-                                    if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent
-                                )
-                                .clickable {
-                                    accentHexInput = preset.hex
-                                    accentHexError = false
-                                    onUpdate(settings.copy(customAccentHex = preset.hex))
-                                }
-                                .padding(vertical = 6.dp, horizontal = 2.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .background(swatchColor),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = onSwatch,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
-                            }
-                            Text(text = preset.name, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                    Text("Оттенок", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("\${accentHue.roundToInt()}°", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(34.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(12.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(hueBrush)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
+                    )
+                    Slider(
+                        value = accentHue,
+                        onValueChange = { nextHue ->
+                            val nextHex = BerryEngine.hslToHex(nextHue, sliderSat, sliderLight)
+                            accentHexInput = nextHex
+                            accentHexError = false
+                            onUpdate(settings.copy(customAccentHex = nextHex))
+                        },
+                        valueRange = 0f..360f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color(BerryEngine.hslToArgb(accentHue, sliderSat, sliderLight).toInt()),
+                            activeTrackColor = Color.Transparent,
+                            inactiveTrackColor = Color.Transparent
+                        )
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Яркость", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("\${sliderLight.roundToInt()}%", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(34.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(12.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(lightBrush)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
+                    )
+                    Slider(
+                        value = sliderLight,
+                        onValueChange = { nextLight ->
+                            val nextHex = BerryEngine.hslToHex(accentHue, sliderSat, nextLight)
+                            accentHexInput = nextHex
+                            accentHexError = false
+                            onUpdate(settings.copy(customAccentHex = nextHex))
+                        },
+                        valueRange = 15f..92f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color(BerryEngine.hslToArgb(accentHue, sliderSat, sliderLight).toInt()),
+                            activeTrackColor = Color.Transparent,
+                            inactiveTrackColor = Color.Transparent
+                        )
+                    )
+                }
+            }
+
+            val previewBg = MaterialTheme.colorScheme.primary
+            val previewFg = MaterialTheme.colorScheme.onPrimary
+            val previewBgArgb = 0xFF000000L or ((previewBg.red * 255f).roundToInt().toLong() shl 16) or ((previewBg.green * 255f).roundToInt().toLong() shl 8) or (previewBg.blue * 255f).roundToInt().toLong()
+            val previewFgArgb = 0xFF000000L or ((previewFg.red * 255f).roundToInt().toLong() shl 16) or ((previewFg.green * 255f).roundToInt().toLong() shl 8) or (previewFg.blue * 255f).roundToInt().toLong()
+            val previewRatio = BerryEngine.contrastRatio(previewBgArgb, previewFgArgb)
+            val usesDarkOnPrimary = BerryEngine.contrastRatio(previewFgArgb, 0xFF000000L) < 2.2
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(previewBg)
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = if (activeAccentHex != null) "Свой акцент" else "Monet",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = previewFg
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "Подсказка",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
                     }
                 }
+                Text(
+                    text = String.format(java.util.Locale.US, "WCAG %.1f:1 · %s", previewRatio, if (usesDarkOnPrimary) "автоподбор: тёмный текст" else "автоподбор: светлый текст"),
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             Row(

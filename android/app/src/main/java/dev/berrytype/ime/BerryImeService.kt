@@ -122,6 +122,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     private var serviceAudioRecord: AudioRecord? = null
     private var primaryClipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
     @Volatile private var lastCapturedClip: String? = null
+    private var quickPasteClip by mutableStateOf<QuickPasteClip?>(null)
+    @Volatile private var dismissedQuickPasteKey: String? = null
     @Volatile private var audioCaptureActive: Boolean = false
     private var inputComposeView: AbstractComposeView? = null
 
@@ -151,9 +153,56 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             ?.trim()
             .orEmpty()
         if (raw.isEmpty() || raw == lastCapturedClip) return false
+        val activeSettings = BerryPrefs.loadSettings(this)
+        if (activeSettings.clipboardFilterSensitive && BerryEngine.detectSensitiveClipboardKind(raw) != null) {
+            lastCapturedClip = raw
+            return false
+        }
         lastCapturedClip = raw
         BerryPrefs.pushClipboardItem(this, raw)
         return true
+    }
+
+    private fun captureQuickPasteClip(cm: ClipboardManager?, fromListener: Boolean) {
+        val manager = cm ?: return
+        val policy = BerryEngine.resolveInputPolicy(activeEditorInfo)
+        if (policy.fieldKind == "password" || policy.isIncognito) {
+            quickPasteClip = null
+            return
+        }
+        val clip = runCatching { manager.primaryClip }.getOrNull() ?: return
+        if (isClipSensitive(clip)) {
+            quickPasteClip = null
+            return
+        }
+        val raw = clip.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)
+            ?.coerceToText(this)
+            ?.toString()
+            ?.trim()
+            .orEmpty()
+        if (raw.isEmpty()) return
+        val nowMs = System.currentTimeMillis()
+        val clipTs = clip.description?.timestamp ?: 0L
+        val effectiveTs = if (clipTs > 0L) clipTs else if (fromListener) nowMs else 0L
+        if (!BerryEngine.isQuickPasteFresh(effectiveTs, nowMs)) {
+            val existing = quickPasteClip
+            if (existing != null && !BerryEngine.isQuickPasteFresh(existing.copiedAt, nowMs)) {
+                quickPasteClip = null
+            }
+            return
+        }
+        val key = "$effectiveTs:$raw"
+        if (key == dismissedQuickPasteKey) return
+        val next = BerryEngine.createQuickPasteClip(raw, effectiveTs) ?: return
+        quickPasteClip = next
+    }
+
+    private fun dismissQuickPaste(clip: QuickPasteClip?) {
+        if (clip != null) {
+            dismissedQuickPasteKey = "${clip.copiedAt}:${clip.text}"
+        }
+        quickPasteClip = null
     }
 
     private fun releaseServiceVoiceHardware() {
@@ -214,6 +263,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         if (cm != null && primaryClipListener == null) {
             val listener = ClipboardManager.OnPrimaryClipChangedListener {
+                captureQuickPasteClip(cm, fromListener = true)
                 if (tryCapturePrimaryClip(cm)) {
                     reloadTick++
                 }
@@ -226,6 +276,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         activeEditorInfo = attribute
+        captureQuickPasteClip(getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager, fromListener = false)
         inputSessionToken++
         reloadTick++
     }
@@ -234,6 +285,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         super.onStartInputView(info, restarting)
         activeEditorInfo = info
         ensureImeResumed()
+        captureQuickPasteClip(getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager, fromListener = false)
         inputSessionToken++
         reloadTick++
         syncWindowLayoutPass()
@@ -247,6 +299,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     override fun onWindowShown() {
         super.onWindowShown()
         ensureImeResumed()
+        captureQuickPasteClip(getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager, fromListener = false)
         reloadTick++
         syncWindowLayoutPass()
     }
@@ -392,6 +445,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 var activeDrawer by remember { mutableStateOf("none") } // "none" | "voice" | "emoji" | "translate" | "settings" | "editor" | "clipboard"
                 var emojiSearchMode by remember { mutableStateOf(false) }
                 var emojiSearchQuery by remember { mutableStateOf("") }
+                var clipboardSearchMode by remember { mutableStateOf(false) }
+                var clipboardSearchQuery by remember { mutableStateOf("") }
                 var extensionPanel by remember { mutableStateOf("keys") } // "keys" | "numpad" | "phrases"
                 var pressedKeyId by remember { mutableStateOf<String?>(null) }
                 var popupKey by remember { mutableStateOf<KeyDef?>(null) }
@@ -502,6 +557,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     lastT9PunctMs = 0L
                     emojiSearchMode = false
                     emojiSearchQuery = ""
+                    clipboardSearchMode = false
+                    clipboardSearchQuery = ""
                     if (settings.swipeExtensionsEnabled) {
                         if (inputPolicy.preferNumpad) {
                             extensionPanel = "numpad"
@@ -941,6 +998,12 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                         emojiSearchQuery += firstCh
                         return
                     }
+                    if (clipboardSearchMode) {
+                        val keySpec = BerryEngine.getT9Keypad(settings.isRussian).find { it.digit == digit }
+                        val firstCh = keySpec?.letters?.firstOrNull()?.toString() ?: digit
+                        clipboardSearchQuery += firstCh
+                        return
+                    }
                     if (t9InputMode == "multitap") {
                         handleMultitapDigitTap(digit)
                         return
@@ -980,6 +1043,10 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     val ic = currentInputConnection ?: return
                     if (emojiSearchMode) {
                         emojiSearchQuery += "."
+                        return
+                    }
+                    if (clipboardSearchMode) {
+                        clipboardSearchQuery += "."
                         return
                     }
                     commitMultitapPending()
@@ -1199,6 +1266,10 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                         emojiSearchQuery = emojiSearchQuery.replace(Regex("\\S+\\s*$"), "")
                         return
                     }
+                    if (clipboardSearchMode) {
+                        clipboardSearchQuery = clipboardSearchQuery.replace(Regex("\\S+\\s*$"), "")
+                        return
+                    }
                     lastSpaceTapMs = 0L
                     pendingAutocorrectUndo = null
                     suppressedAutocorrectWord = null
@@ -1229,6 +1300,9 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 LaunchedEffect(activeDrawer) {
                     if (activeDrawer != "none" && emojiSearchMode) {
                         emojiSearchMode = false
+                    }
+                    if (activeDrawer != "none" && clipboardSearchMode) {
+                        clipboardSearchMode = false
                     }
                     if (activeDrawer != "voice") {
                         audioCaptureActive = false
@@ -1566,6 +1640,15 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                         }
                         return
                     }
+                    if (clipboardSearchMode) {
+                        if (clipboardSearchQuery.isNotEmpty()) {
+                            clipboardSearchQuery = clipboardSearchQuery.dropLast(1)
+                        } else {
+                            clipboardSearchMode = false
+                            activeDrawer = "clipboard"
+                        }
+                        return
+                    }
                     if (multitapDigit.isNotEmpty()) {
                         multitapCommitJob?.cancel()
                         multitapCommitJob = null
@@ -1631,6 +1714,10 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 fun handleSpace() {
                     if (emojiSearchMode) {
                         emojiSearchQuery += " "
+                        return
+                    }
+                    if (clipboardSearchMode) {
+                        clipboardSearchQuery += " "
                         return
                     }
                     if (multitapDigit.isNotEmpty()) {
@@ -1746,6 +1833,11 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                 if (shiftMode == "once") shiftMode = "off"
                                 return
                             }
+                            if (clipboardSearchMode) {
+                                clipboardSearchQuery += ch
+                                if (shiftMode == "once") shiftMode = "off"
+                                return
+                            }
                             val ic = currentInputConnection
                             if (ic != null) {
                                 val selectedText = ic.getSelectedText(0)?.toString() ?: ""
@@ -1849,6 +1941,11 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                             if (emojiSearchMode) {
                                 emojiSearchMode = false
                                 activeDrawer = "emoji"
+                                return
+                            }
+                            if (clipboardSearchMode) {
+                                clipboardSearchMode = false
+                                activeDrawer = "clipboard"
                                 return
                             }
                             clearT9Composing(commitCurrent = true)
@@ -2074,14 +2171,72 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
+                            val activeQuickPaste = quickPasteClip
+                            LaunchedEffect(activeQuickPaste) {
+                                if (activeQuickPaste != null) {
+                                    val remaining = BerryEngine.getQuickPasteRemainingMs(
+                                        activeQuickPaste.copiedAt,
+                                        System.currentTimeMillis()
+                                    )
+                                    if (remaining <= 0L) {
+                                        quickPasteClip = null
+                                    } else {
+                                        delay(remaining)
+                                        if (quickPasteClip == activeQuickPaste) {
+                                            quickPasteClip = null
+                                        }
+                                    }
+                                }
+                            }
+                            val isMidWordForQuickPaste = remember(beforeCursorSnapshot) {
+                                BerryEngine.extractToken(beforeCursorSnapshot).first.isNotBlank()
+                            }
+
                             // 2. Compact Material You Suggestion Strip OR Live Emoji Search Results Strip
                             BerrySuggestionStrip(
                                 tokens = tokens,
                                 metrics = metrics,
                                 settings = settings,
                                 inputPolicy = inputPolicy,
+                                quickPasteClip = activeQuickPaste,
+                                isMidWord = isMidWordForQuickPaste,
+                                onAcceptQuickPaste = { clip ->
+                                    emitFeedback(settings, isFlick = true, hostView = hostView)
+                                    lastSpaceTapMs = 0L
+                                    currentInputConnection?.commitText(clip.text, 1)
+                                    refreshContext(beforeCursorSnapshot + clip.text)
+                                    dismissQuickPaste(clip)
+                                },
+                                onDismissQuickPaste = { clip ->
+                                    emitFeedback(settings, hostView = hostView)
+                                    dismissQuickPaste(clip)
+                                },
                                 emojiSearchMode = emojiSearchMode,
                                 emojiSearchQuery = emojiSearchQuery,
+                                clipboardSearchMode = clipboardSearchMode,
+                                clipboardSearchQuery = clipboardSearchQuery,
+                                clipboardItems = clipboardItems,
+                                onCloseClipboardSearch = {
+                                    emitFeedback(settings, hostView = hostView)
+                                    clipboardSearchMode = false
+                                    activeDrawer = "clipboard"
+                                },
+                                onClearClipboardSearch = {
+                                    emitFeedback(settings, hostView = hostView)
+                                    clipboardSearchQuery = ""
+                                },
+                                onPickClipboardSearchItem = { clip ->
+                                    lastSpaceTapMs = 0L
+                                    emitFeedback(settings, isFlick = true, hostView = hostView)
+                                    val isPinned = clipboardItems.any { it.text == clip && it.pinned }
+                                    val resolved = if (isPinned) {
+                                        BerryEngine.expandClipboardTemplate(clip, System.currentTimeMillis(), settings.isRussian)
+                                    } else clip
+                                    currentInputConnection?.commitText(resolved, 1)
+                                    clipboardSearchMode = false
+                                    clipboardSearchQuery = ""
+                                    refreshContext(beforeCursorSnapshot + resolved)
+                                },
                                 recentEmojis = recentEmojis,
                                 t9InputMode = t9InputMode,
                                 isSymbols = isSymbols,
@@ -2324,8 +2479,10 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                             if (inputPolicy.allowClipboardRecord) {
                                                 if (tryCapturePrimaryClip(clipboardManager)) {
                                                     clipboardItems = BerryPrefs.loadClipboardEntries(context)
+                                                    flashBanner("Скопировано")
+                                                } else {
+                                                    flashBanner("Скопировано (без сохранения в историю)")
                                                 }
-                                                flashBanner("Скопировано")
                                             } else {
                                                 flashBanner("Скопировано (без сохранения в историю)")
                                             }
@@ -2349,6 +2506,17 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                     activeDrawer == "clipboard" -> BerryClipboardDrawer(
                                         tokens = tokens,
                                         items = clipboardItems,
+                                        searchQuery = clipboardSearchQuery,
+                                        onOpenSearch = {
+                                            emitFeedback(settings, hostView = hostView)
+                                            emojiSearchMode = false
+                                            clipboardSearchMode = true
+                                            activeDrawer = "none"
+                                        },
+                                        onClearSearch = {
+                                            emitFeedback(settings, hostView = hostView)
+                                            clipboardSearchQuery = ""
+                                        },
                                         onPasteItem = { clip ->
                                             lastSpaceTapMs = 0L
                                             emitFeedback(settings, isFlick = true)
@@ -3733,8 +3901,18 @@ private fun BerrySuggestionStrip(
     metrics: BerryMetrics,
     settings: BerrySettings,
     inputPolicy: InputPolicy,
+    quickPasteClip: QuickPasteClip? = null,
+    isMidWord: Boolean = false,
+    onAcceptQuickPaste: ((QuickPasteClip) -> Unit)? = null,
+    onDismissQuickPaste: ((QuickPasteClip) -> Unit)? = null,
     emojiSearchMode: Boolean,
     emojiSearchQuery: String,
+    clipboardSearchMode: Boolean = false,
+    clipboardSearchQuery: String = "",
+    clipboardItems: List<ClipboardEntry> = emptyList(),
+    onCloseClipboardSearch: (() -> Unit)? = null,
+    onClearClipboardSearch: (() -> Unit)? = null,
+    onPickClipboardSearchItem: ((String) -> Unit)? = null,
     recentEmojis: List<String>,
     t9InputMode: String,
     isSymbols: Boolean,
@@ -3852,6 +4030,109 @@ private fun BerrySuggestionStrip(
                 }
             }
         }
+    } else if (clipboardSearchMode) {
+        val matchedClips = remember(clipboardItems, clipboardSearchQuery) {
+            BerryEngine.filterClipboardEntries(clipboardItems, clipboardSearchQuery, "all")
+        }
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tokens.stripBg)
+                    .border(1.dp, tokens.primary.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onCloseClipboardSearch?.invoke() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "К буферу", tint = tokens.keyText, modifier = Modifier.size(14.dp))
+                }
+                Icon(Icons.Rounded.Search, null, tint = tokens.primary, modifier = Modifier.size(14.dp))
+                Text(
+                    text = if (clipboardSearchQuery.isNotEmpty()) clipboardSearchQuery else "Поиск по буферу или mailto…",
+                    fontSize = 12.sp,
+                    fontWeight = if (clipboardSearchQuery.isNotEmpty()) FontWeight.Medium else FontWeight.Normal,
+                    color = if (clipboardSearchQuery.isNotEmpty()) tokens.keyText else tokens.keySubText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (clipboardSearchQuery.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onClearClipboardSearch?.invoke() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Close, "Очистить поиск", tint = tokens.keySubText, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+
+            LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(metrics.stripHeight)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tokens.stripBg)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (matchedClips.isEmpty()) {
+                    item(key = "no-clip") {
+                        Text(
+                            text = "Ничего не найдено по «$clipboardSearchQuery»",
+                            fontSize = 11.sp,
+                            color = tokens.keySubText,
+                            modifier = Modifier.padding(horizontal = 8.dp)
+                        )
+                    }
+                } else {
+                    items(matchedClips, key = { entry -> "csrch-" + entry.text }) { entry ->
+                        val isMailto = BerryEngine.isMailtoUri(entry.text)
+                        val emailAddr = BerryEngine.extractEmailAddress(entry.text)
+                        val pasteValue = if (isMailto && emailAddr != null) emailAddr else entry.text
+                        val label = if (isMailto && emailAddr != null) emailAddr else entry.text.replace("\n", " ")
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (entry.pinned) tokens.primaryContainer else tokens.keyBg)
+                                .border(
+                                    0.5.dp,
+                                    if (entry.pinned) tokens.primary.copy(alpha = 0.35f) else tokens.keyBorder,
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .clickable { onPickClipboardSearchItem?.invoke(pasteValue) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (entry.pinned) tokens.onPrimaryContainer else tokens.keyText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 170.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
     } else {
         Row(
             modifier = Modifier
@@ -3893,6 +4174,97 @@ private fun BerrySuggestionStrip(
                     )
                 }
             }
+            val showQuickPasteChip = quickPasteClip != null &&
+                onAcceptQuickPaste != null &&
+                BerryEngine.isQuickPasteFresh(quickPasteClip.copiedAt, System.currentTimeMillis()) &&
+                !isMidWord &&
+                t9Digits.isEmpty() &&
+                multitapCycleChars.isEmpty() &&
+                !glideActive &&
+                glidePostCandidates.size <= 1 &&
+                pendingForgetWord == null &&
+                BerryEngine.canShowQuickPasteInField(
+                    fieldKind = inputPolicy.fieldKind,
+                    isIncognito = inputPolicy.isIncognito,
+                    clipKind = quickPasteClip.kind
+                )
+            if (showQuickPasteChip && quickPasteClip != null && onAcceptQuickPaste != null) {
+                val chipLabel = remember(quickPasteClip.text, quickPasteClip.kind) {
+                    BerryEngine.formatQuickPasteChipLabel(quickPasteClip.text, quickPasteClip.kind)
+                }
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(tokens.primaryContainer)
+                            .border(0.5.dp, tokens.primary.copy(alpha = 0.25f), RoundedCornerShape(8.dp)),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clickable { onAcceptQuickPaste(quickPasteClip) }
+                                .padding(start = 7.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentPaste,
+                                contentDescription = "Быстрая вставка",
+                                tint = tokens.onPrimaryContainer,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = chipLabel,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 200.dp)
+                            )
+                        }
+                        if (onDismissQuickPaste != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clickable { onDismissQuickPaste(quickPasteClip) }
+                                    .padding(horizontal = 5.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Скрыть",
+                                    tint = tokens.onPrimaryContainer.copy(alpha = 0.78f),
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (!inputPolicy.allowSuggestions && inputPolicy.fieldKind == "otp") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Lock,
+                                contentDescription = null,
+                                tint = tokens.primary,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = "OTP",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = tokens.primary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            } else {
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -4144,6 +4516,7 @@ private fun BerrySuggestionStrip(
                         }
                     }
                 }
+            }
             }
 
             if (pendingForgetWord == null && aiLoading && inputPolicy.allowAi) {

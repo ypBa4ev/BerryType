@@ -4,6 +4,7 @@ import {
   DEFAULT_GEMINI_MODEL,
   type GeminiModelId,
 } from './geminiModels';
+import { DEFAULT_CLIPBOARD_TTL_HOURS } from './clipboardHistory';
 
 export type OneHandedMode = 'off' | 'left' | 'right';
 export type SwipeSensitivity = 'low' | 'medium' | 'high';
@@ -71,6 +72,10 @@ export interface KeyboardSettings {
   // 8. Модель Gemini (Free Tier) и автопереключение
   aiModel: GeminiModelId;
   aiAutoFallback: boolean;
+
+  // 9. Приватность буфера обмена
+  clipboardTtlHours: number; // 0 = выкл, 1, 6, 24, 168
+  clipboardFilterSensitive: boolean; // Не запоминать одноразовые коды и номера карт
 }
 
 export const DEFAULT_KEYBOARD_SETTINGS: KeyboardSettings = {
@@ -116,6 +121,8 @@ export const DEFAULT_KEYBOARD_SETTINGS: KeyboardSettings = {
   customAccentHex: '',
   aiModel: DEFAULT_GEMINI_MODEL,
   aiAutoFallback: true,
+  clipboardTtlHours: DEFAULT_CLIPBOARD_TTL_HOURS,
+  clipboardFilterSensitive: true,
 };
 
 export const SPLIT_GAP_MIN = 24;

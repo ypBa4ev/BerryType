@@ -5,8 +5,15 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.provider.ContactsContract
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import org.json.JSONArray
 import org.json.JSONObject
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 enum class MonetSeed(val id: String, val titleRu: String) {
     SAGE("sage", "Шалфей"),
@@ -83,6 +90,8 @@ data class BerrySettings(
     val translatorMlKitEnabled: Boolean = false,
     val translatorPriority: String = "ai_first", // "ai_first" | "online_first" | "offline_first"
     val translatorExternalIntentEnabled: Boolean = true,
+    val clipboardTtlHours: Int = 24, // 0 = выкл, 1, 6, 24, 168
+    val clipboardFilterSensitive: Boolean = true,
 
     // 6. Карточка предиктивного ввода
     val flickChipFontSize: Int = 0, // 0 = авто, иначе 10..26 sp
@@ -116,7 +125,14 @@ data class ExternalDictionary(
 
 data class ClipboardEntry(
     val text: String,
-    val pinned: Boolean = false
+    val pinned: Boolean = false,
+    val updatedAt: Long = 0L
+)
+
+data class QuickPasteClip(
+    val text: String,
+    val copiedAt: Long,
+    val kind: String
 )
 
 data class TextShortcut(
@@ -128,9 +144,152 @@ data class TextShortcut(
 object BerryPrefs {
     private const val PREFS_NAME = "berrytype_prefs_v2"
     private const val SEP = "\\u001F"
+    private const val PREF_GEMINI_KEY_ENC = "gemini_api_key_enc"
+    private const val PREF_GEMINI_KEY_LEGACY = "gemini_api_key"
+    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+    private const val KEYSTORE_ALIAS = "berrytype_gemini_key_v1"
+    private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
+    private const val GCM_TAG_BITS = 128
+    private val API_KEY_AAD = "berrytype:gemini_api_key:v1".toByteArray(Charsets.UTF_8)
+    private val keyLock = Any()
+    @Volatile
+    private var lastApiKeyEncryptFailed: Boolean = false
 
     private fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private fun getOrCreateApiKeySecret(): SecretKey {
+        val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        val existing = ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+        val spec = KeyGenParameterSpec.Builder(
+            KEYSTORE_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setRandomizedEncryptionRequired(true)
+            .build()
+        generator.init(spec)
+        return generator.generateKey()
+    }
+
+    private fun encryptApiKey(plain: String): String? = synchronized(keyLock) {
+        runCatching {
+            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateApiKeySecret())
+            cipher.updateAAD(API_KEY_AAD)
+            val plainBytes = plain.toByteArray(Charsets.UTF_8)
+            val cipherBytes = try {
+                cipher.doFinal(plainBytes)
+            } finally {
+                plainBytes.fill(0)
+            }
+            BerryEngine.encodeApiKeyEnvelope(cipher.iv, cipherBytes)
+        }.getOrNull()
+    }
+
+    private fun decryptApiKey(envelope: String): String? = synchronized(keyLock) {
+        val parsed = BerryEngine.parseApiKeyEnvelope(envelope) ?: return null
+        val (iv, ct) = parsed
+        runCatching {
+            val ks = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            val key = ks.getKey(KEYSTORE_ALIAS, null) as? SecretKey ?: return@runCatching null
+            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            cipher.updateAAD(API_KEY_AAD)
+            val plainBytes = cipher.doFinal(ct)
+            try {
+                String(plainBytes, Charsets.UTF_8)
+            } finally {
+                plainBytes.fill(0)
+            }
+        }.getOrNull()
+    }
+
+    private fun readGeminiApiKey(p: SharedPreferences): String = synchronized(keyLock) {
+        val encRaw = p.getString(PREF_GEMINI_KEY_ENC, null)
+        var validEncPresent = false
+        if (!encRaw.isNullOrBlank()) {
+            val decrypted = decryptApiKey(encRaw)
+            if (decrypted != null) {
+                validEncPresent = true
+                if (p.contains(PREF_GEMINI_KEY_LEGACY)) {
+                    p.edit().remove(PREF_GEMINI_KEY_LEGACY).apply()
+                }
+                return decrypted.trim()
+            }
+            // Keystore key invalidated or stored envelope corrupted — drop unusable entry
+            p.edit().remove(PREF_GEMINI_KEY_ENC).apply()
+        }
+        val legacyRaw = p.getString(PREF_GEMINI_KEY_LEGACY, null)?.trim()
+        if (BerryEngine.shouldMigratePlaintextApiKey(if (validEncPresent) encRaw else null, legacyRaw)) {
+            val plain = legacyRaw ?: ""
+            val migrated = encryptApiKey(plain)
+            if (migrated != null) {
+                lastApiKeyEncryptFailed = false
+                p.edit()
+                    .putString(PREF_GEMINI_KEY_ENC, migrated)
+                    .remove(PREF_GEMINI_KEY_LEGACY)
+                    .apply()
+            } else {
+                lastApiKeyEncryptFailed = true
+            }
+            return plain
+        }
+        return ""
+    }
+
+    private fun writeGeminiApiKey(
+        p: SharedPreferences,
+        rawKey: String,
+        editor: SharedPreferences.Editor
+    ): Boolean = synchronized(keyLock) {
+        val trimmed = rawKey.trim()
+        if (trimmed.isEmpty()) {
+            lastApiKeyEncryptFailed = false
+            editor.remove(PREF_GEMINI_KEY_ENC)
+            editor.remove(PREF_GEMINI_KEY_LEGACY)
+            return true
+        }
+        val existingEnc = p.getString(PREF_GEMINI_KEY_ENC, null)
+        val hasLegacy = p.contains(PREF_GEMINI_KEY_LEGACY)
+        if (!existingEnc.isNullOrBlank()) {
+            val current = decryptApiKey(existingEnc)?.trim()
+            if (current == trimmed) {
+                lastApiKeyEncryptFailed = false
+                if (hasLegacy) editor.remove(PREF_GEMINI_KEY_LEGACY)
+                return true
+            }
+        }
+        val encrypted = encryptApiKey(trimmed)
+        if (encrypted == null) {
+            lastApiKeyEncryptFailed = true
+            return false
+        }
+        lastApiKeyEncryptFailed = false
+        editor.putString(PREF_GEMINI_KEY_ENC, encrypted)
+        editor.remove(PREF_GEMINI_KEY_LEGACY)
+        return true
+    }
+
+    fun getGeminiKeyStorageStatus(context: Context): String = synchronized(keyLock) {
+        val p = prefs(context)
+        val encRaw = p.getString(PREF_GEMINI_KEY_ENC, null)
+        if (!encRaw.isNullOrBlank()) {
+            return if (BerryEngine.isEncryptedApiKeyEnvelope(encRaw) && decryptApiKey(encRaw) != null) {
+                "encrypted"
+            } else {
+                "error"
+            }
+        }
+        if (lastApiKeyEncryptFailed) return "error"
+        val legacyRaw = p.getString(PREF_GEMINI_KEY_LEGACY, null)?.trim()
+        if (!legacyRaw.isNullOrEmpty()) return "legacy"
+        return "empty"
+    }
 
     fun registerListener(
         context: Context,
@@ -183,7 +342,7 @@ object BerryPrefs {
             aiTone = p.getString("ai_tone", "casual") ?: "casual",
             aiModel = BerryEngine.normalizeGeminiModelId(p.getString("ai_model", BerryEngine.DEFAULT_GEMINI_MODEL)),
             aiAutoFallback = p.getBoolean("ai_auto_fallback", true),
-            geminiApiKey = p.getString("gemini_api_key", "") ?: "",
+            geminiApiKey = readGeminiApiKey(p),
             voiceMode = p.getString("voice_mode", "smart")?.takeIf { it == "gemini_audio" } ?: "smart",
             xt9Enabled = p.getBoolean("xt9_enabled", true),
             textShortcutsEnabled = p.getBoolean("text_shortcuts_enabled", true),
@@ -194,6 +353,8 @@ object BerryPrefs {
             translatorMlKitEnabled = p.getBoolean("translator_mlkit_enabled", false),
             translatorPriority = p.getString("translator_priority", "ai_first")?.takeIf { it == "online_first" || it == "offline_first" } ?: "ai_first",
             translatorExternalIntentEnabled = p.getBoolean("translator_external_intent_enabled", true),
+            clipboardTtlHours = BerryEngine.normalizeClipboardTtlHours(p.getInt("clipboard_ttl_hours", BerryEngine.DEFAULT_CLIPBOARD_TTL_HOURS)),
+            clipboardFilterSensitive = p.getBoolean("clipboard_filter_sensitive", true),
             flickChipFontSize = p.getInt("flick_chip_font_size", 0).let { if (it > 0) it.coerceIn(10, 26) else 0 },
             flickChipWidthPx = p.getInt("flick_chip_width_dp", 0).let { if (it > 0) it.coerceIn(36, 180) else 0 },
             flickChipHeightPx = p.getInt("flick_chip_height_dp", 0).let { if (it > 0) it.coerceIn(16, 48) else 0 },
@@ -210,7 +371,8 @@ object BerryPrefs {
     }
 
     fun saveSettings(context: Context, s: BerrySettings) {
-        prefs(context).edit()
+        val p = prefs(context)
+        val editor = p.edit()
             .putString("monet_seed", s.monetSeed.id)
             .putString("theme_mode", s.themeMode.id)
             .putBoolean("physical_emulation", s.physicalEmulation)
@@ -242,7 +404,6 @@ object BerryPrefs {
             .putString("ai_tone", s.aiTone)
             .putString("ai_model", BerryEngine.normalizeGeminiModelId(s.aiModel))
             .putBoolean("ai_auto_fallback", s.aiAutoFallback)
-            .putString("gemini_api_key", s.geminiApiKey.trim())
             .putString("voice_mode", if (s.voiceMode == "gemini_audio") "gemini_audio" else "smart")
             .putBoolean("xt9_enabled", s.xt9Enabled)
             .putBoolean("text_shortcuts_enabled", s.textShortcutsEnabled)
@@ -253,6 +414,8 @@ object BerryPrefs {
             .putBoolean("translator_mlkit_enabled", s.translatorMlKitEnabled)
             .putString("translator_priority", BerryEngine.normalizeTranslatorPriority(s.translatorPriority))
             .putBoolean("translator_external_intent_enabled", s.translatorExternalIntentEnabled)
+            .putInt("clipboard_ttl_hours", BerryEngine.normalizeClipboardTtlHours(s.clipboardTtlHours))
+            .putBoolean("clipboard_filter_sensitive", s.clipboardFilterSensitive)
             .putInt("flick_chip_font_size", if (s.flickChipFontSize > 0) s.flickChipFontSize.coerceIn(10, 26) else 0)
             .putInt("flick_chip_width_dp", if (s.flickChipWidthPx > 0) s.flickChipWidthPx.coerceIn(36, 180) else 0)
             .putInt("flick_chip_height_dp", if (s.flickChipHeightPx > 0) s.flickChipHeightPx.coerceIn(16, 48) else 0)
@@ -265,7 +428,8 @@ object BerryPrefs {
             .putString("key_sub_label_mode", if (s.keySubLabelMode == "primary" || s.keySubLabelMode == "digits") s.keySubLabelMode else "both")
             .putBoolean("key_font_bold", s.keyFontBold)
             .putString("custom_accent_hex", BerryEngine.normalizeAccentHex(s.customAccentHex) ?: "")
-            .apply()
+        writeGeminiApiKey(p, s.geminiApiKey, editor)
+        editor.apply()
     }
 
     fun loadT9InputMode(context: Context): String {
@@ -743,14 +907,20 @@ object BerryPrefs {
             arr.put(JSONObject().apply {
                 put("text", entry.text)
                 put("pinned", entry.pinned)
+                put("updatedAt", if (entry.updatedAt > 0L) entry.updatedAt else System.currentTimeMillis())
             })
         }
         prefs(context).edit().putString("clipboard_entries_json", arr.toString()).apply()
     }
 
-    fun loadClipboardEntries(context: Context): List<ClipboardEntry> {
-        val jsonRaw = prefs(context).getString("clipboard_entries_json", null)
+    fun loadClipboardEntries(context: Context, nowMs: Long = System.currentTimeMillis()): List<ClipboardEntry> {
+        val p = prefs(context)
+        val ttlHours = BerryEngine.normalizeClipboardTtlHours(
+            p.getInt("clipboard_ttl_hours", BerryEngine.DEFAULT_CLIPBOARD_TTL_HOURS)
+        )
+        val jsonRaw = p.getString("clipboard_entries_json", null)
         if (!jsonRaw.isNullOrBlank()) {
+            var needsSave = false
             val parsed = runCatching {
                 val arr = JSONArray(jsonRaw)
                 val seen = HashSet<String>()
@@ -759,49 +929,69 @@ object BerryPrefs {
                     val obj = arr.optJSONObject(i) ?: continue
                     val txt = obj.optString("text", "").trim()
                     if (txt.isEmpty() || !seen.add(txt)) continue
-                    out.add(ClipboardEntry(text = txt, pinned = obj.optBoolean("pinned", false)))
+                    val rawTs = obj.optLong("updatedAt", 0L)
+                    val safeTs = if (rawTs > 0L) rawTs else {
+                        needsSave = true
+                        nowMs
+                    }
+                    out.add(ClipboardEntry(text = txt, pinned = obj.optBoolean("pinned", false), updatedAt = safeTs))
                 }
                 sortClipboardEntries(out)
             }.getOrNull()
-            if (parsed != null) return parsed
+            if (parsed != null) {
+                val pruned = BerryEngine.pruneExpiredClipboardEntries(parsed, ttlHours, nowMs)
+                if (needsSave || pruned.size != parsed.size) {
+                    saveClipboardEntries(context, pruned)
+                }
+                return pruned
+            }
         }
-        val legacyRaw = prefs(context).getString("clipboard_history", null) ?: return emptyList()
+        val legacyRaw = p.getString("clipboard_history", null) ?: return emptyList()
         val seen = HashSet<String>()
         val migrated = legacyRaw.split(SEP)
             .map { it.trim() }
             .filter { it.isNotEmpty() && seen.add(it) }
-            .map { ClipboardEntry(text = it, pinned = false) }
+            .map { ClipboardEntry(text = it, pinned = false, updatedAt = nowMs) }
         if (migrated.isNotEmpty()) {
             saveClipboardEntries(context, migrated)
         }
         return migrated
     }
 
+    fun pruneClipboardHistoryNow(context: Context): List<ClipboardEntry> =
+        loadClipboardEntries(context, System.currentTimeMillis())
+
     fun loadClipboardHistory(context: Context): List<String> =
         loadClipboardEntries(context).map { it.text }
 
     fun pushClipboardItem(context: Context, text: String): List<ClipboardEntry> {
+        val nowMs = System.currentTimeMillis()
         val clean = text.trim().take(2000)
-        val cur = loadClipboardEntries(context)
+        val cur = loadClipboardEntries(context, nowMs)
         if (clean.isEmpty()) return cur
+        val filterSensitive = prefs(context).getBoolean("clipboard_filter_sensitive", true)
+        if (filterSensitive && BerryEngine.detectSensitiveClipboardKind(clean) != null) {
+            return cur
+        }
         val existingPinned = cur.any { it.text == clean && it.pinned }
         if (existingPinned) return cur
         val pinned = cur.filter { it.pinned }
         val unpinned = cur.filter { !it.pinned && it.text != clean }
-        val next = pinned + (listOf(ClipboardEntry(clean, pinned = false)) + unpinned).take(15)
+        val next = pinned + (listOf(ClipboardEntry(clean, pinned = false, updatedAt = nowMs)) + unpinned).take(15)
         saveClipboardEntries(context, next)
         return next
     }
 
     fun togglePinClipboardItem(context: Context, text: String): List<ClipboardEntry> {
+        val nowMs = System.currentTimeMillis()
         val clean = text.trim()
-        val cur = loadClipboardEntries(context)
+        val cur = loadClipboardEntries(context, nowMs)
         if (clean.isEmpty()) return cur
         val exists = cur.any { it.text == clean }
         val updated = if (exists) {
-            cur.map { if (it.text == clean) it.copy(pinned = !it.pinned) else it }
+            cur.map { if (it.text == clean) it.copy(pinned = !it.pinned, updatedAt = nowMs) else it }
         } else {
-            listOf(ClipboardEntry(clean, pinned = true)) + cur
+            listOf(ClipboardEntry(clean, pinned = true, updatedAt = nowMs)) + cur
         }
         val next = sortClipboardEntries(updated)
         saveClipboardEntries(context, next)
@@ -809,11 +999,12 @@ object BerryPrefs {
     }
 
     fun addPinnedClipboardTemplate(context: Context, text: String): List<ClipboardEntry> {
+        val nowMs = System.currentTimeMillis()
         val clean = text.trim()
-        val cur = loadClipboardEntries(context)
+        val cur = loadClipboardEntries(context, nowMs)
         if (clean.isEmpty()) return cur
         val next = sortClipboardEntries(
-            listOf(ClipboardEntry(clean, pinned = true)) + cur.filter { it.text != clean }
+            listOf(ClipboardEntry(clean, pinned = true, updatedAt = nowMs)) + cur.filter { it.text != clean }
         )
         saveClipboardEntries(context, next)
         return next
@@ -958,6 +1149,8 @@ object BerryPrefs {
             put("translatorMlKitEnabled", s.translatorMlKitEnabled)
             put("translatorPriority", BerryEngine.normalizeTranslatorPriority(s.translatorPriority))
             put("translatorExternalIntentEnabled", s.translatorExternalIntentEnabled)
+            put("clipboardTtlHours", BerryEngine.normalizeClipboardTtlHours(s.clipboardTtlHours))
+            put("clipboardFilterSensitive", s.clipboardFilterSensitive)
             put("flickChipFontSize", s.flickChipFontSize)
             put("flickChipWidthPx", s.flickChipWidthPx)
             put("flickChipHeightPx", s.flickChipHeightPx)
@@ -1127,6 +1320,8 @@ object BerryPrefs {
                 translatorMlKitEnabled = optBool("translatorMlKitEnabled", curS.translatorMlKitEnabled),
                 translatorPriority = if (sObj.has("translatorPriority") && !sObj.isNull("translatorPriority")) BerryEngine.normalizeTranslatorPriority(sObj.optString("translatorPriority", curS.translatorPriority)) else curS.translatorPriority,
                 translatorExternalIntentEnabled = optBool("translatorExternalIntentEnabled", curS.translatorExternalIntentEnabled),
+                clipboardTtlHours = if (sObj.has("clipboardTtlHours") && !sObj.isNull("clipboardTtlHours")) BerryEngine.normalizeClipboardTtlHours(sObj.optInt("clipboardTtlHours", curS.clipboardTtlHours)) else curS.clipboardTtlHours,
+                clipboardFilterSensitive = optBool("clipboardFilterSensitive", curS.clipboardFilterSensitive),
                 flickChipFontSize = optDim("flickChipFontSize", 10, 26, curS.flickChipFontSize),
                 flickChipWidthPx = optDim("flickChipWidthPx", 36, 180, curS.flickChipWidthPx),
                 flickChipHeightPx = optDim("flickChipHeightPx", 16, 48, curS.flickChipHeightPx),
@@ -1475,6 +1670,8 @@ object BerryPrefs {
                 translatorMlKitEnabled = optBool("translatorMlKitEnabled", curS.translatorMlKitEnabled),
                 translatorPriority = if (sObj.has("translatorPriority") && !sObj.isNull("translatorPriority")) BerryEngine.normalizeTranslatorPriority(sObj.optString("translatorPriority", curS.translatorPriority)) else curS.translatorPriority,
                 translatorExternalIntentEnabled = optBool("translatorExternalIntentEnabled", curS.translatorExternalIntentEnabled),
+                clipboardTtlHours = if (sObj.has("clipboardTtlHours") && !sObj.isNull("clipboardTtlHours")) BerryEngine.normalizeClipboardTtlHours(sObj.optInt("clipboardTtlHours", curS.clipboardTtlHours)) else curS.clipboardTtlHours,
+                clipboardFilterSensitive = optBool("clipboardFilterSensitive", curS.clipboardFilterSensitive),
                 flickChipFontSize = optDim("flickChipFontSize", 10, 26, curS.flickChipFontSize),
                 flickChipWidthPx = optDim("flickChipWidthPx", 36, 180, curS.flickChipWidthPx),
                 flickChipHeightPx = optDim("flickChipHeightPx", 16, 48, curS.flickChipHeightPx),
@@ -1532,6 +1729,8 @@ object BerryPrefs {
         if (curS.translatorMlKitEnabled != nextSettings.translatorMlKitEnabled) changedSettings++
         if (curS.translatorPriority != nextSettings.translatorPriority) changedSettings++
         if (curS.translatorExternalIntentEnabled != nextSettings.translatorExternalIntentEnabled) changedSettings++
+        if (curS.clipboardTtlHours != nextSettings.clipboardTtlHours) changedSettings++
+        if (curS.clipboardFilterSensitive != nextSettings.clipboardFilterSensitive) changedSettings++
         if (curS.flickChipFontSize != nextSettings.flickChipFontSize) changedSettings++
         if (curS.flickChipWidthPx != nextSettings.flickChipWidthPx) changedSettings++
         if (curS.flickChipHeightPx != nextSettings.flickChipHeightPx) changedSettings++
@@ -4108,10 +4307,69 @@ ${formatKotlinStringMap(EMOJI_SEARCH_KEYWORDS, 2)}
         return (light + 0.05) / (dark + 0.05)
     }
 
-    private fun pickReadableOnArgb(bgArgb: Long): Long {
+    fun pickReadableOnArgb(bgArgb: Long): Long {
         val white = 0xFFFFFFFFL
         val dark = 0xFF111315L
         return if (contrastRatio(bgArgb, dark) >= contrastRatio(bgArgb, white)) dark else white
+    }
+
+    fun ensureReadableOnArgb(bgArgb: Long, preferredArgb: Long, minRatio: Double = 4.5): Long {
+        return if (contrastRatio(bgArgb, preferredArgb) >= minRatio) preferredArgb else pickReadableOnArgb(bgArgb)
+    }
+
+    fun argbToHsl(argb: Long): Triple<Float, Float, Float> {
+        val r = (((argb shr 16) and 0xFFL).toFloat()) / 255f
+        val g = (((argb shr 8) and 0xFFL).toFloat()) / 255f
+        val b = ((argb and 0xFFL).toFloat()) / 255f
+        val max = maxOf(r, g, b)
+        val min = minOf(r, g, b)
+        val l = (max + min) / 2f
+        val h: Float
+        val s: Float
+        if (max == min) {
+            h = 0f
+            s = 0f
+        } else {
+            val d = max - min
+            s = if (l > 0.5f) d / (2f - max - min) else d / (max + min)
+            val rawH = when (max) {
+                r -> (g - b) / d + if (g < b) 6f else 0f
+                g -> (b - r) / d + 2f
+                else -> (r - g) / d + 4f
+            }
+            h = (rawH * 60f).let { if (it < 0f) it + 360f else it }
+        }
+        return Triple((Math.round(h) % 360).toFloat(), Math.round(s * 100f).toFloat(), Math.round(l * 100f).toFloat())
+    }
+
+    fun hslToArgb(h: Float, s: Float, l: Float): Long {
+        val hue = ((h % 360f) + 360f) % 360f
+        val sat = (s.coerceIn(0f, 100f)) / 100f
+        val lig = (l.coerceIn(0f, 100f)) / 100f
+        val c = (1f - kotlin.math.abs(2f * lig - 1f)) * sat
+        val x = c * (1f - kotlin.math.abs((hue / 60f) % 2f - 1f))
+        val m = lig - c / 2f
+        val (rn, gn, bn) = when {
+            hue < 60f -> Triple(c, x, 0f)
+            hue < 120f -> Triple(x, c, 0f)
+            hue < 180f -> Triple(0f, c, x)
+            hue < 240f -> Triple(0f, x, c)
+            hue < 300f -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        return packArgb(
+            Math.round((rn + m) * 255f),
+            Math.round((gn + m) * 255f),
+            Math.round((bn + m) * 255f)
+        )
+    }
+
+    fun hslToHex(h: Float, s: Float, l: Float): String {
+        val argb = hslToArgb(h, s, l)
+        val r = ((argb shr 16) and 0xFFL).toInt()
+        val g = ((argb shr 8) and 0xFFL).toInt()
+        val b = (argb and 0xFFL).toInt()
+        return String.format(java.util.Locale.US, "#%02X%02X%02X", r, g, b)
     }
 
     fun deriveAccentPalette(rawHex: String?, isDark: Boolean): AccentPalette? {
@@ -4124,17 +4382,23 @@ ${formatKotlinStringMap(EMOJI_SEARCH_KEYWORDS, 2)}
             var primaryRgb = base
             var primaryArgb = packArgb(primaryRgb.first, primaryRgb.second, primaryRgb.third)
             if (relativeLuminance(primaryArgb) > 0.42) {
-                primaryRgb = mixRgb(base, black, 0.34)
+                primaryRgb = mixRgb(base, black, 0.24)
                 primaryArgb = packArgb(primaryRgb.first, primaryRgb.second, primaryRgb.third)
             }
             val onPrimary = pickReadableOnArgb(primaryArgb)
             val contRgb = mixRgb(base, white, 0.78)
+            val contArgb = packArgb(contRgb.first, contRgb.second, contRgb.third)
             val onContRgb = mixRgb(base, black, 0.72)
+            val onContArgb = ensureReadableOnArgb(
+                contArgb,
+                packArgb(onContRgb.first, onContRgb.second, onContRgb.third),
+                4.5
+            )
             return AccentPalette(
                 primaryArgb = primaryArgb,
                 onPrimaryArgb = onPrimary,
-                primaryContainerArgb = packArgb(contRgb.first, contRgb.second, contRgb.third),
-                onPrimaryContainerArgb = packArgb(onContRgb.first, onContRgb.second, onContRgb.third),
+                primaryContainerArgb = contArgb,
+                onPrimaryContainerArgb = onContArgb,
                 flickBgArgb = primaryArgb,
                 flickTextArgb = onPrimary
             )
@@ -4148,12 +4412,18 @@ ${formatKotlinStringMap(EMOJI_SEARCH_KEYWORDS, 2)}
         }
         val onPrimary = pickReadableOnArgb(primaryArgb)
         val contRgb = mixRgb(base, black, 0.58)
+        val contArgb = packArgb(contRgb.first, contRgb.second, contRgb.third)
         val onContRgb = mixRgb(base, white, 0.8)
+        val onContArgb = ensureReadableOnArgb(
+            contArgb,
+            packArgb(onContRgb.first, onContRgb.second, onContRgb.third),
+            4.5
+        )
         return AccentPalette(
             primaryArgb = primaryArgb,
             onPrimaryArgb = onPrimary,
-            primaryContainerArgb = packArgb(contRgb.first, contRgb.second, contRgb.third),
-            onPrimaryContainerArgb = packArgb(onContRgb.first, onContRgb.second, onContRgb.third),
+            primaryContainerArgb = contArgb,
+            onPrimaryContainerArgb = onContArgb,
             flickBgArgb = primaryArgb,
             flickTextArgb = onPrimary
         )
@@ -5541,6 +5811,307 @@ ${formatKotlinStringMap(EMOJI_SEARCH_KEYWORDS, 2)}
     fun buildGoogleTranslateWebUrl(text: String, source: String, target: String): String {
         val encoded = java.net.URLEncoder.encode(text.trim().take(800), "UTF-8")
         return "https://translate.google.com/?sl=\$source&tl=\$target&text=\$encoded&op=translate"
+    }
+
+    const val API_KEY_ENVELOPE_PREFIX = "enc:v1:"
+    private const val API_KEY_GCM_IV_BYTES = 12
+    private const val API_KEY_GCM_MIN_CT_BYTES = 16 // 128-bit GCM auth tag
+
+    fun encodeApiKeyEnvelope(iv: ByteArray, ciphertext: ByteArray): String {
+        require(iv.size == API_KEY_GCM_IV_BYTES) { "Invalid IV length" }
+        require(ciphertext.size >= API_KEY_GCM_MIN_CT_BYTES) { "Invalid ciphertext length" }
+        val encoder = java.util.Base64.getEncoder()
+        return API_KEY_ENVELOPE_PREFIX +
+            encoder.encodeToString(iv) +
+            ":" +
+            encoder.encodeToString(ciphertext)
+    }
+
+    fun parseApiKeyEnvelope(raw: String?): Pair<ByteArray, ByteArray>? {
+        if (raw.isNullOrBlank() || !raw.startsWith(API_KEY_ENVELOPE_PREFIX)) return null
+        val body = raw.removePrefix(API_KEY_ENVELOPE_PREFIX)
+        val sep = body.indexOf(':')
+        if (sep <= 0 || sep >= body.lastIndex || body.indexOf(':', sep + 1) != -1) return null
+        val ivPart = body.substring(0, sep)
+        val ctPart = body.substring(sep + 1)
+        return runCatching {
+            val decoder = java.util.Base64.getDecoder()
+            val iv = decoder.decode(ivPart)
+            val ct = decoder.decode(ctPart)
+            if (iv.size != API_KEY_GCM_IV_BYTES || ct.size < API_KEY_GCM_MIN_CT_BYTES) null
+            else iv to ct
+        }.getOrNull()
+    }
+
+    fun isEncryptedApiKeyEnvelope(raw: String?): Boolean = parseApiKeyEnvelope(raw) != null
+
+    fun shouldMigratePlaintextApiKey(encryptedRaw: String?, legacyPlainRaw: String?): Boolean {
+        val hasValidEnc = !encryptedRaw.isNullOrBlank() && isEncryptedApiKeyEnvelope(encryptedRaw)
+        return !hasValidEnc && !legacyPlainRaw.isNullOrBlank()
+    }
+
+    const val DEFAULT_CLIPBOARD_TTL_HOURS = 24
+    private const val MS_PER_HOUR = 3_600_000L
+    val CLIPBOARD_TTL_HOURS_OPTIONS = listOf(1, 6, 24, 168, 0)
+
+    private val PURE_CARD_CHARS_RE = Regex("^\\\\d[\\\\d\\\\s\\\\-\\\\u00A0]{11,30}\\\\d$")
+    private val CARD_CANDIDATE_RE = Regex("(?<![+\\\\d])(?:\\\\d[\\\\s\\\\-\\\\u00A0]?){12,18}\\\\d(?!\\\\d)")
+    private val BARE_OTP_RE = Regex("^\\\\d{4,8}$")
+    private val SPACED_OTP_RE = Regex("^\\\\d{3}[\\\\s\\\\-\\\\u00A0]\\\\d{3}$")
+    private val OTP_KEYWORD_RE = Regex(
+        "(?:^|[^\\\\p{L}\\\\d])(?:код|парол[ья]|otp|2fa|sms|pin|пин|подтвержд\\\\p{L}*|никому не сообщ\\\\p{L}*|verification code|security code|auth code|one[- ]time|do not share)(?:$|[^\\\\p{L}\\\\d])",
+        RegexOption.IGNORE_CASE
+    )
+    private val OTP_TOKEN_RE = Regex("(?<![+\\\\d])(?:\\\\d{3}[\\\\s\\\\-\\\\u00A0]\\\\d{3}|\\\\d{4,8})(?!\\\\d)")
+
+    fun normalizeClipboardTtlHours(raw: Int): Int =
+        if (raw in CLIPBOARD_TTL_HOURS_OPTIONS) raw else DEFAULT_CLIPBOARD_TTL_HOURS
+
+    fun formatClipboardTtlLabel(hours: Int): String = when (normalizeClipboardTtlHours(hours)) {
+        1 -> "1 ч"
+        6 -> "6 ч"
+        24 -> "24 ч"
+        168 -> "7 дн"
+        0 -> "Выкл"
+        else -> "24 ч"
+    }
+
+    fun pruneExpiredClipboardEntries(
+        entries: List<ClipboardEntry>,
+        ttlHours: Int,
+        nowMs: Long
+    ): List<ClipboardEntry> {
+        val safeTtl = normalizeClipboardTtlHours(ttlHours)
+        if (safeTtl <= 0) return entries
+        val cutoff = nowMs - safeTtl.toLong() * MS_PER_HOUR
+        val filtered = entries.filter { entry ->
+            if (entry.pinned) true
+            else if (entry.updatedAt <= 0L) true
+            else entry.updatedAt >= cutoff
+        }
+        return if (filtered.size == entries.size) entries else filtered
+    }
+
+    fun isValidLuhn(digits: String): Boolean {
+        if (digits.length !in 13..19) return false
+        var sum = 0
+        var alt = false
+        for (i in digits.length - 1 downTo 0) {
+            val ch = digits[i]
+            if (ch !in '0'..'9') return false
+            var n = ch - '0'
+            if (alt) {
+                n *= 2
+                if (n > 9) n -= 9
+            }
+            sum += n
+            alt = !alt
+        }
+        return sum % 10 == 0
+    }
+
+    fun isLikelyCardNumber(raw: String): Boolean {
+        val clean = raw.trim()
+        if (clean.isEmpty() || clean.length > 64) return false
+        if (PURE_CARD_CHARS_RE.matches(clean)) {
+            val digits = clean.filter { it in '0'..'9' }
+            if (isValidLuhn(digits)) return true
+        }
+        for (match in CARD_CANDIDATE_RE.findAll(clean)) {
+            val digits = match.value.filter { it in '0'..'9' }
+            if (isValidLuhn(digits)) return true
+        }
+        return false
+    }
+
+    fun isLikelyOtpCode(raw: String): Boolean {
+        val clean = raw.trim()
+        if (clean.isEmpty() || clean.length > 80) return false
+        if (BARE_OTP_RE.matches(clean)) {
+            if (clean.length == 4) {
+                val year = clean.toIntOrNull()
+                if (year != null && year in 1900..2099) return false
+            }
+            return true
+        }
+        if (SPACED_OTP_RE.matches(clean)) return true
+        if (OTP_KEYWORD_RE.containsMatchIn(clean) && OTP_TOKEN_RE.containsMatchIn(clean)) return true
+        return false
+    }
+
+    fun detectSensitiveClipboardKind(raw: String): String? {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return null
+        if (isLikelyCardNumber(clean)) return "card"
+        if (isLikelyOtpCode(clean)) return "otp"
+        return null
+    }
+
+    const val QUICK_PASTE_TTL_MS = 60_000L
+    const val QUICK_PASTE_MAX_CHARS = 2_000
+    private const val QUICK_PASTE_FUTURE_SKEW_MS = 5_000L
+    private val URL_QUICK_PASTE_RE = Regex("^(?:https?://|www\\\\.)\\\\S+$", RegexOption.IGNORE_CASE)
+    private val URL_PREFIX_STRIP_RE = Regex("^https?://(?:www\\\\.)?|^www\\\\.", RegexOption.IGNORE_CASE)
+    private val WHITESPACE_COLLAPSE_RE = Regex("\\\\s+")
+
+    fun classifyQuickPasteKind(raw: String): String {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return "text"
+        if (isLikelyCardNumber(clean)) return "card"
+        if (isLikelyOtpCode(clean)) return "otp"
+        if (URL_QUICK_PASTE_RE.matches(clean)) return "url"
+        return "text"
+    }
+
+    fun createQuickPasteClip(raw: String, copiedAt: Long): QuickPasteClip? {
+        val clean = raw.trim()
+        if (clean.isEmpty() || clean.length > QUICK_PASTE_MAX_CHARS || copiedAt <= 0L) return null
+        return QuickPasteClip(
+            text = clean,
+            copiedAt = copiedAt,
+            kind = classifyQuickPasteKind(clean)
+        )
+    }
+
+    fun isQuickPasteFresh(
+        copiedAt: Long,
+        nowMs: Long,
+        ttlMs: Long = QUICK_PASTE_TTL_MS
+    ): Boolean {
+        if (copiedAt <= 0L || ttlMs <= 0L) return false
+        val age = nowMs - copiedAt
+        return age >= -QUICK_PASTE_FUTURE_SKEW_MS && age < ttlMs
+    }
+
+    fun getQuickPasteRemainingMs(
+        copiedAt: Long,
+        nowMs: Long,
+        ttlMs: Long = QUICK_PASTE_TTL_MS
+    ): Long {
+        if (!isQuickPasteFresh(copiedAt, nowMs, ttlMs)) return 0L
+        return (copiedAt + ttlMs - nowMs).coerceIn(0L, ttlMs)
+    }
+
+    private fun truncateChipPreview(value: String, maxChars: Int): String {
+        val safeMax = maxChars.coerceAtLeast(4)
+        if (value.length <= safeMax) return value
+        return value.take(safeMax).trimEnd() + "…"
+    }
+
+    private fun extractCardLast4(raw: String): String? {
+        val clean = raw.trim()
+        if (PURE_CARD_CHARS_RE.matches(clean)) {
+            val digits = clean.filter { it in '0'..'9' }
+            if (isValidLuhn(digits)) return digits.takeLast(4)
+        }
+        for (match in CARD_CANDIDATE_RE.findAll(clean)) {
+            val digits = match.value.filter { it in '0'..'9' }
+            if (isValidLuhn(digits)) return digits.takeLast(4)
+        }
+        return null
+    }
+
+    fun formatQuickPasteChipLabel(
+        raw: String,
+        kind: String = classifyQuickPasteKind(raw),
+        maxChars: Int = 18
+    ): String {
+        val clean = raw.trim()
+        return when (kind) {
+            "card" -> {
+                val last4 = extractCardLast4(clean)
+                if (last4 != null) "Вставить •••• $last4" else "Вставить карту"
+            }
+            "otp" -> {
+                val token = OTP_TOKEN_RE.find(clean)?.value?.trim()
+                    ?: truncateChipPreview(WHITESPACE_COLLAPSE_RE.replace(clean, " "), maxChars)
+                "Код: $token"
+            }
+            "url" -> {
+                val stripped = WHITESPACE_COLLAPSE_RE.replace(
+                    URL_PREFIX_STRIP_RE.replace(clean, ""),
+                    " "
+                )
+                "Вставить " + truncateChipPreview(stripped, maxChars)
+            }
+            else -> {
+                val collapsed = WHITESPACE_COLLAPSE_RE.replace(clean, " ")
+                "Вставить " + truncateChipPreview(collapsed, maxChars)
+            }
+        }
+    }
+
+    fun canShowQuickPasteInField(
+        fieldKind: String,
+        isIncognito: Boolean,
+        clipKind: String
+    ): Boolean {
+        if (fieldKind == "password" || isIncognito) return false
+        if (fieldKind == "otp") return clipKind == "otp"
+        return true
+    }
+
+    private val EMAIL_ADDRESS_RE = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\\\.[A-Za-z]{2,}$")
+    private val MAILTO_PREFIX_RE = Regex("^mailto:", RegexOption.IGNORE_CASE)
+
+    fun extractEmailAddress(raw: String): String? {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return null
+        val candidate = if (MAILTO_PREFIX_RE.containsMatchIn(clean)) {
+            val withoutScheme = clean.substring("mailto:".length)
+                .substringBefore('?')
+                .substringBefore('#')
+                .replace("%40", "@", ignoreCase = true)
+                .trim()
+            withoutScheme
+        } else {
+            clean
+        }
+        return if (EMAIL_ADDRESS_RE.matches(candidate)) candidate else null
+    }
+
+    fun isMailtoUri(raw: String): Boolean {
+        val clean = raw.trim()
+        return MAILTO_PREFIX_RE.containsMatchIn(clean) && extractEmailAddress(clean) != null
+    }
+
+    fun buildMailtoUri(raw: String): String? {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return null
+        if (isMailtoUri(clean)) return clean
+        val email = extractEmailAddress(clean) ?: return null
+        return "mailto:$email"
+    }
+
+    fun isLikelyUrlEntry(raw: String): Boolean {
+        val clean = raw.trim()
+        if (clean.isEmpty() || clean.any { it.isWhitespace() }) return false
+        return URL_QUICK_PASTE_RE.matches(clean)
+    }
+
+    fun filterClipboardEntries(
+        entries: List<ClipboardEntry>,
+        query: String,
+        mode: String = "all"
+    ): List<ClipboardEntry> {
+        val q = query.trim().lowercase()
+        val isEmailAlias = q == "mailto" || q == "mailto:" || q == "email" || q == "почта"
+        val isUrlAlias = q == "url" || q == "ссылка" || q == "ссылки"
+        return entries.filter { entry ->
+            val isEmail = extractEmailAddress(entry.text) != null
+            val isUrl = isLikelyUrlEntry(entry.text)
+            val modeOk = when (mode) {
+                "pinned" -> entry.pinned
+                "email" -> isEmail
+                "url" -> isUrl
+                else -> true
+            }
+            if (!modeOk) return@filter false
+            if (q.isEmpty()) return@filter true
+            entry.text.lowercase().contains(q) ||
+                (isEmailAlias && isEmail) ||
+                (isUrlAlias && isUrl)
+        }
     }
 }
 

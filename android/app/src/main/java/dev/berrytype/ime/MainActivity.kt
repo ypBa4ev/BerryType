@@ -41,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -1249,7 +1250,12 @@ class MainActivity : ComponentActivity() {
                                             fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
                                             FilterChip(
                                                 selected = dictSubTab == 0,
                                                 onClick = { dictSubTab = 0 },
@@ -1766,6 +1772,14 @@ class MainActivity : ComponentActivity() {
                                                             }
                                                         }
                                                     }
+                                                    if (filteredBlocked.size > 60) {
+                                                        Text(
+                                                            text = "Показаны первые 60 из ${filteredBlocked.size}. Уточните поиск.",
+                                                            fontSize = 11.sp,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -1867,6 +1881,25 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             },
                                             modifier = Modifier.fillMaxWidth()
+                                        )
+
+                                        val keyStorageStatus = remember(settings.geminiApiKey) {
+                                            BerryPrefs.getGeminiKeyStorageStatus(context)
+                                        }
+                                        val keyStorageHint = when (keyStorageStatus) {
+                                            "encrypted" -> "Ключ зашифрован локально (Android Keystore, AES-256-GCM)"
+                                            "legacy" -> "Ожидает шифрования в Android Keystore — сохраните ключ повторно"
+                                            "error" -> "Не удалось зашифровать ключ через Android Keystore — введите его заново"
+                                            else -> "После ввода ключ шифруется локально (Android Keystore, AES-256-GCM) и не попадает в резервные копии"
+                                        }
+                                        Text(
+                                            text = keyStorageHint,
+                                            fontSize = 10.sp,
+                                            color = if (keyStorageStatus == "error") {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
                                         )
 
                                         Row(
@@ -2803,6 +2836,45 @@ private fun SettingsExtensionsTab(
             }
         }
     }
+
+    HorizontalDivider()
+
+    val clipContext = LocalContext.current
+    SettingSwitchRow(
+        "Не запоминать коды и номера карт",
+        "Пропускает одноразовые 2FA/SMS-коды и номера карт при копировании",
+        settings.clipboardFilterSensitive
+    ) { onUpdate(settings.copy(clipboardFilterSensitive = it)) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "Автоочистка незакреплённого буфера",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            BerryEngine.CLIPBOARD_TTL_HOURS_OPTIONS.forEach { hours ->
+                FilterChip(
+                    selected = BerryEngine.normalizeClipboardTtlHours(settings.clipboardTtlHours) == hours,
+                    onClick = {
+                        onUpdate(settings.copy(clipboardTtlHours = hours))
+                        BerryPrefs.pruneClipboardHistoryNow(clipContext)
+                    },
+                    label = { Text(BerryEngine.formatClipboardTtlLabel(hours), fontSize = 11.sp) }
+                )
+            }
+        }
+        Text(
+            text = "Закреплённые шаблоны хранятся бессрочно и не удаляются автоматически.",
+            fontSize = 10.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
 }
 
 @Composable
@@ -2932,60 +3004,158 @@ private fun SettingsThemesTab(
                 }
             }
 
-            BerryEngine.ACCENT_PRESETS.chunked(4).forEach { rowPresets ->
+            val mPrimary = MaterialTheme.colorScheme.primary
+            val effectiveAccentArgb: Long = activeAccentHex?.let { norm ->
+                val clean = norm.removePrefix("#").toLongOrNull(16) ?: 0x00A878L
+                0xFF000000L or clean
+            } ?: (
+                0xFF000000L or
+                    ((mPrimary.red * 255f).roundToInt().toLong() shl 16) or
+                    ((mPrimary.green * 255f).roundToInt().toLong() shl 8) or
+                    (mPrimary.blue * 255f).roundToInt().toLong()
+            )
+            val (accentHue, accentSatRaw, accentLightRaw) = BerryEngine.argbToHsl(effectiveAccentArgb)
+            val sliderSat = if (accentSatRaw < 12f) 90f else accentSatRaw
+            val sliderLight = accentLightRaw.coerceIn(15f, 92f)
+            val hueBrush = Brush.horizontalGradient(
+                listOf(
+                    Color(0xFFFF0000),
+                    Color(0xFFFFFF00),
+                    Color(0xFF00FF00),
+                    Color(0xFF00FFFF),
+                    Color(0xFF0000FF),
+                    Color(0xFFFF00FF),
+                    Color(0xFFFF0000)
+                )
+            )
+            val lightBrush = Brush.horizontalGradient(
+                listOf(
+                    Color(BerryEngine.hslToArgb(accentHue, sliderSat, 15f).toInt()),
+                    Color(BerryEngine.hslToArgb(accentHue, sliderSat, 50f).toInt()),
+                    Color(BerryEngine.hslToArgb(accentHue, sliderSat, 92f).toInt())
+                )
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    rowPresets.forEach { preset ->
-                        val isSelected = activeAccentHex == preset.hex
-                        val swatchColor = Color(preset.argb.toInt())
-                        val onSwatch = if (BerryEngine.contrastRatio(preset.argb, 0xFF111315L) >= BerryEngine.contrastRatio(preset.argb, 0xFFFFFFFFL)) {
-                            Color(0xFF111315)
-                        } else {
-                            Color.White
-                        }
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .border(
-                                    width = if (isSelected) 2.dp else 1.dp,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                .background(
-                                    if (isSelected) MaterialTheme.colorScheme.surface else Color.Transparent
-                                )
-                                .clickable {
-                                    accentHexInput = preset.hex
-                                    accentHexError = false
-                                    onUpdate(settings.copy(customAccentHex = preset.hex))
-                                }
-                                .padding(vertical = 6.dp, horizontal = 2.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(CircleShape)
-                                    .background(swatchColor),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (isSelected) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = onSwatch,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                }
-                            }
-                            Text(text = preset.name, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
+                    Text("Оттенок", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${accentHue.roundToInt()}°", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(34.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(12.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(hueBrush)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
+                    )
+                    Slider(
+                        value = accentHue,
+                        onValueChange = { nextHue ->
+                            val nextHex = BerryEngine.hslToHex(nextHue, sliderSat, sliderLight)
+                            accentHexInput = nextHex
+                            accentHexError = false
+                            onUpdate(settings.copy(customAccentHex = nextHex))
+                        },
+                        valueRange = 0f..360f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color(BerryEngine.hslToArgb(accentHue, sliderSat, sliderLight).toInt()),
+                            activeTrackColor = Color.Transparent,
+                            inactiveTrackColor = Color.Transparent
+                        )
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Яркость", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("${sliderLight.roundToInt()}%", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(34.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(12.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(lightBrush)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(6.dp))
+                    )
+                    Slider(
+                        value = sliderLight,
+                        onValueChange = { nextLight ->
+                            val nextHex = BerryEngine.hslToHex(accentHue, sliderSat, nextLight)
+                            accentHexInput = nextHex
+                            accentHexError = false
+                            onUpdate(settings.copy(customAccentHex = nextHex))
+                        },
+                        valueRange = 15f..92f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color(BerryEngine.hslToArgb(accentHue, sliderSat, sliderLight).toInt()),
+                            activeTrackColor = Color.Transparent,
+                            inactiveTrackColor = Color.Transparent
+                        )
+                    )
+                }
+            }
+
+            val previewBg = MaterialTheme.colorScheme.primary
+            val previewFg = MaterialTheme.colorScheme.onPrimary
+            val previewBgArgb = 0xFF000000L or ((previewBg.red * 255f).roundToInt().toLong() shl 16) or ((previewBg.green * 255f).roundToInt().toLong() shl 8) or (previewBg.blue * 255f).roundToInt().toLong()
+            val previewFgArgb = 0xFF000000L or ((previewFg.red * 255f).roundToInt().toLong() shl 16) or ((previewFg.green * 255f).roundToInt().toLong() shl 8) or (previewFg.blue * 255f).roundToInt().toLong()
+            val previewRatio = BerryEngine.contrastRatio(previewBgArgb, previewFgArgb)
+            val usesDarkOnPrimary = BerryEngine.contrastRatio(previewFgArgb, 0xFF000000L) < 2.2
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(previewBg)
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = if (activeAccentHex != null) "Свой акцент" else "Monet",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = previewFg
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "Подсказка",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
                     }
                 }
+                Text(
+                    text = String.format(java.util.Locale.US, "WCAG %.1f:1 · %s", previewRatio, if (usesDarkOnPrimary) "автоподбор: тёмный текст" else "автоподбор: светлый текст"),
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             Row(

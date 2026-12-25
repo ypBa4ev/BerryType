@@ -377,10 +377,96 @@ export function getContrastRatio(hexA: string, hexB: string): number {
   return (light + 0.05) / (dark + 0.05);
 }
 
-function pickReadableOnColor(bgHex: string): string {
+export function pickReadableOnColor(bgHex: string): string {
   const whiteContrast = getContrastRatio(bgHex, '#FFFFFF');
   const darkContrast = getContrastRatio(bgHex, '#111315');
   return darkContrast >= whiteContrast ? '#111315' : '#FFFFFF';
+}
+
+export function ensureReadableText(
+  bgHex: string,
+  preferredTextHex: string,
+  minRatio = 4.5
+): string {
+  if (getContrastRatio(bgHex, preferredTextHex) >= minRatio) {
+    return preferredTextHex;
+  }
+  return pickReadableOnColor(bgHex);
+}
+
+export interface HslColor {
+  h: number;
+  s: number;
+  l: number;
+}
+
+export function hexToHsl(rawHex: string): HslColor | null {
+  const normalized = normalizeAccentHex(rawHex);
+  if (!normalized) return null;
+  const { r, g, b } = hexToRgb(normalized);
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
+  const l = (max + min) / 2;
+  let h = 0;
+  let s = 0;
+  if (max !== min) {
+    const d = max - min;
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+    switch (max) {
+      case rn:
+        h = (gn - bn) / d + (gn < bn ? 6 : 0);
+        break;
+      case gn:
+        h = (bn - rn) / d + 2;
+        break;
+      default:
+        h = (rn - gn) / d + 4;
+        break;
+    }
+    h *= 60;
+  }
+  return {
+    h: Math.round(h) % 360,
+    s: Math.round(s * 100),
+    l: Math.round(l * 100),
+  };
+}
+
+export function hslToHex(h: number, s: number, l: number): string {
+  const hue = ((h % 360) + 360) % 360;
+  const sat = Math.max(0, Math.min(100, s)) / 100;
+  const lig = Math.max(0, Math.min(100, l)) / 100;
+  const c = (1 - Math.abs(2 * lig - 1)) * sat;
+  const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+  const m = lig - c / 2;
+  let rn = 0;
+  let gn = 0;
+  let bn = 0;
+  if (hue < 60) {
+    rn = c; gn = x; bn = 0;
+  } else if (hue < 120) {
+    rn = x; gn = c; bn = 0;
+  } else if (hue < 180) {
+    rn = 0; gn = c; bn = x;
+  } else if (hue < 240) {
+    rn = 0; gn = x; bn = c;
+  } else if (hue < 300) {
+    rn = x; gn = 0; bn = c;
+  } else {
+    rn = c; gn = 0; bn = x;
+  }
+  return rgbToHex({
+    r: (rn + m) * 255,
+    g: (gn + m) * 255,
+    b: (bn + m) * 255,
+  });
+}
+
+export function isLightOnColor(hex: string): boolean {
+  return getRelativeLuminance(hex) > 0.4;
 }
 
 export interface DerivedAccentTokens {
@@ -406,25 +492,33 @@ export function deriveAccentTokens(
   const black: Rgb = { r: 14, g: 16, b: 20 };
 
   if (!isDark) {
-    // Keep saturated colors crisp while ensuring strong readability on light surfaces
+    // Keep very light / acid colors readable on light surfaces while preserving hue and enforcing WCAG AA text
     let primaryRgb = base;
     let primaryHex = rgbToHex(primaryRgb);
     if (getRelativeLuminance(primaryHex) > 0.42) {
-      primaryRgb = mixRgb(base, black, 0.34);
+      primaryRgb = mixRgb(base, black, 0.24);
       primaryHex = rgbToHex(primaryRgb);
     }
     const onPrimary = pickReadableOnColor(primaryHex);
     const primaryContainer = rgbToHex(mixRgb(base, white, 0.78));
-    const onPrimaryContainer = rgbToHex(mixRgb(base, black, 0.72));
+    const onPrimaryContainer = ensureReadableText(
+      primaryContainer,
+      rgbToHex(mixRgb(base, black, 0.72)),
+      4.5
+    );
+    const flickBg = primaryHex;
+    const flickText = onPrimary;
+    const bubbleOutgoing = primaryHex;
+    const bubbleOutgoingText = onPrimary;
     return {
       primary: primaryHex,
       onPrimary,
       primaryContainer,
       onPrimaryContainer,
-      flickBg: primaryHex,
-      flickText: onPrimary,
-      bubbleOutgoing: primaryHex,
-      bubbleOutgoingText: onPrimary,
+      flickBg,
+      flickText,
+      bubbleOutgoing,
+      bubbleOutgoingText,
     };
   }
 
@@ -437,7 +531,11 @@ export function deriveAccentTokens(
   }
   const onPrimary = pickReadableOnColor(primaryHex);
   const primaryContainer = rgbToHex(mixRgb(base, black, 0.58));
-  const onPrimaryContainer = rgbToHex(mixRgb(base, white, 0.8));
+  const onPrimaryContainer = ensureReadableText(
+    primaryContainer,
+    rgbToHex(mixRgb(base, white, 0.8)),
+    4.5
+  );
   const bubbleOutgoing = rgbToHex(mixRgb(base, black, 0.35));
   const bubbleOutgoingText = pickReadableOnColor(bubbleOutgoing);
   return {

@@ -2291,10 +2291,69 @@ object BerryEngine {
         return (light + 0.05) / (dark + 0.05)
     }
 
-    private fun pickReadableOnArgb(bgArgb: Long): Long {
+    fun pickReadableOnArgb(bgArgb: Long): Long {
         val white = 0xFFFFFFFFL
         val dark = 0xFF111315L
         return if (contrastRatio(bgArgb, dark) >= contrastRatio(bgArgb, white)) dark else white
+    }
+
+    fun ensureReadableOnArgb(bgArgb: Long, preferredArgb: Long, minRatio: Double = 4.5): Long {
+        return if (contrastRatio(bgArgb, preferredArgb) >= minRatio) preferredArgb else pickReadableOnArgb(bgArgb)
+    }
+
+    fun argbToHsl(argb: Long): Triple<Float, Float, Float> {
+        val r = (((argb shr 16) and 0xFFL).toFloat()) / 255f
+        val g = (((argb shr 8) and 0xFFL).toFloat()) / 255f
+        val b = ((argb and 0xFFL).toFloat()) / 255f
+        val max = maxOf(r, g, b)
+        val min = minOf(r, g, b)
+        val l = (max + min) / 2f
+        val h: Float
+        val s: Float
+        if (max == min) {
+            h = 0f
+            s = 0f
+        } else {
+            val d = max - min
+            s = if (l > 0.5f) d / (2f - max - min) else d / (max + min)
+            val rawH = when (max) {
+                r -> (g - b) / d + if (g < b) 6f else 0f
+                g -> (b - r) / d + 2f
+                else -> (r - g) / d + 4f
+            }
+            h = (rawH * 60f).let { if (it < 0f) it + 360f else it }
+        }
+        return Triple((Math.round(h) % 360).toFloat(), Math.round(s * 100f).toFloat(), Math.round(l * 100f).toFloat())
+    }
+
+    fun hslToArgb(h: Float, s: Float, l: Float): Long {
+        val hue = ((h % 360f) + 360f) % 360f
+        val sat = (s.coerceIn(0f, 100f)) / 100f
+        val lig = (l.coerceIn(0f, 100f)) / 100f
+        val c = (1f - kotlin.math.abs(2f * lig - 1f)) * sat
+        val x = c * (1f - kotlin.math.abs((hue / 60f) % 2f - 1f))
+        val m = lig - c / 2f
+        val (rn, gn, bn) = when {
+            hue < 60f -> Triple(c, x, 0f)
+            hue < 120f -> Triple(x, c, 0f)
+            hue < 180f -> Triple(0f, c, x)
+            hue < 240f -> Triple(0f, x, c)
+            hue < 300f -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        return packArgb(
+            Math.round((rn + m) * 255f),
+            Math.round((gn + m) * 255f),
+            Math.round((bn + m) * 255f)
+        )
+    }
+
+    fun hslToHex(h: Float, s: Float, l: Float): String {
+        val argb = hslToArgb(h, s, l)
+        val r = ((argb shr 16) and 0xFFL).toInt()
+        val g = ((argb shr 8) and 0xFFL).toInt()
+        val b = (argb and 0xFFL).toInt()
+        return String.format(java.util.Locale.US, "#%02X%02X%02X", r, g, b)
     }
 
     fun deriveAccentPalette(rawHex: String?, isDark: Boolean): AccentPalette? {
@@ -2307,17 +2366,23 @@ object BerryEngine {
             var primaryRgb = base
             var primaryArgb = packArgb(primaryRgb.first, primaryRgb.second, primaryRgb.third)
             if (relativeLuminance(primaryArgb) > 0.42) {
-                primaryRgb = mixRgb(base, black, 0.34)
+                primaryRgb = mixRgb(base, black, 0.24)
                 primaryArgb = packArgb(primaryRgb.first, primaryRgb.second, primaryRgb.third)
             }
             val onPrimary = pickReadableOnArgb(primaryArgb)
             val contRgb = mixRgb(base, white, 0.78)
+            val contArgb = packArgb(contRgb.first, contRgb.second, contRgb.third)
             val onContRgb = mixRgb(base, black, 0.72)
+            val onContArgb = ensureReadableOnArgb(
+                contArgb,
+                packArgb(onContRgb.first, onContRgb.second, onContRgb.third),
+                4.5
+            )
             return AccentPalette(
                 primaryArgb = primaryArgb,
                 onPrimaryArgb = onPrimary,
-                primaryContainerArgb = packArgb(contRgb.first, contRgb.second, contRgb.third),
-                onPrimaryContainerArgb = packArgb(onContRgb.first, onContRgb.second, onContRgb.third),
+                primaryContainerArgb = contArgb,
+                onPrimaryContainerArgb = onContArgb,
                 flickBgArgb = primaryArgb,
                 flickTextArgb = onPrimary
             )
@@ -2331,12 +2396,18 @@ object BerryEngine {
         }
         val onPrimary = pickReadableOnArgb(primaryArgb)
         val contRgb = mixRgb(base, black, 0.58)
+        val contArgb = packArgb(contRgb.first, contRgb.second, contRgb.third)
         val onContRgb = mixRgb(base, white, 0.8)
+        val onContArgb = ensureReadableOnArgb(
+            contArgb,
+            packArgb(onContRgb.first, onContRgb.second, onContRgb.third),
+            4.5
+        )
         return AccentPalette(
             primaryArgb = primaryArgb,
             onPrimaryArgb = onPrimary,
-            primaryContainerArgb = packArgb(contRgb.first, contRgb.second, contRgb.third),
-            onPrimaryContainerArgb = packArgb(onContRgb.first, onContRgb.second, onContRgb.third),
+            primaryContainerArgb = contArgb,
+            onPrimaryContainerArgb = onContArgb,
             flickBgArgb = primaryArgb,
             flickTextArgb = onPrimary
         )
@@ -3724,6 +3795,307 @@ object BerryEngine {
     fun buildGoogleTranslateWebUrl(text: String, source: String, target: String): String {
         val encoded = java.net.URLEncoder.encode(text.trim().take(800), "UTF-8")
         return "https://translate.google.com/?sl=$source&tl=$target&text=$encoded&op=translate"
+    }
+
+    const val API_KEY_ENVELOPE_PREFIX = "enc:v1:"
+    private const val API_KEY_GCM_IV_BYTES = 12
+    private const val API_KEY_GCM_MIN_CT_BYTES = 16 // 128-bit GCM auth tag
+
+    fun encodeApiKeyEnvelope(iv: ByteArray, ciphertext: ByteArray): String {
+        require(iv.size == API_KEY_GCM_IV_BYTES) { "Invalid IV length" }
+        require(ciphertext.size >= API_KEY_GCM_MIN_CT_BYTES) { "Invalid ciphertext length" }
+        val encoder = java.util.Base64.getEncoder()
+        return API_KEY_ENVELOPE_PREFIX +
+            encoder.encodeToString(iv) +
+            ":" +
+            encoder.encodeToString(ciphertext)
+    }
+
+    fun parseApiKeyEnvelope(raw: String?): Pair<ByteArray, ByteArray>? {
+        if (raw.isNullOrBlank() || !raw.startsWith(API_KEY_ENVELOPE_PREFIX)) return null
+        val body = raw.removePrefix(API_KEY_ENVELOPE_PREFIX)
+        val sep = body.indexOf(':')
+        if (sep <= 0 || sep >= body.lastIndex || body.indexOf(':', sep + 1) != -1) return null
+        val ivPart = body.substring(0, sep)
+        val ctPart = body.substring(sep + 1)
+        return runCatching {
+            val decoder = java.util.Base64.getDecoder()
+            val iv = decoder.decode(ivPart)
+            val ct = decoder.decode(ctPart)
+            if (iv.size != API_KEY_GCM_IV_BYTES || ct.size < API_KEY_GCM_MIN_CT_BYTES) null
+            else iv to ct
+        }.getOrNull()
+    }
+
+    fun isEncryptedApiKeyEnvelope(raw: String?): Boolean = parseApiKeyEnvelope(raw) != null
+
+    fun shouldMigratePlaintextApiKey(encryptedRaw: String?, legacyPlainRaw: String?): Boolean {
+        val hasValidEnc = !encryptedRaw.isNullOrBlank() && isEncryptedApiKeyEnvelope(encryptedRaw)
+        return !hasValidEnc && !legacyPlainRaw.isNullOrBlank()
+    }
+
+    const val DEFAULT_CLIPBOARD_TTL_HOURS = 24
+    private const val MS_PER_HOUR = 3_600_000L
+    val CLIPBOARD_TTL_HOURS_OPTIONS = listOf(1, 6, 24, 168, 0)
+
+    private val PURE_CARD_CHARS_RE = Regex("^\\d[\\d\\s\\-\\u00A0]{11,30}\\d$")
+    private val CARD_CANDIDATE_RE = Regex("(?<![+\\d])(?:\\d[\\s\\-\\u00A0]?){12,18}\\d(?!\\d)")
+    private val BARE_OTP_RE = Regex("^\\d{4,8}$")
+    private val SPACED_OTP_RE = Regex("^\\d{3}[\\s\\-\\u00A0]\\d{3}$")
+    private val OTP_KEYWORD_RE = Regex(
+        "(?:^|[^\\p{L}\\d])(?:код|парол[ья]|otp|2fa|sms|pin|пин|подтвержд\\p{L}*|никому не сообщ\\p{L}*|verification code|security code|auth code|one[- ]time|do not share)(?:$|[^\\p{L}\\d])",
+        RegexOption.IGNORE_CASE
+    )
+    private val OTP_TOKEN_RE = Regex("(?<![+\\d])(?:\\d{3}[\\s\\-\\u00A0]\\d{3}|\\d{4,8})(?!\\d)")
+
+    fun normalizeClipboardTtlHours(raw: Int): Int =
+        if (raw in CLIPBOARD_TTL_HOURS_OPTIONS) raw else DEFAULT_CLIPBOARD_TTL_HOURS
+
+    fun formatClipboardTtlLabel(hours: Int): String = when (normalizeClipboardTtlHours(hours)) {
+        1 -> "1 ч"
+        6 -> "6 ч"
+        24 -> "24 ч"
+        168 -> "7 дн"
+        0 -> "Выкл"
+        else -> "24 ч"
+    }
+
+    fun pruneExpiredClipboardEntries(
+        entries: List<ClipboardEntry>,
+        ttlHours: Int,
+        nowMs: Long
+    ): List<ClipboardEntry> {
+        val safeTtl = normalizeClipboardTtlHours(ttlHours)
+        if (safeTtl <= 0) return entries
+        val cutoff = nowMs - safeTtl.toLong() * MS_PER_HOUR
+        val filtered = entries.filter { entry ->
+            if (entry.pinned) true
+            else if (entry.updatedAt <= 0L) true
+            else entry.updatedAt >= cutoff
+        }
+        return if (filtered.size == entries.size) entries else filtered
+    }
+
+    fun isValidLuhn(digits: String): Boolean {
+        if (digits.length !in 13..19) return false
+        var sum = 0
+        var alt = false
+        for (i in digits.length - 1 downTo 0) {
+            val ch = digits[i]
+            if (ch !in '0'..'9') return false
+            var n = ch - '0'
+            if (alt) {
+                n *= 2
+                if (n > 9) n -= 9
+            }
+            sum += n
+            alt = !alt
+        }
+        return sum % 10 == 0
+    }
+
+    fun isLikelyCardNumber(raw: String): Boolean {
+        val clean = raw.trim()
+        if (clean.isEmpty() || clean.length > 64) return false
+        if (PURE_CARD_CHARS_RE.matches(clean)) {
+            val digits = clean.filter { it in '0'..'9' }
+            if (isValidLuhn(digits)) return true
+        }
+        for (match in CARD_CANDIDATE_RE.findAll(clean)) {
+            val digits = match.value.filter { it in '0'..'9' }
+            if (isValidLuhn(digits)) return true
+        }
+        return false
+    }
+
+    fun isLikelyOtpCode(raw: String): Boolean {
+        val clean = raw.trim()
+        if (clean.isEmpty() || clean.length > 80) return false
+        if (BARE_OTP_RE.matches(clean)) {
+            if (clean.length == 4) {
+                val year = clean.toIntOrNull()
+                if (year != null && year in 1900..2099) return false
+            }
+            return true
+        }
+        if (SPACED_OTP_RE.matches(clean)) return true
+        if (OTP_KEYWORD_RE.containsMatchIn(clean) && OTP_TOKEN_RE.containsMatchIn(clean)) return true
+        return false
+    }
+
+    fun detectSensitiveClipboardKind(raw: String): String? {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return null
+        if (isLikelyCardNumber(clean)) return "card"
+        if (isLikelyOtpCode(clean)) return "otp"
+        return null
+    }
+
+    const val QUICK_PASTE_TTL_MS = 60_000L
+    const val QUICK_PASTE_MAX_CHARS = 2_000
+    private const val QUICK_PASTE_FUTURE_SKEW_MS = 5_000L
+    private val URL_QUICK_PASTE_RE = Regex("^(?:https?://|www\\.)\\S+$", RegexOption.IGNORE_CASE)
+    private val URL_PREFIX_STRIP_RE = Regex("^https?://(?:www\\.)?|^www\\.", RegexOption.IGNORE_CASE)
+    private val WHITESPACE_COLLAPSE_RE = Regex("\\s+")
+
+    fun classifyQuickPasteKind(raw: String): String {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return "text"
+        if (isLikelyCardNumber(clean)) return "card"
+        if (isLikelyOtpCode(clean)) return "otp"
+        if (URL_QUICK_PASTE_RE.matches(clean)) return "url"
+        return "text"
+    }
+
+    fun createQuickPasteClip(raw: String, copiedAt: Long): QuickPasteClip? {
+        val clean = raw.trim()
+        if (clean.isEmpty() || clean.length > QUICK_PASTE_MAX_CHARS || copiedAt <= 0L) return null
+        return QuickPasteClip(
+            text = clean,
+            copiedAt = copiedAt,
+            kind = classifyQuickPasteKind(clean)
+        )
+    }
+
+    fun isQuickPasteFresh(
+        copiedAt: Long,
+        nowMs: Long,
+        ttlMs: Long = QUICK_PASTE_TTL_MS
+    ): Boolean {
+        if (copiedAt <= 0L || ttlMs <= 0L) return false
+        val age = nowMs - copiedAt
+        return age >= -QUICK_PASTE_FUTURE_SKEW_MS && age < ttlMs
+    }
+
+    fun getQuickPasteRemainingMs(
+        copiedAt: Long,
+        nowMs: Long,
+        ttlMs: Long = QUICK_PASTE_TTL_MS
+    ): Long {
+        if (!isQuickPasteFresh(copiedAt, nowMs, ttlMs)) return 0L
+        return (copiedAt + ttlMs - nowMs).coerceIn(0L, ttlMs)
+    }
+
+    private fun truncateChipPreview(value: String, maxChars: Int): String {
+        val safeMax = maxChars.coerceAtLeast(4)
+        if (value.length <= safeMax) return value
+        return value.take(safeMax).trimEnd() + "…"
+    }
+
+    private fun extractCardLast4(raw: String): String? {
+        val clean = raw.trim()
+        if (PURE_CARD_CHARS_RE.matches(clean)) {
+            val digits = clean.filter { it in '0'..'9' }
+            if (isValidLuhn(digits)) return digits.takeLast(4)
+        }
+        for (match in CARD_CANDIDATE_RE.findAll(clean)) {
+            val digits = match.value.filter { it in '0'..'9' }
+            if (isValidLuhn(digits)) return digits.takeLast(4)
+        }
+        return null
+    }
+
+    fun formatQuickPasteChipLabel(
+        raw: String,
+        kind: String = classifyQuickPasteKind(raw),
+        maxChars: Int = 18
+    ): String {
+        val clean = raw.trim()
+        return when (kind) {
+            "card" -> {
+                val last4 = extractCardLast4(clean)
+                if (last4 != null) "Вставить •••• $last4" else "Вставить карту"
+            }
+            "otp" -> {
+                val token = OTP_TOKEN_RE.find(clean)?.value?.trim()
+                    ?: truncateChipPreview(WHITESPACE_COLLAPSE_RE.replace(clean, " "), maxChars)
+                "Код: $token"
+            }
+            "url" -> {
+                val stripped = WHITESPACE_COLLAPSE_RE.replace(
+                    URL_PREFIX_STRIP_RE.replace(clean, ""),
+                    " "
+                )
+                "Вставить " + truncateChipPreview(stripped, maxChars)
+            }
+            else -> {
+                val collapsed = WHITESPACE_COLLAPSE_RE.replace(clean, " ")
+                "Вставить " + truncateChipPreview(collapsed, maxChars)
+            }
+        }
+    }
+
+    fun canShowQuickPasteInField(
+        fieldKind: String,
+        isIncognito: Boolean,
+        clipKind: String
+    ): Boolean {
+        if (fieldKind == "password" || isIncognito) return false
+        if (fieldKind == "otp") return clipKind == "otp"
+        return true
+    }
+
+    private val EMAIL_ADDRESS_RE = Regex("^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
+    private val MAILTO_PREFIX_RE = Regex("^mailto:", RegexOption.IGNORE_CASE)
+
+    fun extractEmailAddress(raw: String): String? {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return null
+        val candidate = if (MAILTO_PREFIX_RE.containsMatchIn(clean)) {
+            val withoutScheme = clean.substring("mailto:".length)
+                .substringBefore('?')
+                .substringBefore('#')
+                .replace("%40", "@", ignoreCase = true)
+                .trim()
+            withoutScheme
+        } else {
+            clean
+        }
+        return if (EMAIL_ADDRESS_RE.matches(candidate)) candidate else null
+    }
+
+    fun isMailtoUri(raw: String): Boolean {
+        val clean = raw.trim()
+        return MAILTO_PREFIX_RE.containsMatchIn(clean) && extractEmailAddress(clean) != null
+    }
+
+    fun buildMailtoUri(raw: String): String? {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return null
+        if (isMailtoUri(clean)) return clean
+        val email = extractEmailAddress(clean) ?: return null
+        return "mailto:$email"
+    }
+
+    fun isLikelyUrlEntry(raw: String): Boolean {
+        val clean = raw.trim()
+        if (clean.isEmpty() || clean.any { it.isWhitespace() }) return false
+        return URL_QUICK_PASTE_RE.matches(clean)
+    }
+
+    fun filterClipboardEntries(
+        entries: List<ClipboardEntry>,
+        query: String,
+        mode: String = "all"
+    ): List<ClipboardEntry> {
+        val q = query.trim().lowercase()
+        val isEmailAlias = q == "mailto" || q == "mailto:" || q == "email" || q == "почта"
+        val isUrlAlias = q == "url" || q == "ссылка" || q == "ссылки"
+        return entries.filter { entry ->
+            val isEmail = extractEmailAddress(entry.text) != null
+            val isUrl = isLikelyUrlEntry(entry.text)
+            val modeOk = when (mode) {
+                "pinned" -> entry.pinned
+                "email" -> isEmail
+                "url" -> isUrl
+                else -> true
+            }
+            if (!modeOk) return@filter false
+            if (q.isEmpty()) return@filter true
+            entry.text.lowercase().contains(q) ||
+                (isEmailAlias && isEmail) ||
+                (isUrlAlias && isUrl)
+        }
     }
 }
 

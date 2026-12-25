@@ -124,8 +124,8 @@ test('android GitHub template exports full 6-file Kotlin Compose IME architectur
   assert.ok(gradle.includes('BERRY_KEY_PASSWORD'));
   assert.equal(gradle.includes('berrytype-update-key'), false, 'Hardcoded keystore password must be removed');
   assert.ok(gradle.includes('storeType = "PKCS12"'));
-  assert.ok(gradle.includes('versionCode = if (buildNum <= 1) 260 else 254 + buildNum'));
-  assert.ok(gradle.includes('versionName = "0.0.30"'));
+  assert.ok(gradle.includes('versionCode = if (buildNum <= 1) 262 else 256 + buildNum'));
+  assert.ok(gradle.includes('versionName = "0.0.32"'));
   assert.ok(gradle.includes('buildConfig = true'));
   assert.ok(gradle.includes('isMinifyEnabled = true'));
   assert.ok(gradle.includes('isShrinkResources = true'));
@@ -486,9 +486,19 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
 
   const readme = byPath.get('README.md')!;
   assert.ok(
-    readme.includes('v0.0.30') &&
+    readme.includes('v0.0.32') &&
+      readme.includes('v0.0.31') &&
+      readme.includes('v0.0.30') &&
       readme.includes('v0.0.29') &&
       readme.includes('v0.0.28') &&
+      readme.includes('Слайдеры цвета и контроль контраста ручного акцента') &&
+      readme.includes('WCAG') &&
+      readme.includes('Чип быстрой вставки свежего копирования') &&
+      readme.includes('mailto:') &&
+      readme.includes('Android Keystore') &&
+      readme.includes('AES-256-GCM') &&
+      readme.includes('Автоочистка незакреплённого буфера обмена (TTL)') &&
+      readme.includes('Не запоминать коды и номера карт') &&
       readme.includes('Многодвижковый переводчик RU ↔ EN') &&
       readme.includes('ML Kit офлайн') &&
       readme.includes('Google Переводчик онлайн') &&
@@ -525,7 +535,7 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
       readme.includes('T9 (3×4)') &&
       readme.includes('джойстик') &&
       readme.includes('15 000+'),
-    'README.md must document current v0.0.30 features including multi-engine translator, Free Tier Gemini models, manual accent override, forget-word long-press, backup diff preview, smart T9 AI skip, and previous v0.0.29/v0.0.28 capabilities'
+    'README.md must document current v0.0.32 features including accent sliders and WCAG contrast, quick-paste chip, clipboard search and mailto:, plus v0.0.31/v0.0.30/v0.0.29/v0.0.28 capabilities'
   );
 
   const workflow = byPath.get('.github/workflows/android-apk.yml')!;
@@ -537,7 +547,7 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
   assert.ok(workflow.includes('softprops/action-gh-release@v3'), 'Workflow must publish APK release with Node 24 action-gh-release@v3');
   assert.ok(workflow.includes('secrets.BERRY_KEYSTORE_BASE64'), 'Workflow must decode signing keystore from GitHub Secrets');
   assert.ok(workflow.includes('gradle assembleRelease --no-daemon'), 'Workflow must build Release APK');
-  assert.ok(workflow.includes('app-release.apk') && workflow.includes('berrytype-v0.0.30-release-apk'), 'Workflow must upload and publish signed Release APK');
+  assert.ok(workflow.includes('app-release.apk') && workflow.includes('berrytype-v0.0.32-release-apk'), 'Workflow must upload and publish signed Release APK');
   assert.ok(workflow.includes('Verify signed Release APK'), 'Workflow must verify signed Release APK output exists');
   assert.ok(workflow.includes('EXPECTED_CERT_SHA256') && workflow.includes('apksigner'), 'Workflow must verify APK SHA-256 matches keystore');
   assert.equal(workflow.includes('assembleDebug'), false, 'Workflow should no longer build debug APK');
@@ -900,9 +910,14 @@ test('Android template includes manual accent color override on top of Monet', (
 
   assert.ok(ime.includes('resolveBerryTokens(context, settings.monetSeed, isDark, isAmoled, settings.customAccentHex)'));
 
-  assert.ok(activity.includes('import androidx.compose.material.icons.rounded.Check'));
+  assert.ok(engine.includes('fun ensureReadableOnArgb('));
+  assert.ok(engine.includes('fun argbToHsl('));
+  assert.ok(engine.includes('fun hslToHex('));
+  assert.ok(activity.includes('import androidx.compose.ui.graphics.Brush'));
   assert.ok(activity.includes('Ручной акцент поверх Monet'));
-  assert.ok(activity.includes('BerryEngine.ACCENT_PRESETS'));
+  assert.ok(activity.includes('BerryEngine.hslToHex('));
+  assert.ok(activity.includes('Brush.horizontalGradient'));
+  assert.ok(activity.includes('WCAG %.1f:1'));
   assert.ok(activity.includes('BerryEngine.deriveAccentPalette(settings.customAccentHex, isDark)'));
   assert.ok(activity.includes('onUpdate(settings.copy(monetSeed = seed, customAccentHex = ""))'));
   assert.ok(activity.includes('MonetSeed.SYSTEM to systemSwatch'));
@@ -1052,3 +1067,119 @@ test('Android template replaces deprecated gemini-2.5-flash with selectable Free
   assert.ok(activity.includes('Автопереключение при 429 / 404'));
   assert.ok(tests.includes('fun geminiModelNormalizationAndFallback()'));
 });
+
+test('Android template encrypts Gemini API key with AndroidKeyStore AES-GCM and migrates legacy plaintext', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+
+  const prefs = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryPrefs.kt')!;
+  const engine = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryEngine.kt')!;
+  const activity = byPath.get('android/app/src/main/java/dev/berrytype/ime/MainActivity.kt')!;
+  const tests = byPath.get('android/app/src/test/java/dev/berrytype/ime/BerryEngineTest.kt')!;
+
+  assert.ok(prefs.includes('AndroidKeyStore'));
+  assert.ok(prefs.includes('AES/GCM/NoPadding'));
+  assert.ok(prefs.includes('KeyGenParameterSpec'));
+  assert.ok(prefs.includes('GCMParameterSpec'));
+  assert.ok(prefs.includes('.setKeySize(256)'));
+  assert.ok(prefs.includes('.setRandomizedEncryptionRequired(true)'));
+  assert.ok(prefs.includes('cipher.updateAAD(API_KEY_AAD)'));
+  assert.ok(prefs.includes('gemini_api_key_enc'));
+  assert.ok(prefs.includes('.remove(PREF_GEMINI_KEY_LEGACY)'));
+  assert.ok(prefs.includes('fun getGeminiKeyStorageStatus(context: Context): String'));
+  assert.ok(!prefs.includes('.putString("gemini_api_key"'), 'Must not persist Gemini API key in plaintext SharedPreferences');
+  assert.ok(!prefs.includes('put("geminiApiKey"'), 'Must not export Gemini API key in backup JSON');
+
+  assert.ok(engine.includes('fun encodeApiKeyEnvelope(iv: ByteArray, ciphertext: ByteArray): String'));
+  assert.ok(engine.includes('fun parseApiKeyEnvelope(raw: String?): Pair<ByteArray, ByteArray>?'));
+  assert.ok(engine.includes('fun shouldMigratePlaintextApiKey(encryptedRaw: String?, legacyPlainRaw: String?): Boolean'));
+  assert.ok(engine.includes('java.util.Base64'), 'Envelope helpers must stay pure JVM for unit tests');
+
+  assert.ok(activity.includes('BerryPrefs.getGeminiKeyStorageStatus(context)'));
+  assert.ok(activity.includes('Android Keystore, AES-256-GCM'));
+
+  assert.ok(tests.includes('fun apiKeyEnvelopeAndMigrationHelpers()'));
+});
+
+test('Android template supports clipboard TTL auto-pruning and OTP/card filtering', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+
+  const prefs = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryPrefs.kt')!;
+  const engine = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryEngine.kt')!;
+  const ime = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryImeService.kt')!;
+  const activity = byPath.get('android/app/src/main/java/dev/berrytype/ime/MainActivity.kt')!;
+  const tests = byPath.get('android/app/src/test/java/dev/berrytype/ime/BerryEngineTest.kt')!;
+
+  assert.ok(prefs.includes('val clipboardTtlHours: Int = 24'));
+  assert.ok(prefs.includes('val clipboardFilterSensitive: Boolean = true'));
+  assert.ok(prefs.includes('val updatedAt: Long = 0L'));
+  assert.ok(prefs.includes('BerryEngine.pruneExpiredClipboardEntries('));
+  assert.ok(prefs.includes('BerryEngine.detectSensitiveClipboardKind('));
+  assert.ok(prefs.includes('fun pruneClipboardHistoryNow('));
+  assert.ok(prefs.includes('put("clipboardTtlHours"'));
+  assert.ok(prefs.includes('put("clipboardFilterSensitive"'));
+
+  assert.ok(engine.includes('fun pruneExpiredClipboardEntries('));
+  assert.ok(engine.includes('fun isValidLuhn(digits: String): Boolean'));
+  assert.ok(engine.includes('fun isLikelyCardNumber(raw: String): Boolean'));
+  assert.ok(engine.includes('fun isLikelyOtpCode(raw: String): Boolean'));
+  assert.ok(engine.includes('fun detectSensitiveClipboardKind(raw: String): String?'));
+
+  assert.ok(ime.includes('activeSettings.clipboardFilterSensitive && BerryEngine.detectSensitiveClipboardKind(raw) != null'));
+  assert.ok(activity.includes('Автоочистка незакреплённого буфера'));
+  assert.ok(activity.includes('Не запоминать коды и номера карт'));
+  assert.ok(tests.includes('fun clipboardTtlAndSensitiveFilter()'));
+});
+
+test('Android template includes transient in-memory quick-paste suggestion chip with privacy gating', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+
+  const engine = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryEngine.kt')!;
+  const ime = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryImeService.kt')!;
+  const prefs = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryPrefs.kt')!;
+  const tests = byPath.get('android/app/src/test/java/dev/berrytype/ime/BerryEngineTest.kt')!;
+
+  assert.ok(prefs.includes('data class QuickPasteClip('));
+  assert.ok(engine.includes('const val QUICK_PASTE_TTL_MS = 60_000L'));
+  assert.ok(engine.includes('fun formatQuickPasteChipLabel('));
+  assert.ok(engine.includes('fun canShowQuickPasteInField('));
+  assert.ok(engine.includes('fun isQuickPasteFresh('));
+
+  assert.ok(ime.includes('private fun captureQuickPasteClip('));
+  assert.ok(ime.includes('captureQuickPasteClip(cm, fromListener = true)'));
+  assert.ok(ime.includes('isClipSensitive(clip)'));
+  assert.ok(ime.includes('BerryEngine.canShowQuickPasteInField('));
+  assert.ok(ime.includes('BerryEngine.formatQuickPasteChipLabel('));
+  assert.ok(
+    !prefs.includes('quickPasteClip') && !prefs.includes('quick_paste'),
+    'Quick-paste clip must remain strictly in-memory'
+  );
+  assert.ok(tests.includes('fun quickPasteChipFormattingAndFreshness()'));
+});
+
+test('Android template supports clipboard search, filter chips, and mailto helpers', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+
+  const engine = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryEngine.kt')!;
+  const drawers = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryDrawers.kt')!;
+  const ime = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryImeService.kt')!;
+  const tests = byPath.get('android/app/src/test/java/dev/berrytype/ime/BerryEngineTest.kt')!;
+
+  assert.ok(engine.includes('fun extractEmailAddress(raw: String): String?'));
+  assert.ok(engine.includes('fun isMailtoUri(raw: String): Boolean'));
+  assert.ok(engine.includes('fun buildMailtoUri(raw: String): String?'));
+  assert.ok(engine.includes('fun isLikelyUrlEntry(raw: String): Boolean'));
+  assert.ok(engine.includes('fun filterClipboardEntries('));
+
+  assert.ok(drawers.includes('BerryEngine.buildMailtoUri('));
+  assert.ok(drawers.includes('BerryEngine.filterClipboardEntries('));
+  assert.ok(drawers.includes('mailto:'));
+  assert.ok(ime.includes('var clipboardSearchMode by remember'));
+  assert.ok(ime.includes('BerryEngine.filterClipboardEntries('));
+  assert.ok(tests.includes('fun mailtoHelpersAndClipboardSearch()'));
+});
+
+

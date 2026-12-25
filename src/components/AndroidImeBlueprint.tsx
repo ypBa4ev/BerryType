@@ -51,7 +51,7 @@ export const AndroidImeBlueprint: React.FC = () => {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'berrytype-github-project-v0.0.30.zip';
+      a.download = 'berrytype-github-project-v0.0.32.zip';
       a.click();
       URL.revokeObjectURL(url);
     } catch (err: unknown) {

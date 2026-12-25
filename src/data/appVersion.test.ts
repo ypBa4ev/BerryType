@@ -59,7 +59,7 @@ test('parseSemverTuple and isNewerVersion compare release tags accurately', () =
   assert.equal(isNewerVersion('v0.1.0', '0.0.27'), true);
   assert.equal(isNewerVersion('v0.0.27-b10', '0.0.27'), false);
   assert.equal(isNewerVersion('v0.0.26', '0.0.27'), false);
-  assert.equal(APP_VERSION, '0.0.30');
-  assert.ok(APP_VERSION_CODE >= 260);
+  assert.equal(APP_VERSION, '0.0.32');
+  assert.ok(APP_VERSION_CODE >= 262);
   assert.equal(DEFAULT_GITHUB_REPO, 'ypBa4ev/BerryType');
 });

@@ -18,14 +18,20 @@ import {
   PinOff,
   Plus,
   Scissors,
+  Search,
   Trash2,
   X,
 } from 'lucide-react';
 import {
   CLIPBOARD_TEMPLATE_VARIABLES,
+  buildMailtoUri,
   expandClipboardTemplate,
+  extractEmailAddress,
+  filterClipboardEntries,
   hasTemplateVariables,
+  isMailtoUri,
   type ClipboardEntry,
+  type ClipboardFilterMode,
 } from '../engine/clipboardHistory';
 import type { LangSwitchMode, LanguageCode } from '../engine/keyboardLayouts';
 import type { KeyboardLayoutMode } from '../engine/keyboardSettings';
@@ -765,9 +771,17 @@ export const ClipboardDrawer: React.FC<ClipboardDrawerProps> = ({
 }) => {
   const [addingTemplate, setAddingTemplate] = useState(false);
   const [templateDraft, setTemplateDraft] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterMode, setFilterMode] = useState<ClipboardFilterMode>('all');
 
-  const pinnedItems = items.filter((item) => item.pinned);
-  const unpinnedItems = items.filter((item) => !item.pinned);
+  const allUnpinnedCount = items.filter((item) => !item.pinned).length;
+  const filteredItems = filterClipboardEntries(items, searchQuery, filterMode);
+  const pinnedItems = filteredItems.filter((item) => item.pinned);
+  const unpinnedItems = filteredItems.filter((item) => !item.pinned);
+
+  const emailCount = items.filter((item) => extractEmailAddress(item.text) !== null).length;
+  const urlCount = items.filter((item) => /^(?:https?:\/\/|www\.)\S+$/i.test(item.text.trim())).length;
+  const pinnedCount = items.length - allUnpinnedCount;
 
   const submitTemplate = () => {
     const clean = templateDraft.trim();
@@ -777,11 +791,25 @@ export const ClipboardDrawer: React.FC<ClipboardDrawerProps> = ({
     setAddingTemplate(false);
   };
 
+  const filterChips: Array<{ id: ClipboardFilterMode; label: string; count: number }> = [
+    { id: 'all', label: 'Все', count: items.length },
+    { id: 'pinned', label: 'Закреп.', count: pinnedCount },
+    { id: 'email', label: 'Почта', count: emailCount },
+    { id: 'url', label: 'Ссылки', count: urlCount },
+  ];
+
   const renderEntryCard = (entry: ClipboardEntry, idx: number) => {
     const isDynamic = entry.pinned && hasTemplateVariables(entry.text);
+    const isMailto = isMailtoUri(entry.text);
+    const emailAddr = extractEmailAddress(entry.text);
+    const mailtoUri = emailAddr ? buildMailtoUri(entry.text) : null;
+    const primaryPasteText = isMailto && emailAddr ? emailAddr : entry.text;
+    const displayText = isMailto && emailAddr ? emailAddr : entry.text;
     const expandedTitle = isDynamic
       ? `${entry.text} → ${expandClipboardTemplate(entry.text)}`
-      : entry.text;
+      : isMailto && emailAddr
+        ? `Нажмите для вставки ${emailAddr}`
+        : entry.text;
     return (
     <div
       key={`${entry.pinned ? 'pin' : 'hist'}-${entry.text}-${idx}`}
@@ -794,12 +822,12 @@ export const ClipboardDrawer: React.FC<ClipboardDrawerProps> = ({
     >
       <button
         type="button"
-        onClick={() => onPasteItem(entry.text)}
+        onClick={() => onPasteItem(primaryPasteText)}
         className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-xs font-medium"
         style={{ color: entry.pinned ? tokens.onPrimaryContainer : tokens.keyText }}
         title={expandedTitle}
       >
-        <span className="truncate">{entry.text}</span>
+        <span className="truncate">{displayText}</span>
         {isDynamic && (
           <span
             data-testid="clipboard-template-var-badge"
@@ -813,6 +841,26 @@ export const ClipboardDrawer: React.FC<ClipboardDrawerProps> = ({
           </span>
         )}
       </button>
+      {mailtoUri && (
+        <button
+          type="button"
+          data-testid={isMailto ? 'clipboard-paste-mailto-uri' : 'clipboard-paste-mailto'}
+          onClick={() => onPasteItem(mailtoUri)}
+          title={
+            isMailto
+              ? `Вставить полную ссылку: ${mailtoUri}`
+              : `Вставить как ${mailtoUri}`
+          }
+          className="shrink-0 px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold border transition-transform active:scale-95"
+          style={{
+            borderColor: tokens.keyBorder,
+            backgroundColor: entry.pinned ? tokens.keyBg : tokens.stripBg,
+            color: tokens.primary,
+          }}
+        >
+          mailto:
+        </button>
+      )}
       <button
         type="button"
         onClick={() => onTogglePinItem(entry.text)}
@@ -888,7 +936,7 @@ export const ClipboardDrawer: React.FC<ClipboardDrawerProps> = ({
           >
             Из ОС
           </button>
-          {unpinnedItems.length > 0 && (
+          {allUnpinnedCount > 0 && (
             <button
               type="button"
               onClick={onClearAll}
@@ -979,6 +1027,63 @@ export const ClipboardDrawer: React.FC<ClipboardDrawerProps> = ({
         </div>
       )}
 
+      {items.length > 0 && (
+        <div className="shrink-0 flex flex-col gap-1">
+          <div
+            className="w-full flex items-center gap-1.5 h-7 px-2 rounded-lg border"
+            style={{
+              backgroundColor: tokens.keyBg,
+              borderColor: searchQuery ? tokens.primary : tokens.keyBorder,
+            }}
+          >
+            <Search className="w-3.5 h-3.5 shrink-0" style={{ color: searchQuery ? tokens.primary : tokens.keySubText }} aria-hidden="true" />
+            <input
+              type="text"
+              data-testid="clipboard-search-input"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Поиск по буферу, email или mailto…"
+              className="flex-1 min-w-0 bg-transparent text-[11px] outline-none"
+              style={{ color: tokens.keyText }}
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                data-testid="clipboard-search-clear"
+                onClick={() => setSearchQuery('')}
+                aria-label="Очистить поиск"
+                className="p-0.5 rounded opacity-70 hover:opacity-100"
+                style={{ color: tokens.keySubText }}
+              >
+                <X className="w-3 h-3" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+            {filterChips.map((chip) => {
+              const active = filterMode === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  data-testid={`clipboard-filter-${chip.id}`}
+                  onClick={() => setFilterMode(chip.id)}
+                  className="px-2 h-6 rounded-lg text-[10px] font-semibold whitespace-nowrap border transition-colors shrink-0"
+                  style={{
+                    backgroundColor: active ? tokens.primaryContainer : tokens.keyBg,
+                    color: active ? tokens.onPrimaryContainer : tokens.keySubText,
+                    borderColor: active ? tokens.primary : tokens.keyBorder,
+                  }}
+                >
+                  {chip.label}
+                  {chip.count > 0 && chip.id !== 'all' ? ` ${chip.count}` : ''}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {items.length === 0 ? (
         <div
           className="flex-1 min-h-0 rounded-2xl p-4 flex items-center justify-center text-center text-xs border"
@@ -989,6 +1094,32 @@ export const ClipboardDrawer: React.FC<ClipboardDrawerProps> = ({
           }}
         >
           Буфер обмена пуст. Копируйте любой текст или нажмите «+ Шаблон».
+        </div>
+      ) : filteredItems.length === 0 ? (
+        <div
+          data-testid="clipboard-empty-filter"
+          className="flex-1 min-h-0 rounded-2xl p-3 flex flex-col items-center justify-center text-center gap-1.5 text-xs border"
+          style={{
+            backgroundColor: tokens.keyBg,
+            borderColor: tokens.keyBorder,
+            color: tokens.keySubText,
+          }}
+        >
+          <span>По текущему фильтру ничего не найдено</span>
+          <button
+            type="button"
+            onClick={() => {
+              setSearchQuery('');
+              setFilterMode('all');
+            }}
+            className="px-2.5 py-1 rounded-lg text-[11px] font-semibold"
+            style={{
+              backgroundColor: tokens.primaryContainer,
+              color: tokens.onPrimaryContainer,
+            }}
+          >
+            Сбросить фильтр
+          </button>
         </div>
       ) : (
         <div className="flex-1 min-h-0 space-y-1.5 overflow-y-auto pr-0.5">

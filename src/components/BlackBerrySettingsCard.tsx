@@ -52,6 +52,10 @@ import {
   type TranslatorPriority,
 } from '../engine/translatorProviders';
 import {
+  CLIPBOARD_TTL_OPTIONS,
+  normalizeClipboardTtlHours,
+} from '../engine/clipboardHistory';
+import {
   GEMINI_MODEL_OPTIONS,
   formatGeminiModelChainLabel,
   getGeminiModelOption,
@@ -65,8 +69,10 @@ import {
   type LanguageCode,
 } from '../engine/keyboardLayouts';
 import {
-  ACCENT_PRESETS,
   MONET_THEMES,
+  getContrastRatio,
+  hexToHsl,
+  hslToHex,
   normalizeAccentHex,
   type MonetSeedId,
   type ThemeVariant,
@@ -513,6 +519,7 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
             <span className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
               Личных слов: {learnedWords.length} · Сторонних словарей:{' '}
               {externalDictionaries.filter((d) => d.enabled).length}
+              {blockedWords.length > 0 ? ` · Скрытых: ${blockedWords.length}` : ''}
             </span>
             <button
               type="button"
@@ -873,7 +880,7 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                         }
                         className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors whitespace-nowrap ${
                           active
-                            ? 'text-white border-transparent'
+                            ? 'border-transparent'
                             : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
                         }`}
                         style={
@@ -1071,6 +1078,94 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
               onResetDefaults={onResetTextShortcuts}
             />
           </div>
+          <div className="py-2.5 space-y-2.5" data-testid="clipboard-privacy-settings">
+            <SettingsToggleRow
+              label="Не запоминать коды и номера карт"
+              description="Автоматически пропускает одноразовые 2FA/SMS-коды и номера карт при копировании"
+              checked={settings.clipboardFilterSensitive}
+              onToggle={() =>
+                onUpdateSetting(
+                  'clipboardFilterSensitive',
+                  !settings.clipboardFilterSensitive
+                )
+              }
+              accentColor={activeTokens.primary}
+              darkMode={darkMode}
+            />
+            <div className="space-y-1.5 px-1">
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className={`text-xs font-medium ${
+                    darkMode ? 'text-slate-200' : 'text-slate-800'
+                  }`}
+                >
+                  Автоочистка незакреплённого буфера
+                </span>
+                <span
+                  className={`text-[11px] ${
+                    darkMode ? 'text-slate-400' : 'text-slate-500'
+                  }`}
+                >
+                  {(() => {
+                    const ttl = normalizeClipboardTtlHours(
+                      settings.clipboardTtlHours
+                    );
+                    const match = CLIPBOARD_TTL_OPTIONS.find(
+                      (o) => o.hours === ttl
+                    );
+                    return match ? match.label : '24 ч';
+                  })()}
+                </span>
+              </div>
+              <div
+                className="flex flex-wrap gap-1.5"
+                role="radiogroup"
+                aria-label="Срок хранения незакреплённого буфера обмена"
+              >
+                {CLIPBOARD_TTL_OPTIONS.map((opt) => {
+                  const active =
+                    normalizeClipboardTtlHours(settings.clipboardTtlHours) ===
+                    opt.hours;
+                  return (
+                    <button
+                      key={opt.hours}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      data-testid={`clipboard-ttl-${opt.hours}`}
+                      onClick={() =>
+                        onUpdateSetting('clipboardTtlHours', opt.hours)
+                      }
+                      className={`px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                        active
+                          ? 'border-transparent'
+                          : darkMode
+                          ? 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                          : 'border-slate-300 text-slate-700 hover:bg-slate-100'
+                      }`}
+                      style={
+                        active
+                          ? {
+                              backgroundColor: activeTokens.primary,
+                              color: activeTokens.onPrimary,
+                            }
+                          : undefined
+                      }
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p
+                className={`text-[11px] ${
+                  darkMode ? 'text-slate-400' : 'text-slate-500'
+                }`}
+              >
+                Закреплённые шаблоны хранятся бессрочно и не удаляются автоматически.
+              </p>
+            </div>
+          </div>
           <div className="pt-2.5 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
             <Sliders className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>
@@ -1208,137 +1303,180 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                 )}
               </div>
 
-              <div className="grid grid-cols-4 sm:grid-cols-8 gap-1.5">
-                {ACCENT_PRESETS.map((preset) => {
-                  const normalizedCurrent = normalizeAccentHex(settings.customAccentHex);
-                  const active = normalizedCurrent === preset.hex;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      data-testid={`custom-accent-preset-${preset.id}`}
-                      aria-label={`Акцент ${preset.name} (${preset.hex})`}
-                      aria-pressed={active}
-                      onClick={() => {
-                        setAccentHexDraft(preset.hex);
-                        onUpdateSetting('customAccentHex', preset.hex);
-                      }}
-                      className={`flex flex-col items-center gap-1 py-1.5 px-1 rounded-xl border transition-all ${
-                        active
-                          ? 'border-slate-900 dark:border-slate-100 bg-white dark:bg-slate-900 shadow-xs'
-                          : 'border-transparent hover:border-slate-300/80 dark:hover:border-slate-700 hover:bg-white/70 dark:hover:bg-slate-800/70'
-                      }`}
-                    >
-                      <span
-                        className="w-6 h-6 rounded-full border border-black/15 flex items-center justify-center"
-                        style={{ backgroundColor: preset.hex }}
-                      >
-                        {active && (
-                          <Check
-                            className="w-3.5 h-3.5"
-                            style={{ color: activeTokens.onPrimary }}
-                            strokeWidth={2.75}
-                            aria-hidden="true"
+              {(() => {
+                const normalizedCurrent = normalizeAccentHex(settings.customAccentHex);
+                const fallbackHex = MONET_THEMES[monetSeed].swatchHex;
+                const effectiveHex = normalizedCurrent ?? fallbackHex;
+                const hsl = hexToHsl(effectiveHex) ?? { h: 150, s: 85, l: 48 };
+                const sliderSat = hsl.s < 12 ? 90 : hsl.s;
+                const contrast = getContrastRatio(activeTokens.primary, activeTokens.onPrimary);
+                const usesDarkText = activeTokens.onPrimary.toUpperCase() === '#111315' ||
+                  getContrastRatio(activeTokens.onPrimary, '#000000') < 2.2;
+                const hueTrack =
+                  'linear-gradient(90deg, #FF0000 0%, #FFFF00 17%, #00FF00 33%, #00FFFF 50%, #0000FF 67%, #FF00FF 83%, #FF0000 100%)';
+                const lightnessTrack = `linear-gradient(90deg, ${hslToHex(
+                  hsl.h,
+                  sliderSat,
+                  15
+                )} 0%, ${hslToHex(hsl.h, sliderSat, 50)} 50%, ${hslToHex(
+                  hsl.h,
+                  sliderSat,
+                  92
+                )} 100%)`;
+
+                return (
+                  <>
+                    <div className="space-y-2.5">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400">
+                          <label htmlFor="custom-accent-hue">Оттенок</label>
+                          <span className="font-mono tabular-nums">{hsl.h}°</span>
+                        </div>
+                        <input
+                          id="custom-accent-hue"
+                          type="range"
+                          min={0}
+                          max={360}
+                          value={hsl.h}
+                          data-testid="custom-accent-hue-slider"
+                          aria-label="Оттенок ручного акцента"
+                          onChange={(e) => {
+                            const nextHue = Number(e.target.value);
+                            const nextLight = Math.max(15, Math.min(92, hsl.l));
+                            const nextHex = hslToHex(nextHue, sliderSat, nextLight);
+                            setAccentHexDraft(nextHex);
+                            onUpdateSetting('customAccentHex', nextHex);
+                          }}
+                          style={{ background: hueTrack }}
+                          className="w-full h-3 rounded-full appearance-none cursor-pointer border border-black/10 dark:border-white/15 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-5 [&::-webkit-slider-thumb]:h-5 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-slate-900 [&::-webkit-slider-thumb]:shadow-sm [&::-moz-range-thumb]:w-5 [&::-moz-range-thumb]:h-5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-white [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-slate-900 [&::-moz-range-thumb]:shadow-sm"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400">
+                          <label htmlFor="custom-accent-lightness">Яркость</label>
+                          <span className="font-mono tabular-nums">{hsl.l}%</span>
+                        </div>
+                        <input
+                          id="custom-accent-lightness"
+                          type="range"
+                          min={15}
+                          max={92}
+                          value={Math.max(15, Math.min(92, hsl.l))}
+                          data-testid="custom-accent-lightness-slider"
+                          aria-label="Яркость ручного акцента"
+                          onChange={(e) => {
+                            const nextLight = Number(e.target.value);
+                            const nextHex = hslToHex(hsl.h, sliderSat, nextLight);
+                            setAccentHexDraft(nextHex);
+                            onUpdateSetting('customAccentHex', nextHex);
+                          }}
+                          style={{ background: lightnessTrack }}
+                          className="w-full h-3 rounded-full appearance-none cursor-pointer border border-black/10 dark:border-white/15 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-5 [&::-webkit-slider-thumb]:h-5 [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-slate-900 [&::-webkit-slider-thumb]:shadow-sm [&::-moz-range-thumb]:w-5 [&::-moz-range-thumb]:h-5 [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:bg-white [&::-moz-range-thumb]:border-2 [&::-moz-range-thumb]:border-slate-900 [&::-moz-range-thumb]:shadow-sm"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
+                      <div className="flex items-center gap-2">
+                        <label
+                          className="relative w-9 h-9 rounded-xl border border-slate-300 dark:border-slate-600 overflow-hidden shrink-0 cursor-pointer"
+                          title="Выбрать произвольный акцент"
+                        >
+                          <input
+                            type="color"
+                            aria-label="Выбрать произвольный акцент-цвет"
+                            data-testid="custom-accent-color-picker"
+                            value={effectiveHex}
+                            onChange={(e) => {
+                              const next = normalizeAccentHex(e.target.value);
+                              if (next) {
+                                setAccentHexDraft(next);
+                                onUpdateSetting('customAccentHex', next);
+                              }
+                            }}
+                            className="absolute -inset-2 w-14 h-14 cursor-pointer border-0 p-0"
                           />
-                        )}
-                      </span>
-                      <span className="text-[10px] font-medium text-slate-700 dark:text-slate-300 truncate max-w-full">
-                        {preset.name}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+                        </label>
+                        <input
+                          type="text"
+                          value={accentHexDraft}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setAccentHexDraft(val);
+                            if (val.trim() === '') {
+                              onUpdateSetting('customAccentHex', '');
+                              return;
+                            }
+                            const normalized = normalizeAccentHex(val);
+                            if (normalized && val.trim().replace(/^#/, '').length === 6) {
+                              onUpdateSetting('customAccentHex', normalized);
+                            }
+                          }}
+                          onBlur={() => {
+                            const normalized = normalizeAccentHex(accentHexDraft);
+                            if (accentHexDraft.trim() === '') {
+                              setAccentHexDraft('');
+                              onUpdateSetting('customAccentHex', '');
+                            } else if (normalized) {
+                              setAccentHexDraft(normalized);
+                              onUpdateSetting('customAccentHex', normalized);
+                            } else {
+                              setAccentHexDraft(normalizedCurrent ?? '');
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              const normalized = normalizeAccentHex(accentHexDraft);
+                              if (normalized) {
+                                setAccentHexDraft(normalized);
+                                onUpdateSetting('customAccentHex', normalized);
+                              }
+                            }
+                          }}
+                          placeholder="#RRGGBB (из Monet)"
+                          aria-label="HEX код ручного акцента"
+                          data-testid="custom-accent-hex-input"
+                          className="w-40 px-2.5 py-1.5 text-xs font-mono rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-400/50"
+                        />
+                      </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
-                <div className="flex items-center gap-2">
-                  <label
-                    className="relative w-9 h-9 rounded-xl border border-slate-300 dark:border-slate-600 overflow-hidden shrink-0 cursor-pointer"
-                    title="Выбрать произвольный акцент"
-                  >
-                    <input
-                      type="color"
-                      aria-label="Выбрать произвольный акцент-цвет"
-                      data-testid="custom-accent-color-picker"
-                      value={normalizeAccentHex(settings.customAccentHex) ?? MONET_THEMES[monetSeed].swatchHex}
-                      onChange={(e) => {
-                        const next = normalizeAccentHex(e.target.value);
-                        if (next) {
-                          setAccentHexDraft(next);
-                          onUpdateSetting('customAccentHex', next);
-                        }
-                      }}
-                      className="absolute -inset-2 w-14 h-14 cursor-pointer border-0 p-0"
-                    />
-                  </label>
-                  <input
-                    type="text"
-                    value={accentHexDraft}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setAccentHexDraft(val);
-                      if (val.trim() === '') {
-                        onUpdateSetting('customAccentHex', '');
-                        return;
-                      }
-                      const normalized = normalizeAccentHex(val);
-                      if (normalized && val.trim().replace(/^#/, '').length === 6) {
-                        onUpdateSetting('customAccentHex', normalized);
-                      }
-                    }}
-                    onBlur={() => {
-                      const normalized = normalizeAccentHex(accentHexDraft);
-                      if (accentHexDraft.trim() === '') {
-                        setAccentHexDraft('');
-                        onUpdateSetting('customAccentHex', '');
-                      } else if (normalized) {
-                        setAccentHexDraft(normalized);
-                        onUpdateSetting('customAccentHex', normalized);
-                      } else {
-                        setAccentHexDraft(normalizeAccentHex(settings.customAccentHex) ?? '');
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        const normalized = normalizeAccentHex(accentHexDraft);
-                        if (normalized) {
-                          setAccentHexDraft(normalized);
-                          onUpdateSetting('customAccentHex', normalized);
-                        }
-                      }
-                    }}
-                    placeholder="#RRGGBB (из Monet)"
-                    aria-label="HEX код ручного акцента"
-                    data-testid="custom-accent-hex-input"
-                    className="w-44 px-2.5 py-1.5 text-xs font-mono rounded-xl border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-400/50"
-                  />
-                </div>
+                      <div
+                        className="flex flex-wrap items-center gap-1.5"
+                        aria-label="Превью контраста акцента"
+                        data-testid="custom-accent-preview"
+                      >
+                        <span
+                          className="px-2.5 py-1 rounded-lg text-[11px] font-semibold"
+                          style={{
+                            backgroundColor: activeTokens.primary,
+                            color: activeTokens.onPrimary,
+                          }}
+                        >
+                          {normalizedCurrent ? 'Свой акцент' : 'Monet'}
+                        </span>
+                        <span
+                          className="px-2 py-1 rounded-lg text-[11px] font-medium"
+                          style={{
+                            backgroundColor: activeTokens.primaryContainer,
+                            color: activeTokens.onPrimaryContainer,
+                          }}
+                        >
+                          Подсказка
+                        </span>
+                      </div>
+                    </div>
 
-                <div
-                  className="flex items-center gap-1.5"
-                  aria-label="Превью контраста акцента"
-                  data-testid="custom-accent-preview"
-                >
-                  <span
-                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold"
-                    style={{
-                      backgroundColor: activeTokens.primary,
-                      color: activeTokens.onPrimary,
-                    }}
-                  >
-                    {normalizeAccentHex(settings.customAccentHex) ? 'Свой акцент' : 'Monet'}
-                  </span>
-                  <span
-                    className="px-2 py-1 rounded-lg text-[11px] font-medium"
-                    style={{
-                      backgroundColor: activeTokens.primaryContainer,
-                      color: activeTokens.onPrimaryContainer,
-                    }}
-                  >
-                    Подсказка
-                  </span>
-                </div>
-              </div>
+                    <div
+                      className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums"
+                      data-testid="custom-accent-contrast-info"
+                    >
+                      WCAG {contrast.toFixed(1)}:1 ·{' '}
+                      {usesDarkText ? 'автоподбор: тёмный текст' : 'автоподбор: светлый текст'}
+                    </div>
+                  </>
+                );
+              })()}
             </div>
 
             <hr className="border-slate-100 dark:border-slate-800" />
@@ -2233,12 +2371,15 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                         onClick={() => onUpdateSetting('aiModel', opt.id)}
                         className={`px-2.5 py-1 min-h-[28px] rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
                           active
-                            ? 'text-white shadow-sm'
+                            ? 'shadow-sm'
                             : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                         }`}
                         style={
                           active
-                            ? { backgroundColor: activeTokens.primary }
+                            ? {
+                                backgroundColor: activeTokens.primary,
+                                color: activeTokens.onPrimary,
+                              }
                             : undefined
                         }
                       >
@@ -2770,8 +2911,11 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                         }
                         setPendingBackup(null);
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] rounded-xl text-xs font-semibold text-white hover:opacity-90 transition-opacity whitespace-nowrap"
-                      style={{ backgroundColor: activeTokens.primary }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] rounded-xl text-xs font-semibold hover:opacity-90 transition-opacity whitespace-nowrap"
+                      style={{
+                        backgroundColor: activeTokens.primary,
+                        color: activeTokens.onPrimary,
+                      }}
                     >
                       <Check className="w-3.5 h-3.5" aria-hidden="true" />
                       <span>

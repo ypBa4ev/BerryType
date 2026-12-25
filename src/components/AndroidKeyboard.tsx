@@ -19,10 +19,12 @@ import {
   Shield,
   TextCursorInput,
   ClipboardList,
+  ClipboardPaste,
   Maximize2,
   Minimize2,
   ArrowLeftRight,
   Languages,
+  X,
 } from 'lucide-react';
 import {
   ClipboardDrawer,
@@ -35,8 +37,12 @@ import {
 } from './KeyboardUtilityDrawers';
 import { EmojiDrawer } from './EmojiDrawer';
 import {
+  canShowQuickPasteInField,
   expandClipboardTemplate,
+  formatQuickPasteChipLabel,
+  isQuickPasteFresh,
   type ClipboardEntry,
+  type QuickPasteClip,
 } from '../engine/clipboardHistory';
 import {
   computeKeyboardBodyHeightPx,
@@ -217,6 +223,10 @@ interface AndroidKeyboardProps {
   onRemoveClipboardItem: (text: string) => void;
   onClearClipboard: () => void;
   onReadSystemClipboard: () => void;
+  quickPasteClip?: QuickPasteClip | null;
+  isMidWord?: boolean;
+  onAcceptQuickPaste?: (clip: QuickPasteClip) => void;
+  onDismissQuickPaste?: () => void;
   onTogglePhysical: () => void;
   onToggleSound: () => void;
   onToggleAi: () => void;
@@ -346,6 +356,10 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
   onRemoveClipboardItem,
   onClearClipboard,
   onReadSystemClipboard,
+  quickPasteClip = null,
+  isMidWord = false,
+  onAcceptQuickPaste,
+  onDismissQuickPaste,
   onTogglePhysical,
   onToggleSound,
   onToggleAi,
@@ -1838,6 +1852,87 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                 : 'T9'}
           </button>
         )}
+        {(() => {
+          const showQuickPasteChip = Boolean(
+            quickPasteClip &&
+              onAcceptQuickPaste &&
+              isQuickPasteFresh(quickPasteClip.copiedAt) &&
+              !isMidWord &&
+              t9Digits.length === 0 &&
+              multitapCycleChars.length === 0 &&
+              !glideActive &&
+              glidePostCandidates.length <= 1 &&
+              !pendingForgetWord &&
+              canShowQuickPasteInField({
+                fieldKind: inputPolicy?.fieldKind ?? 'standard',
+                isIncognito: Boolean(inputPolicy?.noPersonalizedLearning),
+                clipKind: quickPasteClip.kind,
+              })
+          );
+          if (showQuickPasteChip && quickPasteClip && onAcceptQuickPaste) {
+            const chipLabel = formatQuickPasteChipLabel(
+              quickPasteClip.text,
+              quickPasteClip.kind
+            );
+            return (
+              <div className="flex items-center flex-1 min-w-0 gap-1.5 overflow-hidden">
+                <div
+                  data-testid="quick-paste-chip"
+                  className="inline-flex items-center rounded-lg shrink-0 max-w-full overflow-hidden border border-black/5 dark:border-white/10"
+                  style={{
+                    backgroundColor: tokens.primaryContainer,
+                    color: tokens.onPrimaryContainer,
+                  }}
+                >
+                  <button
+                    type="button"
+                    data-testid="quick-paste-apply"
+                    onClick={() => {
+                      emitFeedback('flick');
+                      onAcceptQuickPaste(quickPasteClip);
+                    }}
+                    title={
+                      quickPasteClip.kind === 'card'
+                        ? 'Вставить скопированный номер карты'
+                        : `Вставить: ${quickPasteClip.text}`
+                    }
+                    className="inline-flex items-center gap-1.5 pl-2 pr-1.5 py-1 min-h-[26px] text-[12px] font-semibold whitespace-nowrap transition-opacity hover:opacity-90 active:scale-[0.98]"
+                    style={{ color: tokens.onPrimaryContainer }}
+                  >
+                    <ClipboardPaste className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate max-w-[205px]">{chipLabel}</span>
+                  </button>
+                  {onDismissQuickPaste && (
+                    <button
+                      type="button"
+                      data-testid="quick-paste-dismiss"
+                      onClick={() => {
+                        emitFeedback('tap');
+                        onDismissQuickPaste();
+                      }}
+                      aria-label="Скрыть подсказку вставки"
+                      title="Скрыть"
+                      className="inline-flex items-center justify-center px-1.5 min-h-[26px] transition-colors hover:bg-black/10 dark:hover:bg-white/10 active:scale-90"
+                      style={{ color: tokens.onPrimaryContainer }}
+                    >
+                      <X className="w-3 h-3 shrink-0 opacity-75" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+                {!allowSuggestions && (
+                  <span
+                    data-testid="policy-strip-notice"
+                    className="inline-flex items-center gap-1 text-[11px] truncate font-medium min-w-0"
+                    style={{ color: tokens.primary }}
+                  >
+                    <Lock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span className="truncate">OTP</span>
+                  </span>
+                )}
+              </div>
+            );
+          }
+          return (
         <div className="flex items-center flex-1 min-w-0 divide-x divide-black/10 dark:divide-white/10 overflow-x-auto no-scrollbar">
           {pendingForgetWord && onForgetWord ? (
             <div
@@ -2165,6 +2260,8 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
             })
           )}
         </div>
+          );
+        })()}
 
         {!(pendingForgetWord && onForgetWord) && (
         <button

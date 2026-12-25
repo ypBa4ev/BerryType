@@ -77,6 +77,7 @@ export const DictionaryManagerPanel: React.FC<DictionaryManagerPanelProps> = ({
   const [blockedQuery, setBlockedQuery] = useState('');
   const [newWordInput, setNewWordInput] = useState('');
   const [personalFeedback, setPersonalFeedback] = useState<string | null>(null);
+  const [blockedFeedback, setBlockedFeedback] = useState<string | null>(null);
 
   const [createMode, setCreateMode] = useState<CreateMode>('none');
   const [customName, setCustomName] = useState('');
@@ -351,6 +352,7 @@ export const DictionaryManagerPanel: React.FC<DictionaryManagerPanelProps> = ({
             role="tab"
             data-testid="dict-tab-blocked"
             aria-selected={subTab === 'blocked'}
+            title="Забытые и скрытые слова из подсказок"
             onClick={() => setSubTab('blocked')}
             className={`px-3 py-1.5 min-h-[32px] rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
               subTab === 'blocked'
@@ -854,16 +856,29 @@ export const DictionaryManagerPanel: React.FC<DictionaryManagerPanelProps> = ({
             />
           </div>
 
+          {blockedFeedback && (
+            <p
+              className="text-xs text-emerald-700 dark:text-emerald-400"
+              role="status"
+              data-testid="blocked-feedback"
+            >
+              {blockedFeedback}
+            </p>
+          )}
+
           <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
             <span className="font-mono tabular-nums">
               {blockedQuery.trim()
                 ? `Найдено: ${filteredBlocked.length} из ${blockedWords.length}`
-                : `Скрыто слов: ${blockedWords.length}`}
+                : `Скрыто (забыто) слов: ${blockedWords.length}`}
             </span>
             {blockedWords.length > 0 && onClearBlockedWords && (
               <button
                 type="button"
-                onClick={onClearBlockedWords}
+                onClick={() => {
+                  onClearBlockedWords();
+                  setBlockedFeedback('Список скрытых слов очищен');
+                }}
                 className="inline-flex items-center gap-1 text-xs font-medium text-rose-600 dark:text-rose-400 hover:underline"
               >
                 <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -895,7 +910,10 @@ export const DictionaryManagerPanel: React.FC<DictionaryManagerPanelProps> = ({
                     <button
                       type="button"
                       data-testid={`unblock-word-${word}`}
-                      onClick={() => onUnblockWord(word)}
+                      onClick={() => {
+                        onUnblockWord(word);
+                        setBlockedFeedback(`Слово «${word}» возвращено в подсказки`);
+                      }}
                       aria-label={`Разблокировать слово «${word}»`}
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors shrink-0"
                     >

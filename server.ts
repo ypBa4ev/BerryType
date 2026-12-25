@@ -812,7 +812,7 @@ async function createApp() {
       res.setHeader('Expires', '0');
       res.setHeader(
         'Content-Disposition',
-        'attachment; filename="berrytype-github-project-v0.0.30.zip"'
+        'attachment; filename="berrytype-github-project-v0.0.32.zip"'
       );
       res.send(Buffer.from(zipBytes));
     } catch {

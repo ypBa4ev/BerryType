@@ -292,6 +292,24 @@ class BerryEngineTest {
 
         val lifted = BerryEngine.deriveAccentPalette("#101828", true)!!
         assertTrue(BerryEngine.contrastRatio(lifted.primaryArgb, 0xFF000000L) >= 4.5)
+
+        val extremes = listOf("#FFFF00", "#00FF66", "#B6FF00", "#00FFFF", "#FFFFFF", "#000000", "#2563EB", "#E11D48")
+        for (hex in extremes) {
+            for (dark in listOf(false, true)) {
+                val p = BerryEngine.deriveAccentPalette(hex, dark)!!
+                assertTrue(BerryEngine.contrastRatio(p.primaryArgb, p.onPrimaryArgb) >= 4.5)
+                assertTrue(BerryEngine.contrastRatio(p.primaryContainerArgb, p.onPrimaryContainerArgb) >= 4.5)
+                assertTrue(BerryEngine.contrastRatio(p.flickBgArgb, p.flickTextArgb) >= 4.5)
+            }
+        }
+        assertEquals(0xFF111315L, BerryEngine.pickReadableOnArgb(0xFFFFFF00L))
+        assertEquals(0xFFFFFFFFL, BerryEngine.pickReadableOnArgb(0xFF2563EBL))
+        assertEquals("#FFFF00", BerryEngine.hslToHex(60f, 100f, 50f))
+        assertEquals("#00FF00", BerryEngine.hslToHex(120f, 100f, 50f))
+        val (h, s, l) = BerryEngine.argbToHsl(0xFFFF0000L)
+        assertEquals(0f, h)
+        assertEquals(100f, s)
+        assertEquals(50f, l)
         assertNull(BerryEngine.deriveAccentPalette("", true))
     }
 
@@ -495,4 +513,163 @@ class BerryEngineTest {
         assertTrue(BerryEngine.isFallbackableGeminiError(400, "RESOURCE_EXHAUSTED"))
         assertFalse(BerryEngine.isFallbackableGeminiError(403, "PERMISSION_DENIED"))
     }
+
+    @Test
+    fun apiKeyEnvelopeAndMigrationHelpers() {
+        val iv = ByteArray(12) { (it + 1).toByte() }
+        val ct = ByteArray(24) { (it + 33).toByte() }
+        val envelope = BerryEngine.encodeApiKeyEnvelope(iv, ct)
+        assertTrue(envelope.startsWith(BerryEngine.API_KEY_ENVELOPE_PREFIX))
+        assertTrue(BerryEngine.isEncryptedApiKeyEnvelope(envelope))
+
+        val parsed = BerryEngine.parseApiKeyEnvelope(envelope)
+        assertTrue(parsed != null)
+        assertTrue(iv.contentEquals(parsed!!.first))
+        assertTrue(ct.contentEquals(parsed.second))
+
+        // Invalid envelopes are rejected without throwing
+        assertNull(BerryEngine.parseApiKeyEnvelope(null))
+        assertNull(BerryEngine.parseApiKeyEnvelope(""))
+        assertNull(BerryEngine.parseApiKeyEnvelope("AIzaPlainTextKey"))
+        assertNull(BerryEngine.parseApiKeyEnvelope("enc:v1:onlyonepart"))
+        assertNull(BerryEngine.parseApiKeyEnvelope("enc:v1:a:b:c"))
+        assertNull(BerryEngine.parseApiKeyEnvelope("enc:v1:!!!:@@@"))
+        assertFalse(BerryEngine.isEncryptedApiKeyEnvelope("enc:v1:AAAA:AAAA")) // wrong IV/tag length
+
+        // Legacy plaintext migration detection
+        assertTrue(BerryEngine.shouldMigratePlaintextApiKey(null, "AIzaLegacyKey"))
+        assertTrue(BerryEngine.shouldMigratePlaintextApiKey("corrupt-envelope", "AIzaLegacyKey"))
+        assertFalse(BerryEngine.shouldMigratePlaintextApiKey(envelope, "AIzaLegacyKey"))
+        assertFalse(BerryEngine.shouldMigratePlaintextApiKey(null, ""))
+        assertFalse(BerryEngine.shouldMigratePlaintextApiKey(null, null))
+    }
+
+    @Test
+    fun clipboardTtlAndSensitiveFilter() {
+        val now = 100L * 3_600_000L
+        val entries = listOf(
+            ClipboardEntry("Старый шаблон", pinned = true, updatedAt = now - 500L * 3_600_000L),
+            ClipboardEntry("Свежая запись", pinned = false, updatedAt = now - 30L * 60_000L),
+            ClipboardEntry("Через 2 часа", pinned = false, updatedAt = now - 2L * 3_600_000L),
+            ClipboardEntry("Через 30 часов", pinned = false, updatedAt = now - 30L * 3_600_000L)
+        )
+
+        assertEquals(24, BerryEngine.normalizeClipboardTtlHours(999))
+        assertEquals(
+            listOf("Старый шаблон", "Свежая запись"),
+            BerryEngine.pruneExpiredClipboardEntries(entries, 1, now).map { it.text }
+        )
+        assertEquals(
+            listOf("Старый шаблон", "Свежая запись", "Через 2 часа"),
+            BerryEngine.pruneExpiredClipboardEntries(entries, 24, now).map { it.text }
+        )
+        assertEquals(4, BerryEngine.pruneExpiredClipboardEntries(entries, 0, now).size)
+
+        assertTrue(BerryEngine.isValidLuhn("4242424242424242"))
+        assertFalse(BerryEngine.isValidLuhn("4242424242424243"))
+        assertEquals("card", BerryEngine.detectSensitiveClipboardKind("4242 4242 4242 4242"))
+        assertEquals("card", BerryEngine.detectSensitiveClipboardKind("Карта: 4532-0151-1283-0366"))
+        assertEquals("otp", BerryEngine.detectSensitiveClipboardKind("482910"))
+        assertEquals("otp", BerryEngine.detectSensitiveClipboardKind("482 910"))
+        assertEquals("otp", BerryEngine.detectSensitiveClipboardKind("Код подтверждения: 482910"))
+        assertNull(BerryEngine.detectSensitiveClipboardKind("2026"))
+        assertNull(BerryEngine.detectSensitiveClipboardKind("+7 999 123-45-67"))
+        assertNull(BerryEngine.detectSensitiveClipboardKind("ул. Ленина, д. 12"))
+    }
+
+    @Test
+    fun quickPasteChipFormattingAndFreshness() {
+        val now = 1_700_000_000_000L
+        assertTrue(BerryEngine.isQuickPasteFresh(now, now))
+        assertTrue(BerryEngine.isQuickPasteFresh(now, now + BerryEngine.QUICK_PASTE_TTL_MS - 1_000L))
+        assertFalse(BerryEngine.isQuickPasteFresh(now, now + BerryEngine.QUICK_PASTE_TTL_MS))
+        assertFalse(BerryEngine.isQuickPasteFresh(now + 60_000L, now))
+        assertFalse(BerryEngine.isQuickPasteFresh(0L, now))
+        assertEquals(45_000L, BerryEngine.getQuickPasteRemainingMs(now, now + 15_000L))
+        assertEquals(0L, BerryEngine.getQuickPasteRemainingMs(now, now + 70_000L))
+
+        assertEquals("otp", BerryEngine.classifyQuickPasteKind("482910"))
+        assertEquals("card", BerryEngine.classifyQuickPasteKind("4242 4242 4242 4242"))
+        assertEquals("url", BerryEngine.classifyQuickPasteKind("https://www.github.com/ypBa4ev/BerryType"))
+        assertEquals("text", BerryEngine.classifyQuickPasteKind("ул. Ленина,\nд. 12, кв. 4"))
+
+        assertEquals("Код: 482910", BerryEngine.formatQuickPasteChipLabel("Код подтверждения: 482910"))
+        assertEquals("Код: 482 910", BerryEngine.formatQuickPasteChipLabel("482 910"))
+        assertEquals("Вставить •••• 4242", BerryEngine.formatQuickPasteChipLabel("4242 4242 4242 4242"))
+        assertEquals(
+            "Вставить github.com/ypBa4ev…",
+            BerryEngine.formatQuickPasteChipLabel("https://www.github.com/ypBa4ev/BerryType", "url", 18)
+        )
+        assertEquals(
+            "Вставить ул. Ленина, д. 12,…",
+            BerryEngine.formatQuickPasteChipLabel("ул. Ленина,\n   д. 12,   кв. 4", "text", 18)
+        )
+        assertNull(BerryEngine.createQuickPasteClip("   ", now))
+        assertNotNull(BerryEngine.createQuickPasteClip("482910", now))
+
+        assertFalse(BerryEngine.canShowQuickPasteInField("password", false, "otp"))
+        assertFalse(BerryEngine.canShowQuickPasteInField("standard", true, "text"))
+        assertTrue(BerryEngine.canShowQuickPasteInField("otp", false, "otp"))
+        assertFalse(BerryEngine.canShowQuickPasteInField("otp", false, "url"))
+        assertTrue(BerryEngine.canShowQuickPasteInField("standard", false, "card"))
+    }
+
+    @Test
+    fun mailtoHelpersAndClipboardSearch() {
+        assertTrue(BerryEngine.isMailtoUri("mailto:alice@example.com"))
+        assertTrue(BerryEngine.isMailtoUri("MAILTO:team%40berrytype.dev?subject=Hi"))
+        assertFalse(BerryEngine.isMailtoUri("mailto:not-an-email"))
+        assertFalse(BerryEngine.isMailtoUri("alice@example.com"))
+
+        assertEquals("alice@example.com", BerryEngine.extractEmailAddress("alice@example.com"))
+        assertEquals("team@berrytype.dev", BerryEngine.extractEmailAddress("mailto:team@berrytype.dev?subject=Hi"))
+        assertEquals("user@domain.ru", BerryEngine.extractEmailAddress("MAILTO:user%40domain.ru#top"))
+        assertNull(BerryEngine.extractEmailAddress("Обычный текст"))
+
+        assertEquals("mailto:alice@example.com", BerryEngine.buildMailtoUri("alice@example.com"))
+        assertEquals("mailto:team@berrytype.dev?subject=Hi", BerryEngine.buildMailtoUri("mailto:team@berrytype.dev?subject=Hi"))
+        assertNull(BerryEngine.buildMailtoUri("hello"))
+
+        assertTrue(BerryEngine.isLikelyUrlEntry("https://github.com/ypBa4ev/BerryType"))
+        assertFalse(BerryEngine.isLikelyUrlEntry("https://example.com текст"))
+
+        val sample = listOf(
+            ClipboardEntry("Отчёт от {date}", pinned = true, updatedAt = 10L),
+            ClipboardEntry("mailto:support@berrytype.dev?subject=Help", pinned = true, updatedAt = 9L),
+            ClipboardEntry("alina@berrytype.dev", pinned = false, updatedAt = 8L),
+            ClipboardEntry("https://github.com/ypBa4ev/BerryType", pinned = false, updatedAt = 7L),
+            ClipboardEntry("ул. Ленина, д. 12", pinned = false, updatedAt = 6L)
+        )
+
+        assertEquals(
+            listOf("Отчёт от {date}", "mailto:support@berrytype.dev?subject=Help"),
+            BerryEngine.filterClipboardEntries(sample, "", "pinned").map { it.text }
+        )
+        assertEquals(
+            listOf("mailto:support@berrytype.dev?subject=Help", "alina@berrytype.dev"),
+            BerryEngine.filterClipboardEntries(sample, "", "email").map { it.text }
+        )
+        assertEquals(
+            listOf("https://github.com/ypBa4ev/BerryType"),
+            BerryEngine.filterClipboardEntries(sample, "", "url").map { it.text }
+        )
+        assertEquals(
+            listOf(
+                "mailto:support@berrytype.dev?subject=Help",
+                "alina@berrytype.dev",
+                "https://github.com/ypBa4ev/BerryType"
+            ),
+            BerryEngine.filterClipboardEntries(sample, "BERRYTYPE", "all").map { it.text }
+        )
+        assertEquals(
+            listOf("mailto:support@berrytype.dev?subject=Help", "alina@berrytype.dev"),
+            BerryEngine.filterClipboardEntries(sample, "почта", "all").map { it.text }
+        )
+        assertEquals(
+            listOf("https://github.com/ypBa4ev/BerryType"),
+            BerryEngine.filterClipboardEntries(sample, "ссылка", "all").map { it.text }
+        )
+    }
 }
+
+

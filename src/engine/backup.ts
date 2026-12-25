@@ -1,4 +1,7 @@
-import type { ClipboardEntry } from './clipboardHistory';
+import {
+  normalizeClipboardTtlHours,
+  type ClipboardEntry,
+} from './clipboardHistory';
 import type { LangSwitchMode, LanguageCode } from './keyboardLayouts';
 import {
   DEFAULT_KEYBOARD_SETTINGS,
@@ -321,6 +324,7 @@ function sanitizeSettingsPayload(raw: unknown): BackupSettingsPayload {
     'isRussian',
     'aiEnabled',
     'aiAutoFallback',
+    'clipboardFilterSensitive',
   ];
   for (const key of boolKeys) {
     if (typeof raw[key] === 'boolean') {
@@ -413,6 +417,9 @@ function sanitizeSettingsPayload(raw: unknown): BackupSettingsPayload {
   }
   if (typeof raw.aiModel === 'string') {
     out.aiModel = normalizeGeminiModelId(raw.aiModel);
+  }
+  if (raw.clipboardTtlHours !== undefined) {
+    out.clipboardTtlHours = normalizeClipboardTtlHours(raw.clipboardTtlHours);
   }
   if (typeof raw.customAccentHex === 'string') {
     const trimmed = raw.customAccentHex.trim();
@@ -508,6 +515,8 @@ export function buildBackupPayload(input: BackupSnapshotInput): BerryTypeBackupV
     translatorMlKitEnabled: s.translatorMlKitEnabled,
     translatorPriority: s.translatorPriority,
     translatorExternalIntentEnabled: s.translatorExternalIntentEnabled,
+    clipboardTtlHours: normalizeClipboardTtlHours(s.clipboardTtlHours),
+    clipboardFilterSensitive: s.clipboardFilterSensitive,
     flickChipFontSize: s.flickChipFontSize,
     flickChipWidthPx: s.flickChipWidthPx,
     flickChipHeightPx: s.flickChipHeightPx,
@@ -770,6 +779,8 @@ export function applyBackupToState(
     'customAccentHex',
     'aiModel',
     'aiAutoFallback',
+    'clipboardTtlHours',
+    'clipboardFilterSensitive',
   ];
   for (const key of ksKeys) {
     if (bs[key] !== undefined) {

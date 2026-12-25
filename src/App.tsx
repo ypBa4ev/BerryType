@@ -91,11 +91,17 @@ import {
 import {
   addPinnedClipboardTemplate,
   clearUnpinnedClipboardEntries,
+  createQuickPasteClip,
+  detectSensitiveClipboardKind,
+  getQuickPasteRemainingMs,
   normalizeClipboardEntries,
+  normalizeClipboardTtlHours,
+  pruneExpiredClipboardEntries,
   pushClipboardEntry,
   removeClipboardEntry,
   togglePinClipboardEntry,
   type ClipboardEntry,
+  type QuickPasteClip,
 } from './engine/clipboardHistory';
 import {
   BIGRAMS_STORAGE_KEY,
@@ -430,6 +436,26 @@ export default function App() {
     }
   });
 
+  // Strictly in-memory transient clip for the 60s quick-paste suggestion chip
+  const [quickPasteClip, setQuickPasteClip] = useState<QuickPasteClip | null>(null);
+
+  useEffect(() => {
+    if (!quickPasteClip) return;
+    const remaining = getQuickPasteRemainingMs(quickPasteClip.copiedAt);
+    if (remaining <= 0) {
+      setQuickPasteClip(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setQuickPasteClip((cur) =>
+        cur && cur.copiedAt === quickPasteClip.copiedAt && cur.text === quickPasteClip.text
+          ? null
+          : cur
+      );
+    }, remaining);
+    return () => window.clearTimeout(timer);
+  }, [quickPasteClip]);
+
   const [exportingProject, setExportingProject] = useState<boolean>(false);
 
   const [learnedBigrams, setLearnedBigrams] = useState<LearnedBigramsMap>(() => {
@@ -612,6 +638,20 @@ export default function App() {
       // ignore storage quota errors
     }
   }, [clipboardItems]);
+
+  // Auto-prune expired unpinned clipboard entries when TTL changes or every minute
+  useEffect(() => {
+    const ttlHours = normalizeClipboardTtlHours(settings.clipboardTtlHours);
+    if (ttlHours <= 0) return;
+    const pruneNow = () => {
+      setClipboardItems((prev) =>
+        pruneExpiredClipboardEntries(prev, ttlHours, Date.now())
+      );
+    };
+    pruneNow();
+    const timer = window.setInterval(pruneNow, 60_000);
+    return () => window.clearInterval(timer);
+  }, [settings.clipboardTtlHours]);
 
   // Persist learned bigrams
   useEffect(() => {
@@ -2326,15 +2366,47 @@ export default function App() {
     [applyCursorTarget, commitMultitapSession]
   );
 
+  const captureQuickPaste = useCallback(
+    (text: string) => {
+      if (inputPolicy.fieldKind === 'password' || inputPolicy.noPersonalizedLearning) {
+        return;
+      }
+      const next = createQuickPasteClip(text, Date.now());
+      if (next) {
+        setQuickPasteClip(next);
+      }
+    },
+    [inputPolicy.fieldKind, inputPolicy.noPersonalizedLearning]
+  );
+
   const pushClipboardItem = useCallback(
     (text: string): boolean => {
       if (inputPolicy.isSensitiveField) return false;
       const clean = text.trim();
       if (!clean) return false;
-      setClipboardItems((prev) => pushClipboardEntry(prev, clean));
+      if (
+        settings.clipboardFilterSensitive &&
+        detectSensitiveClipboardKind(clean) !== null
+      ) {
+        return false;
+      }
+      const now = Date.now();
+      const ttlHours = normalizeClipboardTtlHours(settings.clipboardTtlHours);
+      setClipboardItems((prev) =>
+        pushClipboardEntry(
+          pruneExpiredClipboardEntries(prev, ttlHours, now),
+          clean,
+          undefined,
+          now
+        )
+      );
       return true;
     },
-    [inputPolicy.isSensitiveField]
+    [
+      inputPolicy.isSensitiveField,
+      settings.clipboardFilterSensitive,
+      settings.clipboardTtlHours,
+    ]
   );
 
   // Automatic background clipboard tracking on copy/cut and permitted window focus
@@ -2368,12 +2440,13 @@ export default function App() {
       const fromEvent = ev.clipboardData?.getData('text/plain') ?? '';
       const captured = fromEvent.trim() || extractSelectedFromTarget(ev.target).trim();
       if (captured) {
+        captureQuickPaste(captured);
         pushClipboardItem(captured);
       }
     };
 
     const handleWindowFocus = async () => {
-      if (inputPolicy.isSensitiveField) return;
+      if (inputPolicy.fieldKind === 'password' || inputPolicy.noPersonalizedLearning) return;
       try {
         if (!navigator.clipboard?.readText || !navigator.permissions?.query) return;
         const perm = await navigator.permissions.query({
@@ -2382,7 +2455,10 @@ export default function App() {
         if (perm.state === 'granted') {
           const clip = await navigator.clipboard.readText();
           if (clip.trim()) {
-            pushClipboardItem(clip);
+            captureQuickPaste(clip);
+            if (!inputPolicy.isSensitiveField) {
+              pushClipboardItem(clip);
+            }
           }
         }
       } catch {
@@ -2398,7 +2474,13 @@ export default function App() {
       document.removeEventListener('cut', handleDocCopyOrCut);
       window.removeEventListener('focus', handleWindowFocus);
     };
-  }, [inputPolicy.isSensitiveField, pushClipboardItem]);
+  }, [
+    captureQuickPaste,
+    inputPolicy.fieldKind,
+    inputPolicy.isSensitiveField,
+    inputPolicy.noPersonalizedLearning,
+    pushClipboardItem,
+  ]);
 
   const showNotice = useCallback((text: string) => {
     setLastCorrectionNotice(text);
@@ -2515,6 +2597,7 @@ export default function App() {
       showNotice('Нет текста для копирования');
       return;
     }
+    captureQuickPaste(target);
     const saved = pushClipboardItem(target);
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(target).catch(() => {});
@@ -2522,9 +2605,9 @@ export default function App() {
     showNotice(
       saved
         ? 'Скопировано в буфер клавиатуры'
-        : 'Скопировано (история буфера отключена в защищённом поле)'
+        : 'Скопировано (не сохранено в историю буфера)'
     );
-  }, [draft, getActiveInputEl, pushClipboardItem, showNotice]);
+  }, [captureQuickPaste, draft, getActiveInputEl, pushClipboardItem, showNotice]);
 
   const handleCut = useCallback(() => {
     const el = getActiveInputEl();
@@ -2535,6 +2618,7 @@ export default function App() {
       showNotice('Нет текста для вырезания');
       return;
     }
+    captureQuickPaste(target);
     const saved = pushClipboardItem(target);
     if (navigator.clipboard?.writeText) {
       navigator.clipboard.writeText(target).catch(() => {});
@@ -2549,9 +2633,9 @@ export default function App() {
     showNotice(
       saved
         ? 'Вырезано в буфер клавиатуры'
-        : 'Вырезано (история буфера отключена в защищённом поле)'
+        : 'Вырезано (не сохранено в историю буфера)'
     );
-  }, [draft, getActiveInputEl, pushClipboardItem, showNotice]);
+  }, [captureQuickPaste, draft, getActiveInputEl, pushClipboardItem, showNotice]);
 
   const handleReadSystemClipboard = useCallback(async () => {
     if (!navigator.clipboard?.readText) {
@@ -2561,15 +2645,20 @@ export default function App() {
     try {
       const clip = await navigator.clipboard.readText();
       if (clip.trim()) {
-        pushClipboardItem(clip);
-        showNotice('Буфер синхронизирован из ОС');
+        captureQuickPaste(clip);
+        const saved = pushClipboardItem(clip);
+        showNotice(
+          saved
+            ? 'Буфер синхронизирован из ОС'
+            : 'Пропущено (защищённое поле, код или карта)'
+        );
       } else {
         showNotice('Системный буфер обмена пуст');
       }
     } catch {
       showNotice('Браузер заблокировал чтение системного буфера');
     }
-  }, [pushClipboardItem, showNotice]);
+  }, [captureQuickPaste, pushClipboardItem, showNotice]);
 
   const handleExportProject = useCallback(async () => {
     if (exportingProject) return;
@@ -2585,12 +2674,12 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'berrytype-github-project-v0.0.30.zip';
+      link.download = 'berrytype-github-project-v0.0.32.zip';
       document.body.appendChild(link);
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      showNotice('Архив berrytype-github-project-v0.0.30.zip загружен');
+      showNotice('Архив berrytype-github-project-v0.0.32.zip загружен');
     } catch {
       showNotice('Не удалось сформировать ZIP-архив');
     } finally {
@@ -4047,6 +4136,13 @@ export default function App() {
                         setClipboardItems((prev) => clearUnpinnedClipboardEntries(prev))
                       }
                       onReadSystemClipboard={handleReadSystemClipboard}
+                      quickPasteClip={quickPasteClip}
+                      isMidWord={currentWord.trim().length > 0}
+                      onAcceptQuickPaste={(clip) => {
+                        handleInsertText(clip.text);
+                        setQuickPasteClip(null);
+                      }}
+                      onDismissQuickPaste={() => setQuickPasteClip(null)}
                       onTogglePhysical={() => setPhysicalEmulation((p) => !p)}
                       onToggleSound={() => setSoundEnabled((s) => !s)}
                       onToggleAi={() => setAiEnabled((a) => !a)}

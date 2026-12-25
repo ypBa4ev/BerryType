@@ -1159,6 +1159,9 @@ private fun EditorRepeatableArrowButton(
 fun BerryClipboardDrawer(
     tokens: BerryTokens,
     items: List<ClipboardEntry>,
+    searchQuery: String = "",
+    onOpenSearch: (() -> Unit)? = null,
+    onClearSearch: (() -> Unit)? = null,
     onPasteItem: (String) -> Unit,
     onTogglePinItem: (String) -> Unit,
     onRemoveItem: (String) -> Unit,
@@ -1166,8 +1169,16 @@ fun BerryClipboardDrawer(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val pinnedItems = remember(items) { items.filter { it.pinned } }
-    val unpinnedItems = remember(items) { items.filter { !it.pinned } }
+    var filterMode by remember { mutableStateOf("all") }
+    val allUnpinnedCount = remember(items) { items.count { !it.pinned } }
+    val pinnedCount = items.size - allUnpinnedCount
+    val emailCount = remember(items) { items.count { BerryEngine.extractEmailAddress(it.text) != null } }
+    val urlCount = remember(items) { items.count { BerryEngine.isLikelyUrlEntry(it.text) } }
+    val filteredItems = remember(items, searchQuery, filterMode) {
+        BerryEngine.filterClipboardEntries(items, searchQuery, filterMode)
+    }
+    val pinnedItems = remember(filteredItems) { filteredItems.filter { it.pinned } }
+    val unpinnedItems = remember(filteredItems) { filteredItems.filter { !it.pinned } }
 
     Column(
         modifier = modifier
@@ -1208,7 +1219,7 @@ fun BerryClipboardDrawer(
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (unpinnedItems.isNotEmpty()) {
+                if (allUnpinnedCount > 0) {
                     Box(
                         modifier = Modifier
                             .height(24.dp)
@@ -1240,6 +1251,91 @@ fun BerryClipboardDrawer(
             }
         }
 
+        if (items.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(26.dp)
+                    .horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (onOpenSearch != null) {
+                    Row(
+                        modifier = Modifier
+                            .height(25.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(tokens.keyBg)
+                            .border(
+                                1.dp,
+                                if (searchQuery.isNotBlank()) tokens.primary else tokens.keyBorder,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .clickable { onOpenSearch() }
+                            .padding(horizontal = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Search,
+                            contentDescription = "Поиск по буферу",
+                            tint = if (searchQuery.isNotBlank()) tokens.primary else tokens.keySubText,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = if (searchQuery.isNotBlank()) searchQuery else "Поиск…",
+                            fontSize = 10.5.sp,
+                            color = if (searchQuery.isNotBlank()) tokens.keyText else tokens.keySubText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 110.dp)
+                        )
+                        if (searchQuery.isNotBlank() && onClearSearch != null) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Очистить поиск",
+                                tint = tokens.keySubText,
+                                modifier = Modifier
+                                    .size(13.dp)
+                                    .clickable { onClearSearch() }
+                            )
+                        }
+                    }
+                }
+                val chips = listOf(
+                    Triple("all", "Все", items.size),
+                    Triple("pinned", "Закреп.", pinnedCount),
+                    Triple("email", "Почта", emailCount),
+                    Triple("url", "Ссылки", urlCount)
+                )
+                chips.forEach { (id, label, count) ->
+                    val active = filterMode == id
+                    Box(
+                        modifier = Modifier
+                            .height(25.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) tokens.primaryContainer else tokens.keyBg)
+                            .border(
+                                1.dp,
+                                if (active) tokens.primary else tokens.keyBorder,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .clickable { filterMode = id }
+                            .padding(horizontal = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (id != "all" && count > 0) "$label $count" else label,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (active) tokens.onPrimaryContainer else tokens.keySubText,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
         if (items.isEmpty()) {
             Surface(
                 modifier = Modifier
@@ -1259,6 +1355,45 @@ fun BerryClipboardDrawer(
                         fontSize = 12.sp,
                         color = tokens.keySubText
                     )
+                }
+            }
+        } else if (filteredItems.isEmpty()) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                shape = RoundedCornerShape(14.dp),
+                color = tokens.keyBg
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)
+                ) {
+                    Text(
+                        text = "По текущему фильтру ничего не найдено",
+                        fontSize = 12.sp,
+                        color = tokens.keySubText
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(tokens.primaryContainer)
+                            .clickable {
+                                filterMode = "all"
+                                onClearSearch?.invoke()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = "Сбросить фильтр",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.onPrimaryContainer
+                        )
+                    }
                 }
             }
         } else {
@@ -1282,6 +1417,11 @@ fun BerryClipboardDrawer(
                     }
                     items(pinnedItems, key = { entry -> "pin-" + entry.text }) { entry ->
                         val hasVars = BerryEngine.hasTemplateVariables(entry.text)
+                        val isMailto = BerryEngine.isMailtoUri(entry.text)
+                        val emailAddr = BerryEngine.extractEmailAddress(entry.text)
+                        val mailtoUri = emailAddr?.let { BerryEngine.buildMailtoUri(entry.text) }
+                        val displayText = if (isMailto && emailAddr != null) emailAddr else entry.text
+                        val primaryPasteText = if (isMailto && emailAddr != null) emailAddr else entry.text
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1292,19 +1432,37 @@ fun BerryClipboardDrawer(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onPasteItem(entry.text) }
+                                    .clickable { onPasteItem(primaryPasteText) }
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    text = entry.text,
+                                    text = displayText,
                                     fontSize = 12.sp,
                                     color = tokens.keyText,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
+                                if (mailtoUri != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(tokens.keyBg)
+                                            .border(0.5.dp, tokens.keyBorder, RoundedCornerShape(6.dp))
+                                            .clickable { onPasteItem(mailtoUri) }
+                                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "mailto:",
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tokens.primary
+                                        )
+                                    }
+                                }
                                 if (hasVars) {
                                     Box(
                                         modifier = Modifier
@@ -1355,6 +1513,11 @@ fun BerryClipboardDrawer(
                         )
                     }
                     items(unpinnedItems, key = { entry -> "hist-" + entry.text }) { entry ->
+                        val isMailto = BerryEngine.isMailtoUri(entry.text)
+                        val emailAddr = BerryEngine.extractEmailAddress(entry.text)
+                        val mailtoUri = emailAddr?.let { BerryEngine.buildMailtoUri(entry.text) }
+                        val displayText = if (isMailto && emailAddr != null) emailAddr else entry.text
+                        val primaryPasteText = if (isMailto && emailAddr != null) emailAddr else entry.text
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(11.dp),
@@ -1363,18 +1526,37 @@ fun BerryClipboardDrawer(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onPasteItem(entry.text) }
+                                    .clickable { onPasteItem(primaryPasteText) }
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    text = entry.text,
+                                    text = displayText,
                                     fontSize = 12.sp,
                                     color = tokens.keyText,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
+                                if (mailtoUri != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(tokens.stripBg)
+                                            .border(0.5.dp, tokens.keyBorder, RoundedCornerShape(6.dp))
+                                            .clickable { onPasteItem(mailtoUri) }
+                                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "mailto:",
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tokens.primary
+                                        )
+                                    }
+                                }
                                 Box(
                                     modifier = Modifier
                                         .size(26.dp)
