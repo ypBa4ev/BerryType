@@ -1156,7 +1156,15 @@ test('Android template includes transient in-memory quick-paste suggestion chip 
     !prefs.includes('quickPasteClip') && !prefs.includes('quick_paste'),
     'Quick-paste clip must remain strictly in-memory'
   );
+  assert.ok(tests.includes('import org.junit.Assert.assertNotNull'));
   assert.ok(tests.includes('fun quickPasteChipFormattingAndFreshness()'));
+  const usedAsserts = new Set(tests.match(/\bassert[A-Z][a-zA-Z]*(?=\()/g) ?? []);
+  for (const name of usedAsserts) {
+    assert.ok(
+      tests.includes(`import org.junit.Assert.${name}`),
+      `BerryEngineTest.kt uses ${name}() without importing org.junit.Assert.${name}`
+    );
+  }
 });
 
 test('Android template supports clipboard search, filter chips, and mailto helpers', () => {
