@@ -83,6 +83,7 @@ import {
   evaluateAiPredictionGate,
   type AiPredictionSnapshot,
 } from './engine/aiRequestGate';
+import { formatUsedModelStatus } from './engine/geminiModels';
 import { resolveInputPolicy } from './engine/inputPolicy';
 import {
   cycleSelectionCase,
@@ -499,6 +500,11 @@ export default function App() {
   const [aiSmartCorrection, setAiSmartCorrection] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState<boolean>(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [aiLastStatus, setAiLastStatus] = useState<{
+    usedModel: string;
+    fallbackFromModel?: string | null;
+    fallbackReason?: string | null;
+  } | null>(null);
   const [rewriting, setRewriting] = useState<boolean>(false);
   const [voiceProcessing, setVoiceProcessing] = useState<boolean>(false);
   const [canUndoVoice, setCanUndoVoice] = useState<boolean>(false);
@@ -509,6 +515,11 @@ export default function App() {
     null
   );
   const [pressedKeyFlash, setPressedKeyFlash] = useState<string | null>(null);
+  const [selectionRange, setSelectionRange] = useState<{
+    start: number;
+    end: number;
+    text: string;
+  } | null>(null);
   const [submittedSearchQuery, setSubmittedSearchQuery] = useState<string | null>(null);
   const [incognitoMode, setIncognitoMode] = useState<boolean>(false);
   const [showFormPassword, setShowFormPassword] = useState<boolean>(false);
@@ -817,6 +828,13 @@ export default function App() {
           setAiSuggestions(cached.nextWords);
           setQuickReplies(cached.quickReplies);
           setAiSmartCorrection(cached.smartCorrection);
+          if (cached.usedModel) {
+            setAiLastStatus({
+              usedModel: cached.usedModel,
+              fallbackFromModel: cached.fallbackFromModel ?? null,
+              fallbackReason: cached.fallbackReason ?? null,
+            });
+          }
           setAiError(null);
           setAiLoading(false);
           return;
@@ -860,6 +878,9 @@ export default function App() {
           nextWords?: string[];
           smartCorrection?: string | null;
           quickReplies?: string[];
+          usedModel?: string;
+          fallbackFromModel?: string | null;
+          fallbackReason?: string | null;
           error?: string;
         };
 
@@ -886,7 +907,17 @@ export default function App() {
           nextWords: data.nextWords ?? [],
           quickReplies: data.quickReplies ?? [],
           smartCorrection: data.smartCorrection ?? null,
+          usedModel: data.usedModel,
+          fallbackFromModel: data.fallbackFromModel ?? null,
+          fallbackReason: data.fallbackReason ?? null,
         };
+        if (data.usedModel) {
+          setAiLastStatus({
+            usedModel: data.usedModel,
+            fallbackFromModel: data.fallbackFromModel ?? null,
+            fallbackReason: data.fallbackReason ?? null,
+          });
+        }
         aiCacheRef.current.set(cacheKey, snapshot);
         setAiSuggestions(snapshot.nextWords);
         setQuickReplies(snapshot.quickReplies);
@@ -2580,13 +2611,72 @@ export default function App() {
   const handleSelectAll = useCallback(() => {
     const el = getActiveInputEl();
     if (!el) return;
+    const len = draftRef.current.length;
     selectionAnchorRef.current = 0;
-    cursorPosRef.current = draftRef.current.length;
+    cursorPosRef.current = len;
     el.focus();
-    trySetSelectionRange(el, 0, draftRef.current.length);
-    setCursorPos(draftRef.current.length);
+    trySetSelectionRange(el, 0, len);
+    setCursorPos(len);
+    setSelectionRange(
+      len > 0 ? { start: 0, end: len, text: draftRef.current } : null
+    );
     showNotice('Выделен весь текст');
   }, [getActiveInputEl, showNotice]);
+
+  useEffect(() => {
+    const handleSelectionChange = () => {
+      const el = getActiveInputEl();
+      if (!el || document.activeElement !== el) return;
+      const start = typeof el.selectionStart === 'number' ? el.selectionStart : 0;
+      const end = typeof el.selectionEnd === 'number' ? el.selectionEnd : start;
+      if (end > start) {
+        const text = el.value.slice(start, end);
+        setSelectionRange((prev) =>
+          prev && prev.start === start && prev.end === end && prev.text === text
+            ? prev
+            : { start, end, text }
+        );
+      } else {
+        setSelectionRange((prev) => (prev === null ? prev : null));
+      }
+    };
+    document.addEventListener('selectionchange', handleSelectionChange);
+    return () => {
+      document.removeEventListener('selectionchange', handleSelectionChange);
+    };
+  }, [getActiveInputEl]);
+
+  const activeSelectedText =
+    selectionRange &&
+    selectionRange.end > selectionRange.start &&
+    draft.slice(selectionRange.start, selectionRange.end) === selectionRange.text
+      ? selectionRange.text
+      : '';
+
+  const handleReplaceSelection = useCallback(
+    (replacement: string) => {
+      if (
+        !selectionRange ||
+        selectionRange.end <= selectionRange.start ||
+        draft.slice(selectionRange.start, selectionRange.end) !== selectionRange.text
+      ) {
+        handleInsertText(replacement);
+        return;
+      }
+      t9SessionRef.current = null;
+      setT9Session(null);
+      const nextText =
+        draft.slice(0, selectionRange.start) +
+        replacement +
+        draft.slice(selectionRange.end);
+      const nextCursor = selectionRange.start + replacement.length;
+      setDraft(nextText);
+      setProgrammaticCursor(nextCursor);
+      setSelectionRange(null);
+      getActiveInputEl()?.focus();
+    },
+    [draft, getActiveInputEl, handleInsertText, selectionRange, setProgrammaticCursor]
+  );
 
   const handleCopy = useCallback(() => {
     const el = getActiveInputEl();
@@ -2674,12 +2764,12 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'berrytype-github-project-v0.0.32.zip';
+      link.download = 'berrytype-github-project-v0.0.33.zip';
       document.body.appendChild(link);
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      showNotice('Архив berrytype-github-project-v0.0.32.zip загружен');
+      showNotice('Архив berrytype-github-project-v0.0.33.zip загружен');
     } catch {
       showNotice('Не удалось сформировать ZIP-архив');
     } finally {
@@ -3074,10 +3164,34 @@ export default function App() {
           autoFallback: settings.aiAutoFallback,
         }),
       });
-      const data = (await res.json()) as { improvedText?: string; error?: string };
+      const data = (await res.json()) as {
+        improvedText?: string;
+        usedModel?: string;
+        fallbackFromModel?: string | null;
+        fallbackReason?: string | null;
+        error?: string;
+      };
       if (!res.ok) {
         setAiError(data.error || 'Не удалось выполнить ИИ-правку');
         return;
+      }
+      if (data.usedModel) {
+        setAiLastStatus({
+          usedModel: data.usedModel,
+          fallbackFromModel: data.fallbackFromModel ?? null,
+          fallbackReason: data.fallbackReason ?? null,
+        });
+        if (data.fallbackFromModel && data.fallbackFromModel !== data.usedModel) {
+          const msg = `ИИ-правка: ${formatUsedModelStatus(
+            data.usedModel,
+            data.fallbackFromModel,
+            data.fallbackReason
+          )}`;
+          setLastCorrectionNotice(msg);
+          window.setTimeout(() => {
+            setLastCorrectionNotice((cur) => (cur === msg ? null : cur));
+          }, 3200);
+        }
       }
       if (data.improvedText) {
         setDraft(data.improvedText);
@@ -4143,6 +4257,8 @@ export default function App() {
                         setQuickPasteClip(null);
                       }}
                       onDismissQuickPaste={() => setQuickPasteClip(null)}
+                      selectedText={activeSelectedText}
+                      onReplaceSelection={handleReplaceSelection}
                       onTogglePhysical={() => setPhysicalEmulation((p) => !p)}
                       onToggleSound={() => setSoundEnabled((s) => !s)}
                       onToggleAi={() => setAiEnabled((a) => !a)}
@@ -4253,6 +4369,7 @@ export default function App() {
                     )
                   }
                   aiLoading={aiLoading}
+                  aiLastStatus={aiLastStatus}
                   onExportProject={handleExportProject}
                   exportingProject={exportingProject}
                   keyboardHeight={keyboardHeight}

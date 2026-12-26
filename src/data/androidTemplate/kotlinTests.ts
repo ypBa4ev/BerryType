@@ -671,6 +671,86 @@ class BerryEngineTest {
             BerryEngine.filterClipboardEntries(sample, "ссылка", "all").map { it.text }
         )
     }
+
+    @Test
+    fun fallbackStatusHelpersFormatModelAndProviderFallbacks() {
+        assertEquals("429", BerryEngine.extractGeminiFallbackReason(429, "rate limit"))
+        assertEquals("404", BerryEngine.extractGeminiFallbackReason(404, "not found"))
+        assertEquals("503", BerryEngine.extractGeminiFallbackReason(503, "unavailable"))
+        assertEquals("429", BerryEngine.extractGeminiFallbackReason(0, "RESOURCE_EXHAUSTED"))
+
+        assertEquals("429", BerryEngine.formatFallbackReasonShort("ai_rate_limited"))
+        assertEquals("нет ключа", BerryEngine.formatFallbackReasonShort("ai_not_configured"))
+        assertNull(BerryEngine.formatFallbackReasonShort(null))
+
+        assertEquals("Helium", BerryEngine.formatUsedModelStatus("gemini-helium"))
+        assertEquals(
+            "Flash-Lite → Helium (429)",
+            BerryEngine.formatUsedModelStatus("gemini-helium", "gemini-3.5-flash-lite", "429")
+        )
+        assertEquals(
+            "Helium",
+            BerryEngine.formatUsedModelStatus("gemini-helium", "gemini-helium", "429")
+        )
+
+        assertEquals(
+            "Gemini · Helium",
+            BerryEngine.formatTranslatorBadgeLabel("ai", usedModel = "gemini-helium")
+        )
+        assertEquals(
+            "Gemini · Helium (429)",
+            BerryEngine.formatTranslatorBadgeLabel(
+                "ai",
+                usedModel = "gemini-helium",
+                fallbackFromModel = "gemini-3.5-flash-lite",
+                modelFallbackReason = "429"
+            )
+        )
+        assertEquals(
+            "Google (429)",
+            BerryEngine.formatTranslatorBadgeLabel("google_web", fallbackReason = "ai_rate_limited")
+        )
+        assertEquals("Google", BerryEngine.formatTranslatorBadgeLabel("google_web"))
+    }
+
+    @Test
+    fun translationCacheAndSelectionHelpers() {
+        val k1 = BerryEngine.buildTranslationCacheKey(
+            text = "  Привет   мир ",
+            sourceLang = "auto",
+            targetLang = "en",
+            chain = listOf("ai", "google_web"),
+            model = "gemini-helium",
+            autoFallback = true
+        )
+        val k2 = BerryEngine.buildTranslationCacheKey(
+            text = "Привет мир",
+            sourceLang = "auto",
+            targetLang = "en",
+            chain = listOf("ai", "google_web"),
+            model = "gemini-helium",
+            autoFallback = true
+        )
+        val kDiff = BerryEngine.buildTranslationCacheKey(
+            text = "Привет мир",
+            sourceLang = "auto",
+            targetLang = "en",
+            chain = listOf("ai", "google_web"),
+            model = "gemini-4-hydrogen",
+            autoFallback = true
+        )
+        assertEquals(k1, k2)
+        assertNotEquals(k1, kDiff)
+
+        assertEquals("выделено" to true, BerryEngine.resolveTranslateInitialText("  выделено ", "всё поле"))
+        assertEquals("всё поле" to false, BerryEngine.resolveTranslateInitialText("  ", "  всё поле "))
+
+        assertEquals("Перевести «Hello»", BerryEngine.formatSelectionTranslateChipLabel("Hello"))
+        assertTrue(BerryEngine.shouldShowSelectionTranslateChip("Привет", true, "standard"))
+        assertFalse(BerryEngine.shouldShowSelectionTranslateChip("12345", true, "standard"))
+        assertFalse(BerryEngine.shouldShowSelectionTranslateChip("secret", true, "password"))
+        assertFalse(BerryEngine.shouldShowSelectionTranslateChip("Привет", false, "standard"))
+    }
 }
 
 

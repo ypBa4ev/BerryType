@@ -69,6 +69,11 @@ interface StudioControlsProps {
   onInsertDemoText: (text: string, targetLang?: LanguageCode) => void;
   onTriggerAiRefresh: () => void;
   aiLoading: boolean;
+  aiLastStatus?: {
+    usedModel: string;
+    fallbackFromModel?: string | null;
+    fallbackReason?: string | null;
+  } | null;
   onExportProject: () => void;
   exportingProject: boolean;
   keyboardHeight: number;
@@ -130,6 +135,7 @@ export const StudioControls: React.FC<StudioControlsProps> = ({
   onInsertDemoText,
   onTriggerAiRefresh,
   aiLoading,
+  aiLastStatus = null,
   onExportProject,
   exportingProject,
   keyboardHeight,
@@ -239,6 +245,7 @@ export const StudioControls: React.FC<StudioControlsProps> = ({
         onSelectAiTone={onSelectAiTone}
         onTriggerAiRefresh={onTriggerAiRefresh}
         aiLoading={aiLoading}
+        aiLastStatus={aiLastStatus}
         onExportProject={onExportProject}
         exportingProject={exportingProject}
         textShortcuts={textShortcuts}

@@ -45,6 +45,10 @@ import {
   type QuickPasteClip,
 } from '../engine/clipboardHistory';
 import {
+  formatSelectionTranslateChipLabel,
+  shouldShowSelectionTranslateChip,
+} from '../engine/translatorProviders';
+import {
   computeKeyboardBodyHeightPx,
   computeKeyboardMetrics,
   getKeyboardRows,
@@ -227,6 +231,8 @@ interface AndroidKeyboardProps {
   isMidWord?: boolean;
   onAcceptQuickPaste?: (clip: QuickPasteClip) => void;
   onDismissQuickPaste?: () => void;
+  selectedText?: string;
+  onReplaceSelection?: (text: string) => void;
   onTogglePhysical: () => void;
   onToggleSound: () => void;
   onToggleAi: () => void;
@@ -360,6 +366,8 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
   isMidWord = false,
   onAcceptQuickPaste,
   onDismissQuickPaste,
+  selectedText = '',
+  onReplaceSelection,
   onTogglePhysical,
   onToggleSound,
   onToggleAi,
@@ -401,6 +409,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
   const [layer, setLayer] = useState<KeyboardLayer>('alpha');
   const [symbolsPage, setSymbolsPage] = useState<0 | 1>(0);
   const [activeDrawer, setActiveDrawer] = useState<KeyboardDrawer>('none');
+  const [translateAutoRun, setTranslateAutoRun] = useState(false);
   const [extensionPanel, setExtensionPanel] = useState<'keys' | 'numpad' | 'phrases'>('keys');
   const [activeKeyId, setActiveKeyId] = useState<string | null>(null);
   const [popupKeyId, setPopupKeyId] = useState<string | null>(null);
@@ -658,6 +667,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
   useEffect(() => {
     if (!settings.translatorEnabled && activeDrawer === 'translate') {
       setActiveDrawer('none');
+      setTranslateAutoRun(false);
     }
   }, [settings.translatorEnabled, activeDrawer]);
 
@@ -1265,6 +1275,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
           const isVerticalFlickUp =
             dyTotal < 0 &&
             Math.abs(dyTotal) > Math.abs(dxTotal) * 1.5 &&
+            settings.predictionMode !== 'strip' &&
             Boolean(flickMap[sess.key.id]) &&
             gSess.pathLen < gSess.keyUnitPx * 1.38;
           const isVerticalSwipeDown =
@@ -1329,7 +1340,12 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
     const gesture = classifyKeyGesture(dxTotal, dyTotal, gestureThresholds);
     sess.previewGesture = gesture;
 
-    if (gesture === 'flick-up' && layer === 'alpha' && flickMap[sess.key.id]) {
+    if (
+      gesture === 'flick-up' &&
+      layer === 'alpha' &&
+      settings.predictionMode !== 'strip' &&
+      flickMap[sess.key.id]
+    ) {
       setFlickHighlightKey(sess.key.id);
     } else {
       setFlickHighlightKey(null);
@@ -1492,6 +1508,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
     if (
       gesture === 'flick-up' &&
       layer === 'alpha' &&
+      settings.predictionMode !== 'strip' &&
       flickMap[sess.key.id]
     ) {
       setGlidePostCandidates([]);
@@ -1542,6 +1559,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
 
   const toggleDrawer = (drawer: Exclude<KeyboardDrawer, 'none'>) => {
     emitFeedback('tap');
+    setTranslateAutoRun(false);
     setActiveDrawer((prev) => (prev === drawer ? 'none' : drawer));
   };
 
@@ -1713,6 +1731,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
           <button
             type="button"
             data-testid="toolbar-translate-btn"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => toggleDrawer('translate')}
             aria-pressed={activeDrawer === 'translate'}
             aria-label="Переводчик RU ↔ EN"
@@ -1728,6 +1747,35 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
             }}
           >
             <Languages className="w-4 h-4" aria-hidden="true" />
+          </button>
+        )}
+
+        {aiEnabled && (
+          <button
+            type="button"
+            data-testid="toolbar-ai-btn"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              emitFeedback('tap');
+              onAiRewrite();
+            }}
+            disabled={!canRewrite || rewriting || !effectiveAiEnabled}
+            aria-label="Улучшить текст с помощью ИИ"
+            title={
+              !(inputPolicy?.allowAi ?? true)
+                ? 'ИИ отключён для этого поля ввода'
+                : !canRewrite
+                  ? 'Введите текст для ИИ-правки'
+                  : 'ИИ-корректура и полировка тона'
+            }
+            className="flex-1 h-8 max-w-[64px] px-1.5 rounded-lg flex items-center justify-center gap-1 text-[10px] font-bold whitespace-nowrap transition-all active:scale-95 disabled:opacity-40"
+            style={{
+              backgroundColor: tokens.primaryContainer,
+              color: tokens.onPrimaryContainer,
+            }}
+          >
+            <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>{rewriting ? '…' : 'ИИ'}</span>
           </button>
         )}
       </div>
@@ -1786,8 +1834,53 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
         )}
 
       <div className={effectiveOneHandedMode === 'off' ? '' : 'flex-1 min-w-0'}>
-      {/* Top Material You Suggestion Strip + AI Quick Action (flanked by ◄ ► arrows in T9 mode) */}
+      {/* Top Material You Suggestion Strip (shown in GBoard 'strip' mode, or in 'flick' mode only for contextual/functional items) */}
+      {(() => {
+        const isStripMode = settings.predictionMode === 'strip';
+        const showQuickPasteForStrip = Boolean(
+          quickPasteClip &&
+            onAcceptQuickPaste &&
+            isQuickPasteFresh(quickPasteClip.copiedAt) &&
+            !isMidWord &&
+            t9Digits.length === 0 &&
+            multitapCycleChars.length === 0 &&
+            !glideActive &&
+            glidePostCandidates.length <= 1 &&
+            !pendingForgetWord &&
+            canShowQuickPasteInField({
+              fieldKind: inputPolicy?.fieldKind ?? 'standard',
+              isIncognito: Boolean(inputPolicy?.noPersonalizedLearning),
+              clipKind: quickPasteClip.kind,
+            })
+        );
+        const showSelectionTranslateForStrip = Boolean(
+          activeDrawer !== 'translate' &&
+            t9Digits.length === 0 &&
+            multitapCycleChars.length === 0 &&
+            !glideActive &&
+            glidePostCandidates.length <= 1 &&
+            !pendingForgetWord &&
+            shouldShowSelectionTranslateChip({
+              selectedText,
+              translatorEnabled: settings.translatorEnabled,
+              fieldKind: inputPolicy?.fieldKind ?? 'standard',
+            })
+        );
+        const hasContextualStripItem =
+          settings.keyboardLayoutMode === 't9' ||
+          showQuickPasteForStrip ||
+          showSelectionTranslateForStrip ||
+          Boolean(pendingForgetWord && onForgetWord) ||
+          !allowSuggestions ||
+          (glideActive && glideLiveCandidates.length > 0) ||
+          glidePostCandidates.length > 1 ||
+          !settings.showQuickModesBar;
+        if (!isStripMode && !hasContextualStripItem) {
+          return null;
+        }
+        return (
       <div
+        data-testid="prediction-strip-row"
         className="mx-0.5 mb-0.5 rounded-xl px-1.5 py-0.5 flex items-center justify-between gap-1.5"
         style={{
           backgroundColor: tokens.stripBg,
@@ -1929,6 +2022,46 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                     <span className="truncate">OTP</span>
                   </span>
                 )}
+              </div>
+            );
+          }
+          const showSelectionTranslateChip = Boolean(
+            activeDrawer !== 'translate' &&
+              t9Digits.length === 0 &&
+              multitapCycleChars.length === 0 &&
+              !glideActive &&
+              glidePostCandidates.length <= 1 &&
+              !pendingForgetWord &&
+              shouldShowSelectionTranslateChip({
+                selectedText,
+                translatorEnabled: settings.translatorEnabled,
+                fieldKind: inputPolicy?.fieldKind ?? 'standard',
+              })
+          );
+          if (showSelectionTranslateChip) {
+            return (
+              <div className="flex items-center flex-1 min-w-0 gap-1.5 overflow-hidden">
+                <button
+                  type="button"
+                  data-testid="selection-translate-chip"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    emitFeedback('flick');
+                    setTranslateAutoRun(true);
+                    setActiveDrawer('translate');
+                  }}
+                  title={`Перевести выделенный фрагмент: ${selectedText.trim()}`}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 min-h-[26px] rounded-lg border border-black/5 dark:border-white/10 text-[12px] font-semibold whitespace-nowrap shrink-0 max-w-full transition-opacity hover:opacity-90 active:scale-[0.98]"
+                  style={{
+                    backgroundColor: tokens.primaryContainer,
+                    color: tokens.onPrimaryContainer,
+                  }}
+                >
+                  <Languages className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate max-w-[235px]">
+                    {formatSelectionTranslateChipLabel(selectedText)}
+                  </span>
+                </button>
               </div>
             );
           }
@@ -2147,12 +2280,22 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                 ? 'АБВ: повтор перебирает · ► фиксация'
                 : 'ABC: tap cycles · ► lock'}
             </span>
+          ) : settings.predictionMode !== 'strip' &&
+            settings.keyboardLayoutMode !== 't9' ? (
+            <span
+              className="px-2 text-xs truncate"
+              style={{ color: tokens.keySubText }}
+            >
+              Свайп вверх по клавише → слово
+            </span>
           ) : stripSuggestions.length === 0 ? (
             <span
               className="px-2 text-xs truncate"
               style={{ color: tokens.keySubText }}
             >
-              Начните ввод или свайпните вверх по клавише
+              {settings.predictionMode === 'strip'
+                ? 'Начните ввод для подсказок'
+                : 'Начните ввод или свайпните вверх по клавише'}
             </span>
           ) : (
             stripSuggestions.map((item, idx) => {
@@ -2263,9 +2406,10 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
           );
         })()}
 
-        {!(pendingForgetWord && onForgetWord) && (
+        {!settings.showQuickModesBar && !(pendingForgetWord && onForgetWord) && (
         <button
           type="button"
+          data-testid="strip-ai-fallback-btn"
           onClick={() => {
             emitFeedback('tap');
             onAiRewrite();
@@ -2311,6 +2455,8 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
           </button>
         )}
       </div>
+        );
+      })()}
 
       {/* Locked-height body container so toolbar drawers & extension panels never shift keyboard height */}
       <div
@@ -2436,6 +2582,8 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
         <TranslateDrawer
           tokens={tokens}
           initialText={draftText ?? ''}
+          selectedText={selectedText}
+          autoTranslate={translateAutoRun}
           translatorConfig={settings}
           aiAllowed={effectiveAiEnabled}
           aiModel={settings.aiModel}
@@ -2444,6 +2592,14 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
             emitFeedback('flick');
             onInsertText(translated);
           }}
+          onReplaceSelection={
+            onReplaceSelection
+              ? (translated) => {
+                  emitFeedback('flick');
+                  onReplaceSelection(translated);
+                }
+              : undefined
+          }
           onReplaceText={
             onReplaceDraft
               ? (translated) => {
@@ -2452,7 +2608,10 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                 }
               : undefined
           }
-          onClose={() => setActiveDrawer('none')}
+          onClose={() => {
+            setTranslateAutoRun(false);
+            setActiveDrawer('none');
+          }}
         />
       ) : activeDrawer === 'settings' ? (
         <QuickSettingsDrawer
@@ -2622,7 +2781,9 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                     className="text-[10px] truncate"
                     style={{ color: tokens.keySubText }}
                   >
-                    Свайп по клавишам → 123 / фразы
+                    {settings.predictionMode === 'strip'
+                      ? 'Свайп вправо → 123 · Фразы'
+                      : 'Свайп вправо → 123 · Свайп вверх → слово'}
                   </span>
                 )}
               </div>
@@ -2902,7 +3063,9 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
                 : metrics.rowTopPadPx + metrics.rowGapPx;
           const renderKeyCell = (key: KeyDef, rowLen: number, suppressSpaceLearn = false) => {
                 const flickTarget =
-                  layer === 'alpha' && key.type === 'char'
+                  layer === 'alpha' &&
+                  settings.predictionMode !== 'strip' &&
+                  key.type === 'char'
                     ? flickMap[key.id]
                     : undefined;
                 const isPressed =
@@ -3071,6 +3234,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
 
                     {/* BlackBerry Floating Spacebar Swipe-Up Add-to-Dictionary Word (Swipe-only, non-interactive overlay) */}
                     {key.type === 'space' &&
+                      settings.predictionMode !== 'strip' &&
                       !suppressSpaceLearn &&
                       spaceLearnWord &&
                       !spaceScrubbing &&

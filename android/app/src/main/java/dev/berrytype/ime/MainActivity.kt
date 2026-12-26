@@ -14,6 +14,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -623,16 +624,23 @@ class MainActivity : ComponentActivity() {
                         beforeCursor = "Привет, как ",
                         isRussian = settings.isRussian,
                         tone = settings.aiTone,
+                        force = true,
                         model = settings.aiModel,
                         autoFallback = settings.aiAutoFallback
                     )
                     aiTesting = false
+                    val modelStatus = BerryEngine.formatUsedModelStatus(
+                        usedModel = resp.usedModel,
+                        fallbackFromModel = resp.fallbackFromModel,
+                        fallbackReason = resp.fallbackReason
+                    )
+                    val modelSuffix = if (modelStatus.isNotEmpty()) " ($modelStatus)" else ""
                     aiTestStatus = if (resp.error != null) {
                         "Ошибка: ${resp.error}"
                     } else if (resp.nextWords.isNotEmpty()) {
-                        "Ключ работает! Примеры: ${resp.nextWords.joinToString(", ")}"
+                        "Ключ работает$modelSuffix! Примеры: ${resp.nextWords.joinToString(", ")}"
                     } else {
-                        "Соединение установлено, ключ активен"
+                        "Соединение установлено$modelSuffix, ключ активен"
                     }
                 }
             }
@@ -1057,6 +1065,44 @@ class MainActivity : ComponentActivity() {
 
                                 when (selectedTab) {
                                     0 -> {
+                                        CollapsibleSettingsGroup(
+                                            title = "Подсказки и автоисправление",
+                                            summary = (if (settings.predictionMode == "strip") "Панель (GBoard)" else "Свайп от буквы") +
+                                                " · Автокоррект: " + (if (settings.autoCorrect) "вкл" else "выкл") +
+                                                " · Эмодзи: " + (if (settings.emojiPrediction) "вкл" else "выкл"),
+                                            initiallyExpanded = true
+                                        ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 4.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text("Режим подсказок", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                            Text(
+                                                text = if (settings.predictionMode == "strip") {
+                                                    "Горизонтальная панель под «Быстрыми режимами» (как в GBoard), карточки над клавишами скрыты"
+                                                } else {
+                                                    "Карточки над клавишами (выбор свайпом вверх), дублирующая строка слов под панелью скрыта"
+                                                },
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                lineHeight = 14.sp
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                listOf(
+                                                    "flick" to "Свайп от буквы",
+                                                    "strip" to "На панели (GBoard)"
+                                                ).forEach { (mode, label) ->
+                                                    FilterChip(
+                                                        selected = settings.predictionMode == mode,
+                                                        onClick = { update(settings.copy(predictionMode = mode)) },
+                                                        label = { Text(label, fontSize = 11.sp) }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
                                         SettingSwitchRow(
                                             "Автоисправление",
                                             "Исправление слов с ошибками при нажатии клавиши пробела",
@@ -1077,6 +1123,13 @@ class MainActivity : ComponentActivity() {
                                             "Вывод возможных вариантов предлагаемых значков эмодзи",
                                             settings.emojiPrediction
                                         ) { update(settings.copy(emojiPrediction = it)) }
+                                        }
+                                        CollapsibleSettingsGroup(
+                                            title = "Словари, XT9 и контакты",
+                                            summary = "XT9: " + (if (settings.xt9Enabled) "вкл" else "выкл") +
+                                                " · Личных: ${learnedWords.size} · Сторонних: ${externalDicts.count { it.enabled }}",
+                                            initiallyExpanded = false
+                                        ) {
                                         SettingSwitchRow(
                                             "Пользовательские словари",
                                             "Анализ сообщений и данных для более эффективн. прогнозирования слов",
@@ -1170,6 +1223,7 @@ class MainActivity : ComponentActivity() {
                                                 fontSize = 11.sp,
                                                 color = if (contactsGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                                             )
+                                        }
                                         }
                                     }
 
@@ -1793,10 +1847,25 @@ class MainActivity : ComponentActivity() {
                                     )
 
                                     5 -> {
+                                        CollapsibleSettingsGroup(
+                                            title = "Модель и стиль ответов",
+                                            summary = (if (settings.aiEnabled) "Вкл" else "Выкл") +
+                                                " · " + (when (BerryEngine.normalizeGeminiModelId(settings.aiModel)) {
+                                                    "gemini-helium" -> "Helium"
+                                                    "gemini-4-hydrogen" -> "Hydrogen"
+                                                    else -> "Flash-Lite"
+                                                }) +
+                                                " · " + (when (settings.aiTone) {
+                                                    "work" -> "Деловой"
+                                                    "concise" -> "Краткий"
+                                                    else -> "Обычный"
+                                                }),
+                                            initiallyExpanded = true
+                                        ) {
                                         Text(
                                             text = "ИИ-предиктивный ввод (Gemini)",
-                                            fontSize = 14.sp,
-                                            fontWeight = FontWeight.SemiBold
+                                            fontSize = 11.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         SettingSwitchRow(
                                             title = "ИИ-подсказки и ИИ-правка (✨ ИИ)",
@@ -1867,7 +1936,13 @@ class MainActivity : ComponentActivity() {
                                                 )
                                             }
                                         }
+                                        }
 
+                                        CollapsibleSettingsGroup(
+                                            title = "API-ключ и безопасность",
+                                            summary = if (settings.geminiApiKey.isBlank()) "Не задан — требуется для ИИ" else "Сохранён (Android Keystore)",
+                                            initiallyExpanded = settings.geminiApiKey.isBlank()
+                                        ) {
                                         OutlinedTextField(
                                             value = settings.geminiApiKey,
                                             onValueChange = { update(settings.copy(geminiApiKey = it)) },
@@ -1934,14 +2009,14 @@ class MainActivity : ComponentActivity() {
                                                 color = MaterialTheme.colorScheme.primary
                                             )
                                         }
+                                        }
 
-                                        HorizontalDivider()
-
-                                        Text(
-                                            text = "Голосовой ввод (Pixel-режим Gemini)",
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
+                                        CollapsibleSettingsGroup(
+                                            title = "Голосовой ввод (Pixel-режим)",
+                                            summary = (if (settings.voiceMode == "gemini_audio") "Gemini Аудио" else "Речь + ИИ") +
+                                                " · " + (if (audioGranted) "микрофон разрешён" else "нужен доступ"),
+                                            initiallyExpanded = false
+                                        ) {
                                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             listOf(
                                                 "smart" to "Речь + ИИ",
@@ -1994,6 +2069,7 @@ class MainActivity : ComponentActivity() {
                                                 color = MaterialTheme.colorScheme.primary
                                             )
                                         }
+                                        }
                                     }
 
                                     6 -> {
@@ -2030,12 +2106,16 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
 
-                                        HorizontalDivider()
-
+                                        CollapsibleSettingsGroup(
+                                            title = "Обновление с GitHub",
+                                            summary = (normalizeGithubRepo(settings.githubRepo).ifBlank { "ypBa4ev/BerryType" }) + " · v${BuildConfig.VERSION_NAME}",
+                                            initiallyExpanded = true
+                                        ) {
                                         Text(
                                             text = "Обновление без переустановки",
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         Text(
                                             text = "Сборка подписана постоянным ключом — все следующие APK с GitHub устанавливаются поверх с сохранением настроек, словаря и биграмм.",
@@ -2122,14 +2202,13 @@ class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                         }
+                                        }
 
-                                        HorizontalDivider()
-
-                                        Text(
-                                            text = "Резервная копия (JSON)",
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
+                                        CollapsibleSettingsGroup(
+                                            title = "Резервная копия (JSON)",
+                                            summary = "Слов: ${backupSummaryCounts.first} · Биграмм: ${backupSummaryCounts.second} · Шаблонов: ${backupSummaryCounts.third}",
+                                            initiallyExpanded = false
+                                        ) {
                                         Text(
                                             text = "Локальный перенос настроек, словаря, биграмм, сокращений, фраз и закреплённых шаблонов без облака.",
                                             fontSize = 11.sp,
@@ -2337,11 +2416,79 @@ class MainActivity : ComponentActivity() {
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             lineHeight = 14.sp
                                         )
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CollapsibleSettingsGroup(
+    title: String,
+    summary: String? = null,
+    initiallyExpanded: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+        )
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expanded = !expanded }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = title,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!summary.isNullOrBlank()) {
+                        Text(
+                            text = summary,
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Свернуть раздел" else "Развернуть раздел",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        content = content
+                    )
                 }
             }
         }
@@ -2385,6 +2532,12 @@ private fun SettingsFeedbackTab(
     onUpdate: (BerrySettings) -> Unit,
     onPlayTactile: (BerrySettings) -> Unit
 ) {
+    CollapsibleSettingsGroup(
+        title = "Вибрация и звук",
+        summary = "Вибро: " + (if (!settings.hapticEnabled) "выкл" else if (settings.hapticDurationMs == 0) "авто" else "${settings.hapticDurationMs} мс") +
+            " · Звук: " + (if (settings.soundEnabled) "${settings.soundVolume}/10" else "выкл"),
+        initiallyExpanded = true
+    ) {
     SettingSwitchRow(
         "Вибросигнал",
         "Тактильный щелчок при нажатии клавиш",
@@ -2457,7 +2610,14 @@ private fun SettingsFeedbackTab(
             steps = 8
         )
     }
+    }
 
+    CollapsibleSettingsGroup(
+        title = "Клавиши и тайминги",
+        summary = "Увеличение: " + (if (settings.keyMagnification) "вкл" else "выкл") +
+            " · Долгое нажатие: ${settings.longPressDelayMs} мс",
+        initiallyExpanded = false
+    ) {
     SettingSwitchRow(
         "Увеличение клавиш",
         null,
@@ -2509,6 +2669,7 @@ private fun SettingsFeedbackTab(
             valueRange = 200f..700f
         )
     }
+    }
 }
 
 @Composable
@@ -2526,6 +2687,17 @@ private fun SettingsExtensionsTab(
     onEditShortcut: (TextShortcut) -> Unit,
     onDeleteShortcut: (String) -> Unit
 ) {
+    CollapsibleSettingsGroup(
+        title = "Раскладка и жесты",
+        summary = (if (settings.keyboardLayoutMode == "t9") "T9 (3×4)" else "QWERTY") +
+            " · Ряд цифр: " + (if (settings.numberRowEnabled) "вкл" else "выкл") +
+            " · Одна рука: " + (when (settings.oneHandedMode) {
+                "left" -> "слева"
+                "right" -> "справа"
+                else -> "выкл"
+            }),
+        initiallyExpanded = true
+    ) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("Режим раскладки", fontSize = 13.sp, fontWeight = FontWeight.Medium)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2587,7 +2759,21 @@ private fun SettingsExtensionsTab(
         "Ввод слов скольжением пальца по буквам поверх XT9 (удаление слова свайпом влево — с Backspace)",
         settings.glideTypingEnabled
     ) { onUpdate(settings.copy(glideTypingEnabled = it)) }
+    }
 
+    CollapsibleSettingsGroup(
+        title = "Переводчик RU ↔ EN",
+        summary = if (settings.translatorEnabled) {
+            "Вкл · " + (when (settings.translatorPriority) {
+                "online_first" -> "Сначала Google"
+                "offline_first" -> "Сначала офлайн"
+                else -> "Сначала ИИ"
+            })
+        } else {
+            "Выкл"
+        },
+        initiallyExpanded = false
+    ) {
     SettingSwitchRow(
         "Переводчик RU ↔ EN в панели инструментов",
         "Показывать кнопку быстрого перевода текста прямо над клавиатурой",
@@ -2729,9 +2915,13 @@ private fun SettingsExtensionsTab(
             }
         }
     }
+    }
 
-    HorizontalDivider()
-
+    CollapsibleSettingsGroup(
+        title = "Текстовые сокращения",
+        summary = (if (settings.textShortcutsEnabled) "Вкл" else "Выкл") + " · Правил: ${textShortcuts.size}",
+        initiallyExpanded = false
+    ) {
     SettingSwitchRow(
         "Текстовые сокращения (автозамена)",
         "Подстановка текста по триггеру и пробелу (например: почт → e-mail, тел → номер)",
@@ -2836,10 +3026,15 @@ private fun SettingsExtensionsTab(
             }
         }
     }
-
-    HorizontalDivider()
+    }
 
     val clipContext = LocalContext.current
+    CollapsibleSettingsGroup(
+        title = "Приватность буфера обмена",
+        summary = "Фильтр кодов: " + (if (settings.clipboardFilterSensitive) "вкл" else "выкл") +
+            " · Очистка: ${BerryEngine.formatClipboardTtlLabel(BerryEngine.normalizeClipboardTtlHours(settings.clipboardTtlHours))}",
+        initiallyExpanded = false
+    ) {
     SettingSwitchRow(
         "Не запоминать коды и номера карт",
         "Пропускает одноразовые 2FA/SMS-коды и номера карт при копировании",
@@ -2875,6 +3070,7 @@ private fun SettingsExtensionsTab(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
+    }
 }
 
 @Composable
@@ -2885,7 +3081,19 @@ private fun SettingsThemesTab(
     onUpdate: (BerrySettings) -> Unit
 ) {
     val context = LocalContext.current
+    val previewTokens = resolveBerryTokens(context, settings.monetSeed, isDark, isAmoled, settings.customAccentHex)
+    val autoMetrics = computeBerryMetrics(settings.keyboardHeightPercent)
+    val activeAccentHex = BerryEngine.normalizeAccentHex(settings.customAccentHex)
+    var accentHexInput by remember(settings.customAccentHex) {
+        mutableStateOf(activeAccentHex ?: "")
+    }
+    var accentHexError by remember(settings.customAccentHex) { mutableStateOf(false) }
 
+    CollapsibleSettingsGroup(
+        title = "Тема и палитра Monet",
+        summary = "${settings.themeMode.titleRu} · ${settings.monetSeed.titleRu}",
+        initiallyExpanded = true
+    ) {
     Text(
         text = "Динамическая тема Material You",
         fontSize = 14.sp,
@@ -2955,22 +3163,15 @@ private fun SettingsThemesTab(
             }
         }
     }
-
-    val activeAccentHex = BerryEngine.normalizeAccentHex(settings.customAccentHex)
-    var accentHexInput by remember(settings.customAccentHex) {
-        mutableStateOf(activeAccentHex ?: "")
     }
-    var accentHexError by remember(settings.customAccentHex) { mutableStateOf(false) }
 
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+    CollapsibleSettingsGroup(
+        title = "Ручной акцент поверх Monet",
+        summary = if (activeAccentHex != null) activeAccentHex else "Из темы Monet (${settings.monetSeed.titleRu})",
+        initiallyExpanded = false
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
@@ -2979,11 +3180,6 @@ private fun SettingsThemesTab(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                    Text(
-                        text = "Ручной акцент поверх Monet",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
                     Text(
                         text = "Перекрывает акцент выбранной темы. Выбор темы Monet сбрасывает ручной акцент",
                         fontSize = 11.sp,
@@ -3213,8 +3409,12 @@ private fun SettingsThemesTab(
         }
     }
 
-    HorizontalDivider()
-
+    CollapsibleSettingsGroup(
+        title = "Физический вид и размер",
+        summary = "Key2: " + (if (settings.physicalEmulation) "вкл" else "выкл") +
+            " · Высота ${settings.keyboardHeightPercent}%",
+        initiallyExpanded = false
+    ) {
     SettingSwitchRow(
         title = "Физическая эмуляция клавиш",
         subtitle = "Металлические лады (frets) и объёмные клавиши BlackBerry",
@@ -3237,14 +3437,27 @@ private fun SettingsThemesTab(
             steps = 9
         )
     }
+    }
 
-    HorizontalDivider()
-
+    CollapsibleSettingsGroup(
+        title = "Альбомный режим и Split",
+        summary = "Компакт: " + (when (settings.landscapeCompactMode) {
+            "on" -> "вкл"
+            "off" -> "выкл"
+            else -> "авто"
+        }) + " · Split: " + (when (settings.splitLayoutMode) {
+            "on" -> "вкл (${settings.splitGapPx} dp)"
+            "auto" -> "авто"
+            else -> "выкл"
+        }),
+        initiallyExpanded = false
+    ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             text = "Альбомная ориентация и Split-раскладка",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Text(
             text = "Компактная высота в landscape и разделение клавиш для планшетов и больших экранов",
@@ -3309,11 +3522,8 @@ private fun SettingsThemesTab(
             }
         }
     }
+    }
 
-    HorizontalDivider()
-
-    val previewTokens = resolveBerryTokens(context, settings.monetSeed, isDark, isAmoled, settings.customAccentHex)
-    val autoMetrics = computeBerryMetrics(settings.keyboardHeightPercent)
     val previewFontSp = if (settings.flickChipFontSize > 0) settings.flickChipFontSize.coerceIn(10, 26).sp else autoMetrics.flickSp
     val previewWidthDp = if (settings.flickChipWidthPx > 0) settings.flickChipWidthPx.coerceIn(36, 180).dp else null
     val previewHeightDp = if (settings.flickChipHeightPx > 0) settings.flickChipHeightPx.coerceIn(16, 48).dp else null
@@ -3322,6 +3532,17 @@ private fun SettingsThemesTab(
         settings.flickChipWidthPx > 0 ||
         settings.flickChipHeightPx > 0 ||
         settings.flickChipOutlined
+
+    CollapsibleSettingsGroup(
+        title = "Карточка предиктивного ввода",
+        summary = if (settings.predictionMode == "strip") {
+            "Скрыта (выбран режим GBoard)"
+        } else {
+            (if (settings.flickChipFontSize > 0) "${settings.flickChipFontSize} sp" else "Авто") +
+                " · " + (if (settings.flickChipOutlined) "Контур" else "Заливка")
+        },
+        initiallyExpanded = false
+    ) {
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -3509,14 +3730,23 @@ private fun SettingsThemesTab(
             valueRange = 16f..48f
         )
     }
-
-    HorizontalDivider()
+    }
 
     val keyTypoPreview = BerryEngine.resolveKeyTypography(settings)
     val hasCustomKeyTypo = keyTypoPreview.fontScalePercent != 100 ||
         keyTypoPreview.subLabelFontPercent != 100 ||
         keyTypoPreview.subLabelMode != "both" ||
         keyTypoPreview.bold
+
+    CollapsibleSettingsGroup(
+        title = "Шрифт, подписи и язык",
+        summary = "${keyTypoPreview.fontScalePercent}% · " + (when (keyTypoPreview.subLabelMode) {
+            "primary" -> "Только язык"
+            "digits" -> "Минимум"
+            else -> "RU+EN"
+        }) + " · ${settings.langSwitchMode.titleRu}",
+        initiallyExpanded = false
+    ) {
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -3737,5 +3967,6 @@ private fun SettingsThemesTab(
                 label = { Text(mode.titleRu, fontSize = 11.sp) }
             )
         }
+    }
     }
 }

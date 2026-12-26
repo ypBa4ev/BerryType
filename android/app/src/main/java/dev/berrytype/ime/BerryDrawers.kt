@@ -2399,23 +2399,35 @@ private fun openGoogleTranslateExternal(
 fun BerryTranslateDrawer(
     tokens: BerryTokens,
     initialText: String,
+    selectedText: String = "",
+    autoTranslate: Boolean = false,
     settings: BerrySettings,
     aiAllowed: Boolean,
     hasGeminiKey: Boolean,
     apiKey: String,
-    onReplaceText: (String) -> Unit,
+    onReplaceText: (String, Boolean) -> Unit,
     onInsertText: (String) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var sourceText by remember(initialText) { mutableStateOf(initialText.trim().take(600)) }
+    val initialResolved = remember(selectedText, initialText) {
+        BerryEngine.resolveTranslateInitialText(selectedText, initialText, 600)
+    }
+    var sourceText by remember(initialResolved) { mutableStateOf(initialResolved.first) }
+    var fromSelection by remember(initialResolved) { mutableStateOf(initialResolved.second) }
     var direction by remember { mutableStateOf("auto") } // "auto" | "ru" | "en"
     var translatedText by remember { mutableStateOf("") }
+    var fromCache by remember { mutableStateOf(false) }
     var usedProvider by remember { mutableStateOf<String?>(null) }
+    var usedModel by remember { mutableStateOf<String?>(null) }
+    var fallbackFromModel by remember { mutableStateOf<String?>(null) }
+    var modelFallbackReason by remember { mutableStateOf<String?>(null) }
+    var providerFallbackReason by remember { mutableStateOf<String?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
+    var autoTriggered by remember(initialResolved, autoTranslate) { mutableStateOf(false) }
 
     val (resolvedSrc, resolvedDst) = remember(sourceText, direction) {
         BerryEngine.resolveTranslatePair(sourceText, direction)
@@ -2431,12 +2443,38 @@ fun BerryTranslateDrawer(
             errorMsg = "Все движки перевода отключены. Включите Gemini, Google онлайн или ML Kit в «Расширениях»."
             return
         }
+        val cacheKey = BerryEngine.buildTranslationCacheKey(
+            text = text,
+            sourceLang = direction,
+            targetLang = resolvedDst,
+            chain = activeChain,
+            model = settings.aiModel,
+            autoFallback = settings.aiAutoFallback
+        )
+        val cached = BerryAiClient.getCachedTranslation(cacheKey)
+        if (cached?.translatedText != null) {
+            translatedText = cached.translatedText
+            fromCache = true
+            usedProvider = cached.usedProvider
+            usedModel = cached.usedModel
+            fallbackFromModel = cached.fallbackFromModel
+            modelFallbackReason = cached.modelFallbackReason
+            providerFallbackReason = cached.fallbackReason
+            errorMsg = null
+            return
+        }
         loading = true
         errorMsg = null
+        fromCache = false
         usedProvider = null
+        usedModel = null
+        fallbackFromModel = null
+        modelFallbackReason = null
+        providerFallbackReason = null
         scope.launch {
             var finalResult: AiTranslateResult? = null
             var lastErr: String? = null
+            var firstFailureReason: String? = null
             for (provider in activeChain) {
                 val res = when (provider) {
                     "ai" -> BerryAiClient.translateText(apiKey, text, direction, settings.aiModel, settings.aiAutoFallback)
@@ -2449,16 +2487,45 @@ fun BerryTranslateDrawer(
                     break
                 } else {
                     lastErr = res.error
+                    if (firstFailureReason == null) {
+                        val errText = res.error ?: ""
+                        firstFailureReason = when (provider) {
+                            "ai" -> when {
+                                errText.contains("429") || errText.contains("RESOURCE_EXHAUSTED", ignoreCase = true) || errText.contains("quota", ignoreCase = true) -> "ai_rate_limited"
+                                errText.contains("404") || errText.contains("NOT_FOUND", ignoreCase = true) -> "404"
+                                errText.contains("503") || errText.contains("UNAVAILABLE", ignoreCase = true) -> "503"
+                                else -> "ai_error"
+                            }
+                            "google_web" -> "google_web_unavailable"
+                            "mlkit" -> "mlkit_unavailable"
+                            else -> "fallback"
+                        }
+                    }
                 }
             }
             loading = false
             if (finalResult?.translatedText != null) {
+                val resolvedFallback = if (finalResult.usedProvider != "ai") firstFailureReason else null
+                val cachedEntry = finalResult.copy(fallbackReason = resolvedFallback)
+                BerryAiClient.putCachedTranslation(cacheKey, cachedEntry)
                 translatedText = finalResult.translatedText
+                fromCache = false
                 usedProvider = finalResult.usedProvider
+                usedModel = finalResult.usedModel
+                fallbackFromModel = finalResult.fallbackFromModel
+                modelFallbackReason = finalResult.modelFallbackReason
+                providerFallbackReason = resolvedFallback
                 errorMsg = null
             } else {
                 errorMsg = lastErr ?: "Не удалось перевести текст"
             }
+        }
+    }
+
+    LaunchedEffect(autoTranslate, initialResolved) {
+        if (autoTranslate && !autoTriggered && initialResolved.first.isNotBlank()) {
+            autoTriggered = true
+            runTranslate()
         }
     }
 
@@ -2480,6 +2547,18 @@ fun BerryTranslateDrawer(
                 tint = tokens.primary,
                 modifier = Modifier.size(16.dp)
             )
+            if (fromSelection) {
+                Text(
+                    text = "Выделено",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tokens.onPrimaryContainer,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(tokens.primaryContainer)
+                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                )
+            }
             listOf(
                 "auto" to "Авто",
                 "ru" to "RU→EN",
@@ -2679,17 +2758,42 @@ fun BerryTranslateDrawer(
                             modifier = Modifier.weight(1f)
                         )
                         if (usedProvider != null) {
+                            val hasFallback = (usedProvider == "ai" && !fallbackFromModel.isNullOrBlank() && fallbackFromModel != usedModel) ||
+                                (usedProvider != "ai" && !providerFallbackReason.isNullOrBlank())
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = BerryEngine.getTranslatorProviderLabel(usedProvider ?: ""),
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = tokens.onPrimaryContainer.copy(alpha = 0.78f),
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(tokens.onPrimaryContainer.copy(alpha = 0.12f))
-                                    .padding(horizontal = 4.dp, vertical = 1.dp)
-                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = BerryEngine.formatTranslatorBadgeLabel(
+                                        usedProvider = usedProvider ?: "",
+                                        usedModel = usedModel,
+                                        fallbackFromModel = fallbackFromModel,
+                                        modelFallbackReason = modelFallbackReason,
+                                        fallbackReason = providerFallbackReason
+                                    ),
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = tokens.onPrimaryContainer.copy(alpha = 0.85f),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(
+                                            if (hasFallback) Color(0xFFF59E0B).copy(alpha = 0.28f)
+                                            else tokens.onPrimaryContainer.copy(alpha = 0.12f)
+                                        )
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                                if (fromCache) {
+                                    Text(
+                                        text = "Кэш",
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tokens.onPrimaryContainer.copy(alpha = 0.9f),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(Color(0xFF10B981).copy(alpha = 0.24f))
+                                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2698,12 +2802,12 @@ fun BerryTranslateDrawer(
                                 .height(22.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(tokens.primary)
-                                .clickable { onReplaceText(translatedText) }
+                                .clickable { onReplaceText(translatedText, fromSelection) }
                                 .padding(horizontal = 8.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "Заменить поле",
+                                text = if (fromSelection) "Заменить выделение" else "Заменить поле",
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = tokens.onPrimary

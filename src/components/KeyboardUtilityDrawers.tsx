@@ -41,13 +41,21 @@ import {
   type TranslateTargetLang,
 } from '../engine/releaseNotes';
 import {
+  TranslationLruCache,
   buildGoogleTranslateWebUrl,
+  buildTranslationCacheKey,
   buildTranslatorChain,
   formatTranslatorChainLabel,
   getTranslatorProviderLabel,
+  resolveTranslateInitialText,
   type TranslatorConfig,
   type TranslatorProviderId,
 } from '../engine/translatorProviders';
+import {
+  formatFallbackReasonShort,
+  formatTranslatorBadgeLabel,
+  formatUsedModelStatus,
+} from '../engine/geminiModels';
 import type { MonetTokens } from '../theme/materialYou';
 
 export type KeyboardDrawer =
@@ -1625,35 +1633,54 @@ export const QuickSettingsDrawer: React.FC<QuickSettingsDrawerProps> = ({
   );
 };
 
+const sharedTranslationCache = new TranslationLruCache();
+
 interface TranslateDrawerProps {
   tokens: MonetTokens['light'];
   initialText: string;
+  selectedText?: string;
+  autoTranslate?: boolean;
   translatorConfig: TranslatorConfig;
   aiAllowed: boolean;
   aiModel?: string;
   aiAutoFallback?: boolean;
   onInsertText: (text: string) => void;
   onReplaceText?: (text: string) => void;
+  onReplaceSelection?: (text: string) => void;
   onClose: () => void;
 }
 
 export const TranslateDrawer: React.FC<TranslateDrawerProps> = ({
   tokens,
   initialText,
+  selectedText,
+  autoTranslate = false,
   translatorConfig,
   aiAllowed,
   aiModel,
   aiAutoFallback,
   onInsertText,
   onReplaceText,
+  onReplaceSelection,
   onClose,
 }) => {
-  const [sourceText, setSourceText] = useState<string>(() =>
-    initialText.trim().slice(-600)
+  const initialResolved = useRef(
+    resolveTranslateInitialText(selectedText, initialText, 600)
+  );
+  const [sourceText, setSourceText] = useState<string>(
+    initialResolved.current.text
+  );
+  const [fromSelection, setFromSelection] = useState<boolean>(
+    initialResolved.current.fromSelection
   );
   const [direction, setDirection] = useState<TranslateSourceLang>('auto');
   const [resultText, setResultText] = useState<string>('');
+  const [fromCache, setFromCache] = useState<boolean>(false);
   const [usedProvider, setUsedProvider] = useState<TranslatorProviderId | null>(null);
+  const [usedModel, setUsedModel] = useState<string | null>(null);
+  const [fallbackFromModel, setFallbackFromModel] = useState<string | null>(null);
+  const [modelFallbackReason, setModelFallbackReason] = useState<string | null>(null);
+  const [providerFallbackReason, setProviderFallbackReason] = useState<string | null>(null);
   const [detectedPair, setDetectedPair] = useState<{
     source: TranslateTargetLang;
     target: TranslateTargetLang;
@@ -1681,12 +1708,19 @@ export const TranslateDrawer: React.FC<TranslateDrawerProps> = ({
     if (resultText.trim()) {
       setSourceText(resultText.trim());
       setResultText('');
+      setFromCache(false);
       setDetectedPair(null);
+      setUsedProvider(null);
+      setUsedModel(null);
+      setFallbackFromModel(null);
+      setModelFallbackReason(null);
+      setProviderFallbackReason(null);
+      setFromSelection(false);
     }
     setErrorMsg(null);
   };
 
-  const handleTranslate = async () => {
+  const handleTranslate = useCallback(async () => {
     const clean = sourceText.trim().slice(0, 800);
     if (!clean) {
       setErrorMsg('Введите текст для перевода.');
@@ -1700,10 +1734,40 @@ export const TranslateDrawer: React.FC<TranslateDrawerProps> = ({
       );
       return;
     }
+    const pair = resolveTranslatePair(clean, direction);
+    const cacheKey = buildTranslationCacheKey({
+      text: clean,
+      sourceLang: direction,
+      targetLang: pair.target,
+      chain: webProviders,
+      model: aiModel,
+      autoFallback: aiAutoFallback,
+    });
+    const cached = sharedTranslationCache.get(cacheKey);
+    if (cached) {
+      setErrorMsg(null);
+      setResultText(cached.translatedText);
+      setFromCache(true);
+      setUsedProvider(cached.usedProvider);
+      setUsedModel(cached.usedModel ?? null);
+      setFallbackFromModel(cached.fallbackFromModel ?? null);
+      setModelFallbackReason(cached.modelFallbackReason ?? null);
+      setProviderFallbackReason(cached.fallbackReason ?? null);
+      setDetectedPair({
+        source: cached.detectedSourceLang,
+        target: cached.targetLang,
+      });
+      return;
+    }
+
     setLoading(true);
     setErrorMsg(null);
+    setFromCache(false);
     setUsedProvider(null);
-    const pair = resolveTranslatePair(clean, direction);
+    setUsedModel(null);
+    setFallbackFromModel(null);
+    setModelFallbackReason(null);
+    setProviderFallbackReason(null);
     try {
       const res = await fetch('/api/translate', {
         method: 'POST',
@@ -1722,24 +1786,63 @@ export const TranslateDrawer: React.FC<TranslateDrawerProps> = ({
         detectedSourceLang?: TranslateTargetLang;
         targetLang?: TranslateTargetLang;
         usedProvider?: TranslatorProviderId;
+        usedModel?: string;
+        fallbackFromModel?: string | null;
+        modelFallbackReason?: string | null;
+        fallbackReason?: string | null;
         error?: string;
       };
       if (!res.ok || !data.translatedText) {
         setErrorMsg(data.error || 'Не удалось перевести текст.');
         return;
       }
+      const nextSource = data.detectedSourceLang ?? pair.source;
+      const nextTarget = data.targetLang ?? pair.target;
+      const nextProvider = data.usedProvider ?? null;
+      if (nextProvider) {
+        sharedTranslationCache.set(cacheKey, {
+          translatedText: data.translatedText,
+          detectedSourceLang: nextSource,
+          targetLang: nextTarget,
+          usedProvider: nextProvider,
+          usedModel: data.usedModel ?? null,
+          fallbackFromModel: data.fallbackFromModel ?? null,
+          modelFallbackReason: data.modelFallbackReason ?? null,
+          fallbackReason: data.fallbackReason ?? null,
+        });
+      }
       setResultText(data.translatedText);
-      setUsedProvider(data.usedProvider ?? null);
+      setFromCache(false);
+      setUsedProvider(nextProvider);
+      setUsedModel(data.usedModel ?? null);
+      setFallbackFromModel(data.fallbackFromModel ?? null);
+      setModelFallbackReason(data.modelFallbackReason ?? null);
+      setProviderFallbackReason(data.fallbackReason ?? null);
       setDetectedPair({
-        source: data.detectedSourceLang ?? pair.source,
-        target: data.targetLang ?? pair.target,
+        source: nextSource,
+        target: nextTarget,
       });
     } catch {
       setErrorMsg('Нет связи с сервером перевода.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [
+    sourceText,
+    webProviders,
+    translatorConfig.translatorMlKitEnabled,
+    direction,
+    aiModel,
+    aiAutoFallback,
+  ]);
+
+  const autoTriggeredRef = useRef(false);
+  useEffect(() => {
+    if (!autoTranslate || autoTriggeredRef.current) return;
+    if (!initialResolved.current.text.trim()) return;
+    autoTriggeredRef.current = true;
+    void handleTranslate();
+  }, [autoTranslate, handleTranslate]);
 
   const handleCopy = () => {
     if (!resultText) return;
@@ -1764,8 +1867,20 @@ export const TranslateDrawer: React.FC<TranslateDrawerProps> = ({
             className="text-[11px] font-semibold truncate"
             style={{ color: tokens.keyText }}
           >
-            Переводчик RU ↔ EN
+            {fromSelection ? 'Перевод' : 'Переводчик RU ↔ EN'}
           </span>
+          {fromSelection && (
+            <span
+              data-testid="translate-selection-pill"
+              className="px-1 py-0.5 rounded text-[9px] font-semibold shrink-0"
+              style={{
+                backgroundColor: tokens.primaryContainer,
+                color: tokens.onPrimaryContainer,
+              }}
+            >
+              Выделено
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -1831,6 +1946,7 @@ export const TranslateDrawer: React.FC<TranslateDrawerProps> = ({
           value={sourceText}
           onChange={(e) => {
             setSourceText(e.target.value);
+            if (fromSelection) setFromSelection(false);
             if (errorMsg) setErrorMsg(null);
           }}
           rows={2}
@@ -1888,12 +2004,61 @@ export const TranslateDrawer: React.FC<TranslateDrawerProps> = ({
             </p>
             {detectedPair && (
               <span className="inline-flex items-center gap-1 text-[9px] font-bold uppercase opacity-80 shrink-0">
-                {usedProvider && (
+                {usedProvider && (() => {
+                  const hasModelFallback = Boolean(
+                    usedProvider === 'ai' &&
+                      fallbackFromModel &&
+                      usedModel &&
+                      fallbackFromModel !== usedModel
+                  );
+                  const hasProviderFallback = Boolean(
+                    usedProvider !== 'ai' && providerFallbackReason
+                  );
+                  const badgeLabel = formatTranslatorBadgeLabel({
+                    usedProvider,
+                    providerLabel: getTranslatorProviderLabel(usedProvider),
+                    usedModel,
+                    fallbackFromModel,
+                    modelFallbackReason,
+                    fallbackReason: providerFallbackReason,
+                  });
+                  const shortProviderReason = formatFallbackReasonShort(
+                    providerFallbackReason
+                  );
+                  const badgeTooltip = hasModelFallback
+                    ? `Fallback: ${formatUsedModelStatus(
+                        usedModel,
+                        fallbackFromModel,
+                        modelFallbackReason
+                      )}`
+                    : hasProviderFallback
+                      ? `Переход на ${getTranslatorProviderLabel(usedProvider)}${
+                          shortProviderReason ? ` (${shortProviderReason})` : ''
+                        }`
+                      : usedProvider === 'ai' && usedModel
+                        ? `Движок: Gemini · ${formatUsedModelStatus(usedModel)}`
+                        : `Движок: ${getTranslatorProviderLabel(usedProvider)}`;
+                  return (
+                    <span
+                      data-testid="translate-used-provider"
+                      title={badgeTooltip}
+                      className={`px-1 py-0.5 rounded normal-case font-semibold ${
+                        hasModelFallback || hasProviderFallback
+                          ? 'bg-amber-500/20 text-amber-950 dark:bg-amber-400/25 dark:text-amber-100'
+                          : 'bg-black/10 dark:bg-white/15'
+                      }`}
+                    >
+                      {badgeLabel}
+                    </span>
+                  );
+                })()}
+                {fromCache && (
                   <span
-                    data-testid="translate-used-provider"
-                    className="px-1 py-0.5 rounded bg-black/10 dark:bg-white/15 normal-case font-semibold"
+                    data-testid="translate-cache-badge"
+                    title="Из кэша (экономия сети и квоты)"
+                    className="px-1 py-0.5 rounded normal-case font-semibold bg-emerald-500/20 text-emerald-950 dark:bg-emerald-400/25 dark:text-emerald-100"
                   >
-                    {getTranslatorProviderLabel(usedProvider)}
+                    Кэш
                   </span>
                 )}
                 <span>
@@ -1903,12 +2068,12 @@ export const TranslateDrawer: React.FC<TranslateDrawerProps> = ({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-1">
-            {onReplaceText && (
+            {fromSelection && onReplaceSelection ? (
               <button
                 type="button"
                 data-testid="translate-replace-btn"
                 onClick={() => {
-                  onReplaceText(resultText);
+                  onReplaceSelection(resultText);
                   onClose();
                 }}
                 className="px-2 py-1 rounded-lg text-[10px] font-semibold"
@@ -1917,8 +2082,26 @@ export const TranslateDrawer: React.FC<TranslateDrawerProps> = ({
                   color: tokens.onPrimary,
                 }}
               >
-                Заменить поле
+                Заменить выделение
               </button>
+            ) : (
+              onReplaceText && (
+                <button
+                  type="button"
+                  data-testid="translate-replace-btn"
+                  onClick={() => {
+                    onReplaceText(resultText);
+                    onClose();
+                  }}
+                  className="px-2 py-1 rounded-lg text-[10px] font-semibold"
+                  style={{
+                    backgroundColor: tokens.primary,
+                    color: tokens.onPrimary,
+                  }}
+                >
+                  Заменить поле
+                </button>
+              )
             )}
             <button
               type="button"

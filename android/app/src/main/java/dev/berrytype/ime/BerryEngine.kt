@@ -3740,6 +3740,79 @@ object BerryEngine {
             message.contains("quota", ignoreCase = true)
     }
 
+    fun extractGeminiFallbackReason(httpCode: Int, message: String?): String {
+        if (httpCode == 429) return "429"
+        if (httpCode == 404) return "404"
+        if (httpCode == 503) return "503"
+        val msg = message ?: ""
+        if (msg.contains("429") || msg.contains("RESOURCE_EXHAUSTED", ignoreCase = true) || msg.contains("quota", ignoreCase = true)) return "429"
+        if (msg.contains("404") || msg.contains("NOT_FOUND", ignoreCase = true)) return "404"
+        if (msg.contains("503") || msg.contains("UNAVAILABLE", ignoreCase = true)) return "503"
+        return "fallback"
+    }
+
+    fun formatFallbackReasonShort(reason: String?): String? {
+        val r = reason?.trim().orEmpty()
+        if (r.isEmpty()) return null
+        return when (r) {
+            "429", "ai_rate_limited" -> "429"
+            "404" -> "404"
+            "503" -> "503"
+            "ai_not_configured" -> "нет ключа"
+            "ai_empty", "ai_error" -> "сбой ИИ"
+            "google_web_unavailable", "google_web_error" -> "Google недоступен"
+            "mlkit_unavailable", "mlkit_error" -> "офлайн недоступен"
+            "fallback" -> "fallback"
+            else -> if (r.length > 20) r.take(20) else r
+        }
+    }
+
+    fun formatUsedModelStatus(
+        usedModel: String?,
+        fallbackFromModel: String? = null,
+        fallbackReason: String? = null
+    ): String {
+        if (usedModel.isNullOrBlank()) return ""
+        val usedLabel = getGeminiModelShortLabel(normalizeGeminiModelId(usedModel))
+        val fromLabel = if (!fallbackFromModel.isNullOrBlank() && fallbackFromModel != usedModel) {
+            getGeminiModelShortLabel(normalizeGeminiModelId(fallbackFromModel))
+        } else {
+            null
+        }
+        val reasonLabel = if (fromLabel != null) formatFallbackReasonShort(fallbackReason) else null
+        return when {
+            fromLabel != null && reasonLabel != null -> "$fromLabel → $usedLabel ($reasonLabel)"
+            fromLabel != null -> "$fromLabel → $usedLabel"
+            else -> usedLabel
+        }
+    }
+
+    fun formatTranslatorBadgeLabel(
+        usedProvider: String,
+        usedModel: String? = null,
+        fallbackFromModel: String? = null,
+        modelFallbackReason: String? = null,
+        fallbackReason: String? = null
+    ): String {
+        val providerLabel = getTranslatorProviderLabel(usedProvider)
+        if (usedProvider == "ai" && !usedModel.isNullOrBlank()) {
+            val modelShort = getGeminiModelShortLabel(normalizeGeminiModelId(usedModel))
+            val modelFellBack = !fallbackFromModel.isNullOrBlank() && fallbackFromModel != usedModel
+            val reason = if (modelFellBack) formatFallbackReasonShort(modelFallbackReason) else null
+            return if (modelFellBack && reason != null) {
+                "$providerLabel · $modelShort ($reason)"
+            } else {
+                "$providerLabel · $modelShort"
+            }
+        }
+        val providerReason = formatFallbackReasonShort(fallbackReason)
+        return if (providerReason != null && usedProvider != "ai") {
+            "$providerLabel ($providerReason)"
+        } else {
+            providerLabel
+        }
+    }
+
     fun normalizeTranslatorPriority(raw: String?): String = when (raw) {
         "online_first", "offline_first", "ai_first" -> raw
         else -> "ai_first"
@@ -3795,6 +3868,59 @@ object BerryEngine {
     fun buildGoogleTranslateWebUrl(text: String, source: String, target: String): String {
         val encoded = java.net.URLEncoder.encode(text.trim().take(800), "UTF-8")
         return "https://translate.google.com/?sl=$source&tl=$target&text=$encoded&op=translate"
+    }
+
+    const val TRANSLATION_CACHE_MAX_ENTRIES = 40
+    const val TRANSLATION_CACHE_TTL_MS = 30 * 60_000L
+
+    fun buildTranslationCacheKey(
+        text: String,
+        sourceLang: String,
+        targetLang: String,
+        chain: List<String>,
+        model: String? = null,
+        autoFallback: Boolean = true
+    ): String {
+        val normText = text.trim().replace(Regex("[ \t]+"), " ").take(800)
+        val includesAi = chain.contains("ai")
+        val modelKey = if (includesAi) (model ?: "") else ""
+        val fallbackKey = if (includesAi && autoFallback) "1" else "0"
+        return "$sourceLang|$targetLang|${chain.joinToString(",")}|$modelKey|$fallbackKey|$normText"
+    }
+
+    fun resolveTranslateInitialText(
+        selectedText: String?,
+        draftText: String?,
+        maxLen: Int = 600
+    ): Pair<String, Boolean> {
+        val cleanSelected = selectedText?.trim().orEmpty()
+        if (cleanSelected.isNotEmpty()) {
+            return cleanSelected.take(maxLen) to true
+        }
+        return draftText?.trim().orEmpty().takeLast(maxLen) to false
+    }
+
+    fun formatSelectionTranslateChipLabel(selectedText: String, maxChars: Int = 22): String {
+        val compact = selectedText.trim().replace(Regex("\\s+"), " ")
+        if (compact.isEmpty()) return "Перевести"
+        val snippet = if (compact.length > maxChars) {
+            compact.take((maxChars - 1).coerceAtLeast(1)).trimEnd() + "…"
+        } else {
+            compact
+        }
+        return "Перевести «$snippet»"
+    }
+
+    fun shouldShowSelectionTranslateChip(
+        selectedText: String?,
+        translatorEnabled: Boolean,
+        fieldKind: String = "standard"
+    ): Boolean {
+        if (!translatorEnabled) return false
+        if (fieldKind == "password" || fieldKind == "otp") return false
+        val clean = selectedText?.trim().orEmpty()
+        if (clean.isEmpty()) return false
+        return clean.any { it.isLetter() }
     }
 
     const val API_KEY_ENVELOPE_PREFIX = "enc:v1:"
@@ -4130,7 +4256,11 @@ data class AiTranslateResult(
     val sourceLang: String = "ru",
     val targetLang: String = "en",
     val error: String? = null,
-    val usedProvider: String? = null
+    val usedProvider: String? = null,
+    val usedModel: String? = null,
+    val fallbackFromModel: String? = null,
+    val modelFallbackReason: String? = null,
+    val fallbackReason: String? = null
 )
 
 data class AiPredictionResponse(
@@ -4138,7 +4268,10 @@ data class AiPredictionResponse(
     val smartCorrection: String? = null,
     val quickReplies: List<String> = emptyList(),
     val error: String? = null,
-    val rateLimited: Boolean = false
+    val rateLimited: Boolean = false,
+    val usedModel: String? = null,
+    val fallbackFromModel: String? = null,
+    val fallbackReason: String? = null
 )
 
 object BerryAiClient {
@@ -4147,12 +4280,38 @@ object BerryAiClient {
 
     private data class CachedPrediction(val response: AiPredictionResponse, val expiresAtMs: Long)
 
+    private data class CachedTranslation(val result: AiTranslateResult, val expiresAtMs: Long)
+
     private val predictionCache = LinkedHashMap<String, CachedPrediction>()
+    private val translationCache = LinkedHashMap<String, CachedTranslation>()
     private var cooldownUntilMs: Long = 0L
     private var consecutive429s: Int = 0
 
     @Synchronized
     fun activeCooldownUntilMs(): Long = cooldownUntilMs
+
+    @Synchronized
+    fun getCachedTranslation(cacheKey: String, nowMs: Long = System.currentTimeMillis()): AiTranslateResult? {
+        val entry = translationCache[cacheKey] ?: return null
+        if (nowMs > entry.expiresAtMs) {
+            translationCache.remove(cacheKey)
+            return null
+        }
+        translationCache.remove(cacheKey)
+        translationCache[cacheKey] = entry
+        return entry.result
+    }
+
+    @Synchronized
+    fun putCachedTranslation(cacheKey: String, result: AiTranslateResult, nowMs: Long = System.currentTimeMillis()) {
+        if (result.translatedText.isNullOrBlank()) return
+        translationCache.remove(cacheKey)
+        translationCache[cacheKey] = CachedTranslation(result, nowMs + BerryEngine.TRANSLATION_CACHE_TTL_MS)
+        while (translationCache.size > BerryEngine.TRANSLATION_CACHE_MAX_ENTRIES) {
+            val firstKey = translationCache.keys.firstOrNull() ?: break
+            translationCache.remove(firstKey)
+        }
+    }
 
     @Synchronized
     fun getCachedPrediction(cacheKey: String, nowMs: Long = System.currentTimeMillis()): AiPredictionResponse? {
@@ -4226,7 +4385,8 @@ object BerryAiClient {
             appendLine("Return strict JSON with keys: nextWords (array of up to 4 single words), smartCorrection (string or null), quickReplies (array of up to 2 short 2-4 word phrases).")
         }
         try {
-            val raw = callGeminiJson(cleanKey, prompt, safeModel, autoFallback) ?: return@withContext AiPredictionResponse(error = "Нет ответа от Gemini")
+            val callRes = callGeminiJson(cleanKey, prompt, safeModel, autoFallback)
+            val raw = callRes.text ?: return@withContext AiPredictionResponse(error = "Нет ответа от Gemini")
             val json = JSONObject(raw)
             val nextArr = json.optJSONArray("nextWords")
             val nextWords = mutableListOf<String>()
@@ -4245,7 +4405,16 @@ object BerryAiClient {
                 }
             }
             val sc = json.optString("smartCorrection", "").trim().ifEmpty { null }
-            val result = AiPredictionResponse(nextWords.take(4), sc, replies.take(2), null, false)
+            val result = AiPredictionResponse(
+                nextWords = nextWords.take(4),
+                smartCorrection = sc,
+                quickReplies = replies.take(2),
+                error = null,
+                rateLimited = false,
+                usedModel = callRes.usedModel,
+                fallbackFromModel = callRes.fallbackFromModel,
+                fallbackReason = callRes.fallbackReason
+            )
             clearRateLimit()
             putCachedPrediction(cacheKey, result)
             result
@@ -4281,7 +4450,7 @@ object BerryAiClient {
         }
         val prompt = "Proofread, fix typos and punctuation, and polish in $langLabel ($toneLabel). Return strict JSON {\"improvedText\": \"...\"}:\n\n\"$cleanText\""
         try {
-            val raw = callGeminiJson(cleanKey, prompt, model, autoFallback) ?: return@withContext null to "Ошибка ответа Gemini"
+            val raw = callGeminiJson(cleanKey, prompt, model, autoFallback).text ?: return@withContext null to "Ошибка ответа Gemini"
             val json = JSONObject(raw)
             val improved = json.optString("improvedText", "").trim()
             if (improved.isNotEmpty()) improved to null else null to "Пустой ответ от ИИ"
@@ -4320,7 +4489,7 @@ object BerryAiClient {
             appendLine("Return strict JSON: {\"refinedText\": \"...\"}")
         }
         try {
-            val raw = callGeminiJson(cleanKey, prompt, model, autoFallback) ?: return@withContext null to "Ошибка ответа Gemini"
+            val raw = callGeminiJson(cleanKey, prompt, model, autoFallback).text ?: return@withContext null to "Ошибка ответа Gemini"
             val refined = JSONObject(raw).optString("refinedText", "").trim()
             if (refined.isNotEmpty()) refined to null else null to null
         } catch (e: Exception) {
@@ -4364,7 +4533,7 @@ object BerryAiClient {
                     put("data", b64Audio)
                 }))
                 .put(JSONObject().put("text", prompt))
-            val raw = callGeminiPartsJsonWithFallback(cleanKey, parts, model, autoFallback) ?: return@withContext null to "Нет ответа от Gemini"
+            val raw = callGeminiPartsJsonWithFallback(cleanKey, parts, model, autoFallback).text ?: return@withContext null to "Нет ответа от Gemini"
             val refined = JSONObject(raw).optString("refinedText", "").trim()
             if (refined.isNotEmpty()) refined to null else null to "Речь не распознана"
         } catch (e: Exception) {
@@ -4406,7 +4575,8 @@ object BerryAiClient {
             append(trimmed.take(1500))
         }
         try {
-            val raw = callGeminiJson(cleanKey, prompt, model, autoFallback)
+            val callRes = callGeminiJson(cleanKey, prompt, model, autoFallback)
+            val raw = callRes.text
                 ?: return@withContext AiTranslateResult(
                     sourceLang = resolvedSource,
                     targetLang = resolvedTarget,
@@ -4418,7 +4588,10 @@ object BerryAiClient {
                     translatedText = translated,
                     sourceLang = resolvedSource,
                     targetLang = resolvedTarget,
-                    usedProvider = "ai"
+                    usedProvider = "ai",
+                    usedModel = callRes.usedModel,
+                    fallbackFromModel = callRes.fallbackFromModel,
+                    modelFallbackReason = callRes.fallbackReason
                 )
             } else {
                 AiTranslateResult(
@@ -4492,12 +4665,19 @@ object BerryAiClient {
         }
     }
 
+    private data class GeminiCallResult(
+        val text: String?,
+        val usedModel: String,
+        val fallbackFromModel: String? = null,
+        val fallbackReason: String? = null
+    )
+
     private fun callGeminiJson(
         apiKey: String,
         prompt: String,
         model: String,
         autoFallback: Boolean
-    ): String? {
+    ): GeminiCallResult {
         val parts = JSONArray().put(JSONObject().put("text", prompt))
         return callGeminiPartsJsonWithFallback(apiKey, parts, model, autoFallback)
     }
@@ -4507,20 +4687,34 @@ object BerryAiClient {
         parts: JSONArray,
         preferredModel: String,
         autoFallback: Boolean
-    ): String? {
+    ): GeminiCallResult {
         val chain = BerryEngine.buildGeminiModelChain(preferredModel, autoFallback)
+        val firstModel = chain.firstOrNull() ?: BerryEngine.normalizeGeminiModelId(preferredModel)
         var lastError: Exception? = null
+        var firstFallbackReason: String? = null
         for ((idx, modelId) in chain.withIndex()) {
             try {
-                return callGeminiPartsJson(apiKey, parts, modelId)
+                val text = callGeminiPartsJson(apiKey, parts, modelId)
+                return GeminiCallResult(
+                    text = text,
+                    usedModel = modelId,
+                    fallbackFromModel = if (idx > 0) firstModel else null,
+                    fallbackReason = if (idx > 0) firstFallbackReason else null
+                )
             } catch (e: GeminiHttpException) {
                 lastError = e
+                if (idx == 0) {
+                    firstFallbackReason = BerryEngine.extractGeminiFallbackReason(e.code, e.message)
+                }
                 val hasNext = idx < chain.lastIndex
                 if (!hasNext || !BerryEngine.isFallbackableGeminiError(e.code, e.message)) {
                     throw e
                 }
             } catch (e: Exception) {
                 lastError = e
+                if (idx == 0) {
+                    firstFallbackReason = BerryEngine.extractGeminiFallbackReason(0, e.message)
+                }
                 val hasNext = idx < chain.lastIndex
                 if (!hasNext || !BerryEngine.isFallbackableGeminiError(0, e.message)) {
                     throw e
@@ -4528,7 +4722,7 @@ object BerryAiClient {
             }
         }
         if (lastError != null) throw lastError
-        return null
+        return GeminiCallResult(text = null, usedModel = firstModel)
     }
 
     private class GeminiHttpException(val code: Int, message: String) : RuntimeException(message)

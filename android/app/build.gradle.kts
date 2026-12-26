@@ -16,8 +16,8 @@ android {
         applicationId = "dev.berrytype.ime"
         minSdk = 31
         targetSdk = 35
-        versionCode = if (buildNum <= 1) 262 else 256 + buildNum
-        versionName = "0.0.32"
+        versionCode = if (buildNum <= 1) 263 else 256 + buildNum
+        versionName = "0.0.33"
     }
 
     val keystorePath = providers.environmentVariable("BERRY_KEYSTORE_PATH").orNull
@@ -34,7 +34,13 @@ android {
         !signingKeyAlias.isNullOrBlank() &&
         !signingKeyPassword.isNullOrBlank()
 
-    if (System.getenv("CI") == "true" && !hasSigningConfig) {
+    val allowUnsignedCheck = providers.gradleProperty("berryAllowUnsignedCheck").orNull?.toBoolean() == true ||
+        System.getenv("BERRY_ALLOW_UNSIGNED_CHECK") == "true"
+    val isReleaseBuildRequested = gradle.startParameter.taskNames.any {
+        it.contains("Release", ignoreCase = true)
+    }
+
+    if (System.getenv("CI") == "true" && !hasSigningConfig && (isReleaseBuildRequested || !allowUnsignedCheck)) {
         throw GradleException(
             "Missing BerryType signing config in CI. Refusing to fall back to a random debug keystore."
         )

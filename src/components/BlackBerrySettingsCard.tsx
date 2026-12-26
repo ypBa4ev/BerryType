@@ -7,20 +7,12 @@ import {
   Layers,
   BookText,
   Info,
-  RefreshCw,
-  ExternalLink,
-  FolderGit2,
-  CheckCircle2,
-  Download,
-  Upload,
-  ShieldCheck,
   Palette,
   Sun,
   Moon,
   Keyboard,
   VolumeX,
   SlidersHorizontal,
-  Check,
 } from 'lucide-react';
 import {
   FLICK_CHIP_FONT_MAX,
@@ -45,7 +37,6 @@ import {
   type KeySubLabelMode,
   type KeyboardSettings,
 } from '../engine/keyboardSettings';
-import { parseReleaseNotes } from '../engine/releaseNotes';
 import {
   buildTranslatorChain,
   formatTranslatorChainLabel,
@@ -55,11 +46,6 @@ import {
   CLIPBOARD_TTL_OPTIONS,
   normalizeClipboardTtlHours,
 } from '../engine/clipboardHistory';
-import {
-  GEMINI_MODEL_OPTIONS,
-  formatGeminiModelChainLabel,
-  getGeminiModelOption,
-} from '../engine/geminiModels';
 import type { ExternalDictionary } from '../engine/userDictionary';
 import {
   computeKeyboardMetrics,
@@ -78,23 +64,18 @@ import {
   type ThemeVariant,
   type MonetTokens,
 } from '../theme/materialYou';
-import {
-  APP_VERSION,
-  APP_VERSION_CODE,
-  DEFAULT_GITHUB_REPO,
-  isNewerVersion,
-  isSafeGithubReleaseUrl,
-  normalizeGithubRepo,
-} from '../data/appVersion';
 import type { TextShortcut } from '../engine/textShortcuts';
-import {
-  ruPlural,
-  type BackupCounts,
-  type BackupDiffReport,
-  type BackupImportMode,
+import type {
+  BackupCounts,
+  BackupDiffReport,
+  BackupImportMode,
 } from '../engine/backup';
 import { DictionaryManagerPanel } from './DictionaryManagerPanel';
 import { TextShortcutsPanel } from './TextShortcutsPanel';
+import { SettingsToggleRow } from './settings/SettingsToggleRow';
+import { SettingsSection } from './settings/SettingsSection';
+import { AiSettingsTab } from './settings/AiSettingsTab';
+import { AboutSettingsTab } from './settings/AboutSettingsTab';
 
 type SettingsTab =
   | 'prediction'
@@ -147,6 +128,11 @@ interface BlackBerrySettingsCardProps {
   onSelectAiTone: (tone: SettingsAiTone) => void;
   onTriggerAiRefresh: () => void;
   aiLoading: boolean;
+  aiLastStatus?: {
+    usedModel: string;
+    fallbackFromModel?: string | null;
+    fallbackReason?: string | null;
+  } | null;
   onExportProject: () => void;
   exportingProject: boolean;
   textShortcuts: TextShortcut[];
@@ -167,64 +153,6 @@ interface BlackBerrySettingsCardProps {
   onChangePreviewOrientation?: (orientation: 'portrait' | 'landscape') => void;
 }
 
-interface ToggleRowProps {
-  label: string;
-  description?: string;
-  checked: boolean;
-  disabled?: boolean;
-  onToggle: () => void;
-  accentColor: string;
-  darkMode: boolean;
-}
-
-const SettingsToggleRow: React.FC<ToggleRowProps> = ({
-  label,
-  description,
-  checked,
-  disabled = false,
-  onToggle,
-  accentColor,
-  darkMode,
-}) => (
-  <div
-    className={`flex items-center justify-between gap-4 py-2 ${
-      disabled ? 'opacity-45 pointer-events-none' : ''
-    }`}
-  >
-    <div className="min-w-0">
-      <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
-        {label}
-      </div>
-      {description && (
-        <div className="text-xs text-slate-500 dark:text-slate-400 leading-snug">
-          {description}
-        </div>
-      )}
-    </div>
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      onClick={onToggle}
-      className="relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors"
-      style={{
-        backgroundColor: checked
-          ? accentColor
-          : darkMode
-            ? '#334155'
-            : '#CBD5E1',
-      }}
-    >
-      <span
-        className={`inline-block h-5 w-5 transform rounded-full bg-white shadow transition-transform ${
-          checked ? 'translate-x-6' : 'translate-x-1'
-        }`}
-      />
-    </button>
-  </div>
-);
 
 export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
   settings,
@@ -263,6 +191,7 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
   onSelectAiTone,
   onTriggerAiRefresh,
   aiLoading,
+  aiLastStatus = null,
   onExportProject,
   exportingProject,
   textShortcuts,
@@ -283,132 +212,6 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
   React.useEffect(() => {
     setAccentHexDraft(settings.customAccentHex || '');
   }, [settings.customAccentHex]);
-  const [backupMode, setBackupMode] = useState<BackupImportMode>('merge');
-  const [pendingBackup, setPendingBackup] = useState<{
-    fileName: string;
-    rawJson: string;
-  } | null>(null);
-  const [backupStatus, setBackupStatus] = useState<{
-    kind: 'idle' | 'ok' | 'error';
-    message: string;
-  }>({ kind: 'idle', message: '' });
-  const backupFileInputRef = React.useRef<HTMLInputElement | null>(null);
-  const pendingBackupDiff = React.useMemo(() => {
-    if (!pendingBackup || !onPreviewBackup) return null;
-    const res = onPreviewBackup(pendingBackup.rawJson, backupMode);
-    return res.ok ? res.diff : null;
-  }, [pendingBackup, backupMode, onPreviewBackup]);
-  const [githubRepo, setGithubRepo] = useState<string>(() => {
-    try {
-      return localStorage.getItem('berrytype_github_repo') || DEFAULT_GITHUB_REPO;
-    } catch {
-      return DEFAULT_GITHUB_REPO;
-    }
-  });
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updateStatus, setUpdateStatus] = useState<{
-    kind: 'idle' | 'ok' | 'update' | 'error';
-    message: string;
-    releaseUrl?: string;
-    apkUrl?: string;
-    tag?: string;
-    notes?: string[];
-  }>({ kind: 'idle', message: '' });
-
-  const handleRepoChange = (value: string) => {
-    setGithubRepo(value);
-    try {
-      localStorage.setItem('berrytype_github_repo', value);
-    } catch {
-      // Ignore storage quota errors
-    }
-  };
-
-  const handleCheckUpdate = async () => {
-    const repo = normalizeGithubRepo(githubRepo);
-    if (!repo) {
-      setUpdateStatus({
-        kind: 'error',
-        message: 'Укажите репозиторий в формате owner/repo (например, ypBa4ev/BerryType).',
-      });
-      return;
-    }
-    setCheckingUpdate(true);
-    setUpdateStatus({ kind: 'idle', message: 'Проверяем релизы на GitHub…' });
-    try {
-      const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
-        headers: { Accept: 'application/vnd.github+json' },
-      });
-      if (res.status === 404) {
-        setUpdateStatus({
-          kind: 'ok',
-          message: 'Опубликованных релизов пока нет — готовый APK доступен во вкладке GitHub Actions.',
-          releaseUrl: `https://github.com/${repo}/actions`,
-        });
-        return;
-      }
-      if (!res.ok) {
-        setUpdateStatus({
-          kind: 'error',
-          message: `GitHub API вернул HTTP ${res.status}. Попробуйте позже или откройте Actions.`,
-          releaseUrl: `https://github.com/${repo}/actions`,
-        });
-        return;
-      }
-      const data = (await res.json()) as {
-        tag_name?: string;
-        html_url?: string;
-        body?: string;
-        assets?: Array<{ name?: string; browser_download_url?: string }>;
-      };
-      const tag = data.tag_name?.trim() || '';
-      const notes = parseReleaseNotes(typeof data.body === 'string' ? data.body : '', 8);
-      const apkAsset = data.assets?.find((a) =>
-        typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk')
-      );
-      const rawApkUrl = apkAsset?.browser_download_url;
-      const safeApkUrl =
-        typeof rawApkUrl === 'string' && isSafeGithubReleaseUrl(rawApkUrl)
-          ? rawApkUrl
-          : undefined;
-      const rawReleaseUrl = data.html_url;
-      const safeReleaseUrl =
-        typeof rawReleaseUrl === 'string' && isSafeGithubReleaseUrl(rawReleaseUrl)
-          ? rawReleaseUrl
-          : `https://github.com/${repo}/releases`;
-      if (tag && isNewerVersion(tag, APP_VERSION)) {
-        setUpdateStatus({
-          kind: 'update',
-          message: `Доступно обновление ${tag} (текущая: v${APP_VERSION}).`,
-          releaseUrl: safeReleaseUrl,
-          apkUrl: safeApkUrl,
-          tag,
-          notes,
-        });
-      } else {
-        setUpdateStatus({
-          kind: 'ok',
-          message: tag
-            ? `У вас актуальная версия v${APP_VERSION} (последний релиз: ${tag}).`
-            : `У вас актуальная версия v${APP_VERSION}.`,
-          releaseUrl: safeReleaseUrl,
-          apkUrl: safeApkUrl,
-          tag: tag || undefined,
-          notes,
-        });
-      }
-    } catch {
-      setUpdateStatus({
-        kind: 'error',
-        message: 'Не удалось связаться с GitHub API. Проверьте подключение к интернету.',
-      });
-    } finally {
-      setCheckingUpdate(false);
-    }
-  };
-
-  const normalizedRepoForLink =
-    normalizeGithubRepo(githubRepo) || DEFAULT_GITHUB_REPO;
 
   return (
     <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
@@ -465,8 +268,69 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
         <div
           role="tabpanel"
           aria-label="Прогнозирование и исправление"
-          className="divide-y divide-slate-100 dark:divide-slate-800"
+          className="space-y-2.5"
         >
+          <SettingsSection
+            id="prediction-input"
+            title="Подсказки и автоисправление"
+            summary={`${
+              settings.predictionMode === 'strip' ? 'Панель (GBoard)' : 'Свайп от буквы'
+            } · Автокоррект: ${settings.autoCorrect ? 'вкл' : 'выкл'} · Эмодзи: ${
+              settings.emojiPrediction ? 'вкл' : 'выкл'
+            }`}
+            defaultOpen
+          >
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
+          <div className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="min-w-0">
+              <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                Режим подсказок
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400 leading-snug">
+                {settings.predictionMode === 'strip'
+                  ? 'Горизонтальная панель под «Быстрыми режимами» (как в GBoard), карточки над клавишами скрыты'
+                  : 'Карточки над клавишами (выбор свайпом вверх), дублирующая строка слов под панелью скрыта'}
+              </div>
+            </div>
+            <div
+              role="group"
+              aria-label="Режим подсказок"
+              className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 self-start sm:self-auto shrink-0"
+            >
+              {(
+                [
+                  { id: 'flick', label: 'Свайп от буквы' },
+                  { id: 'strip', label: 'На панели (GBoard)' },
+                ] as const
+              ).map((opt) => {
+                const active = (settings.predictionMode ?? 'flick') === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={`prediction-mode-${opt.id}`}
+                    aria-pressed={active}
+                    onClick={() => onUpdateSetting('predictionMode', opt.id)}
+                    className={`px-2.5 py-1.5 min-h-[30px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                    style={
+                      active
+                        ? {
+                            backgroundColor: activeTokens.primary,
+                            color: activeTokens.onPrimary,
+                          }
+                        : undefined
+                    }
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
           <SettingsToggleRow
             label="Автоисправление"
             description="Исправление слов с ошибками при нажатии клавиши пробела"
@@ -505,6 +369,17 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
             accentColor={activeTokens.primary}
             darkMode={darkMode}
           />
+            </div>
+          </SettingsSection>
+
+          <SettingsSection
+            id="prediction-dictionaries"
+            title="Словари и обучение XT9"
+            summary={`XT9: ${settings.xt9Enabled ? 'вкл' : 'выкл'} · Личных: ${
+              learnedWords.length
+            } · Сторонних: ${externalDictionaries.filter((d) => d.enabled).length}`}
+          >
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
           <SettingsToggleRow
             label="Пользовательские словари"
             description="Анализ сообщений и данных для более эффективн. прогнозирования слов"
@@ -551,6 +426,8 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
             accentColor={activeTokens.primary}
             darkMode={darkMode}
           />
+            </div>
+          </SettingsSection>
         </div>
       )}
 
@@ -558,8 +435,21 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
         <div
           role="tabpanel"
           aria-label="Обратная связь по нажатию клавиш"
-          className="divide-y divide-slate-100 dark:divide-slate-800"
+          className="space-y-2.5"
         >
+          <SettingsSection
+            id="feedback-haptic-sound"
+            title="Вибрация и звук"
+            summary={`Вибро: ${
+              settings.hapticEnabled
+                ? settings.hapticDurationMs === 0
+                  ? 'авто'
+                  : `${settings.hapticDurationMs} мс`
+                : 'выкл'
+            } · Звук: ${soundEnabled ? `${settings.soundVolume}/10` : 'выкл'}`}
+            defaultOpen
+          >
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
           <SettingsToggleRow
             label="Вибросигнал"
             checked={settings.hapticEnabled}
@@ -663,7 +553,17 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
               style={{ accentColor: activeTokens.primary }}
             />
           </div>
+            </div>
+          </SettingsSection>
 
+          <SettingsSection
+            id="feedback-keys"
+            title="Клавиши и тайминги"
+            summary={`Увеличение: ${
+              settings.keyMagnification ? 'вкл' : 'выкл'
+            } · Долгое нажатие: ${resolveLongPressDelayMs(settings.longPressDelayMs)} мс`}
+          >
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
           <SettingsToggleRow
             label="Увеличение клавиш"
             checked={settings.keyMagnification}
@@ -770,6 +670,8 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
               </span>
             </div>
           </div>
+            </div>
+          </SettingsSection>
         </div>
       )}
 
@@ -777,8 +679,23 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
         <div
           role="tabpanel"
           aria-label="Расширения клавиатуры"
-          className="divide-y divide-slate-100 dark:divide-slate-800"
+          className="space-y-2.5"
         >
+          <SettingsSection
+            id="ext-layout"
+            title="Раскладка и жесты"
+            summary={`${
+              settings.keyboardLayoutMode === 't9' ? 'T9 (3×4)' : 'QWERTY'
+            } · Ряд цифр: ${settings.numberRowEnabled ? 'вкл' : 'выкл'} · Одна рука: ${
+              settings.oneHandedMode === 'left'
+                ? 'слева'
+                : settings.oneHandedMode === 'right'
+                  ? 'справа'
+                  : 'выкл'
+            }`}
+            defaultOpen
+          >
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
           <div className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
@@ -824,6 +741,140 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
             accentColor={activeTokens.primary}
             darkMode={darkMode}
           />
+          <SettingsToggleRow
+            label="Постоянный верхний ряд цифр (1–0)"
+            description="Закрепить компактный ряд цифр над буквами без свайпа вниз"
+            checked={settings.numberRowEnabled}
+            onToggle={() =>
+              onUpdateSetting('numberRowEnabled', !settings.numberRowEnabled)
+            }
+            accentColor={activeTokens.primary}
+            darkMode={darkMode}
+          />
+          <div className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                Режим одной рукой
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                {settings.oneHandedMode === 'off'
+                  ? 'Полная ширина экрана'
+                  : settings.oneHandedMode === 'left'
+                    ? 'Сдвиг клавиатуры влево'
+                    : 'Сдвиг клавиатуры вправо'}
+              </div>
+            </div>
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 self-start sm:self-auto">
+              {(
+                [
+                  { id: 'off', label: 'Выкл' },
+                  { id: 'left', label: 'Слева' },
+                  { id: 'right', label: 'Справа' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`settings-one-handed-${opt.id}`}
+                  aria-pressed={settings.oneHandedMode === opt.id}
+                  onClick={() => onUpdateSetting('oneHandedMode', opt.id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                    settings.oneHandedMode === opt.id
+                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-50 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                Чувствительность свайпов
+              </div>
+              <div className="text-xs text-slate-500 dark:text-slate-400">
+                {settings.swipeSensitivity === 'high'
+                  ? 'Короткие быстрые свайпы (лёгкий флик и трекпад)'
+                  : settings.swipeSensitivity === 'low'
+                    ? 'Длиннее пороги — меньше случайных срабатываний'
+                    : 'Сбалансированная дистанция свайпов по умолчанию'}
+              </div>
+            </div>
+            <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 self-start sm:self-auto">
+              {(
+                [
+                  { id: 'low', label: 'Низкая' },
+                  { id: 'medium', label: 'Средняя' },
+                  { id: 'high', label: 'Высокая' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`settings-swipe-sens-${opt.id}`}
+                  aria-pressed={settings.swipeSensitivity === opt.id}
+                  onClick={() => onUpdateSetting('swipeSensitivity', opt.id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                    settings.swipeSensitivity === opt.id
+                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-50 shadow-sm'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <SettingsToggleRow
+            label="Отображать быстрые режимы над клавиатурой"
+            description="Быстрый доступ к эмодзи, режиму диктовки, выбору текста и буферу обмена"
+            checked={settings.showQuickModesBar}
+            onToggle={() =>
+              onUpdateSetting('showQuickModesBar', !settings.showQuickModesBar)
+            }
+            accentColor={activeTokens.primary}
+            darkMode={darkMode}
+          />
+          <SettingsToggleRow
+            label="Проведите пальцем по клавиатуре, чтобы использовать.."
+            description="Передвиньте виртуальную клавиатуру влево или вправо, чтобы получить доступ к цифровой панели и быстрым фразам."
+            checked={settings.swipeExtensionsEnabled}
+            onToggle={() =>
+              onUpdateSetting(
+                'swipeExtensionsEnabled',
+                !settings.swipeExtensionsEnabled
+              )
+            }
+            accentColor={activeTokens.primary}
+            darkMode={darkMode}
+          />
+          <div className="pt-2.5 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <Sliders className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              Свайп вправо по клавишам открывает цифровую панель, переключатель под строкой подсказок открывает быстрые фразы.
+            </span>
+          </div>
+            </div>
+          </SettingsSection>
+
+          <SettingsSection
+            id="ext-translator"
+            title="Переводчик RU ↔ EN"
+            summary={
+              settings.translatorEnabled
+                ? `Вкл · ${
+                    settings.translatorPriority === 'online_first'
+                      ? 'Сначала Google'
+                      : settings.translatorPriority === 'offline_first'
+                        ? 'Сначала офлайн'
+                        : 'Сначала ИИ'
+                  }`
+                : 'Выкл'
+            }
+          >
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
           <SettingsToggleRow
             label="Переводчик RU ↔ EN в панели инструментов"
             description="Показывать кнопку быстрого перевода текста прямо над клавиатурой"
@@ -945,116 +996,17 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                 />
               </div>
             </div>
-          )}
-          <SettingsToggleRow
-            label="Постоянный верхний ряд цифр (1–0)"
-            description="Закрепить компактный ряд цифр над буквами без свайпа вниз"
-            checked={settings.numberRowEnabled}
-            onToggle={() =>
-              onUpdateSetting('numberRowEnabled', !settings.numberRowEnabled)
-            }
-            accentColor={activeTokens.primary}
-            darkMode={darkMode}
-          />
-          <div className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                Режим одной рукой
-              </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                {settings.oneHandedMode === 'off'
-                  ? 'Полная ширина экрана'
-                  : settings.oneHandedMode === 'left'
-                    ? 'Сдвиг клавиатуры влево'
-                    : 'Сдвиг клавиатуры вправо'}
-              </div>
+            )}
             </div>
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 self-start sm:self-auto">
-              {(
-                [
-                  { id: 'off', label: 'Выкл' },
-                  { id: 'left', label: 'Слева' },
-                  { id: 'right', label: 'Справа' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  data-testid={`settings-one-handed-${opt.id}`}
-                  aria-pressed={settings.oneHandedMode === opt.id}
-                  onClick={() => onUpdateSetting('oneHandedMode', opt.id)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                    settings.oneHandedMode === opt.id
-                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-50 shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                Чувствительность свайпов
-              </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                {settings.swipeSensitivity === 'high'
-                  ? 'Короткие быстрые свайпы (лёгкий флик и трекпад)'
-                  : settings.swipeSensitivity === 'low'
-                    ? 'Длиннее пороги — меньше случайных срабатываний'
-                    : 'Сбалансированная дистанция свайпов по умолчанию'}
-              </div>
-            </div>
-            <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 self-start sm:self-auto">
-              {(
-                [
-                  { id: 'low', label: 'Низкая' },
-                  { id: 'medium', label: 'Средняя' },
-                  { id: 'high', label: 'Высокая' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  data-testid={`settings-swipe-sens-${opt.id}`}
-                  aria-pressed={settings.swipeSensitivity === opt.id}
-                  onClick={() => onUpdateSetting('swipeSensitivity', opt.id)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                    settings.swipeSensitivity === opt.id
-                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-50 shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <SettingsToggleRow
-            label="Отображать быстрые режимы над клавиатурой"
-            description="Быстрый доступ к эмодзи, режиму диктовки, выбору текста и буферу обмена"
-            checked={settings.showQuickModesBar}
-            onToggle={() =>
-              onUpdateSetting('showQuickModesBar', !settings.showQuickModesBar)
-            }
-            accentColor={activeTokens.primary}
-            darkMode={darkMode}
-          />
-          <SettingsToggleRow
-            label="Проведите пальцем по клавиатуре, чтобы использовать.."
-            description="Передвиньте виртуальную клавиатуру влево или вправо, чтобы получить доступ к цифровой панели и быстрым фразам."
-            checked={settings.swipeExtensionsEnabled}
-            onToggle={() =>
-              onUpdateSetting(
-                'swipeExtensionsEnabled',
-                !settings.swipeExtensionsEnabled
-              )
-            }
-            accentColor={activeTokens.primary}
-            darkMode={darkMode}
-          />
+          </SettingsSection>
+
+          <SettingsSection
+            id="ext-shortcuts"
+            title="Текстовые сокращения"
+            summary={`${settings.textShortcutsEnabled ? 'Вкл' : 'Выкл'} · Правил: ${
+              textShortcuts.length
+            }`}
+          >
           <div className="py-2">
             <SettingsToggleRow
               label="Текстовые сокращения (автозамена)"
@@ -1078,6 +1030,19 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
               onResetDefaults={onResetTextShortcuts}
             />
           </div>
+          </SettingsSection>
+
+          <SettingsSection
+            id="ext-clipboard"
+            title="Приватность буфера обмена"
+            summary={`Фильтр кодов: ${
+              settings.clipboardFilterSensitive ? 'вкл' : 'выкл'
+            } · Очистка: ${(() => {
+              const ttl = normalizeClipboardTtlHours(settings.clipboardTtlHours);
+              const match = CLIPBOARD_TTL_OPTIONS.find((o) => o.hours === ttl);
+              return match ? match.label : '24 ч';
+            })()}`}
+          >
           <div className="py-2.5 space-y-2.5" data-testid="clipboard-privacy-settings">
             <SettingsToggleRow
               label="Не запоминать коды и номера карт"
@@ -1166,12 +1131,7 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
               </p>
             </div>
           </div>
-          <div className="pt-2.5 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <Sliders className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            <span>
-              Свайп вправо по клавишам открывает цифровую панель, переключатель под строкой подсказок открывает быстрые фразы.
-            </span>
-          </div>
+          </SettingsSection>
         </div>
       )}
 
@@ -1200,8 +1160,21 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
           <div
             role="tabpanel"
             aria-label="Темы оформления и макет клавиатуры"
-            className="space-y-4 py-1"
+            className="space-y-2.5"
           >
+            <SettingsSection
+              id="themes-monet"
+              title="Тема и палитра Monet"
+              summary={`${
+                themeMode === 'amoled'
+                  ? 'AMOLED'
+                  : themeMode === 'dark'
+                    ? 'Тёмная'
+                    : 'Светлая'
+              } · ${MONET_THEMES[monetSeed].name}`}
+              defaultOpen
+            >
+            <div className="pt-2 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
@@ -1276,17 +1249,24 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                 );
               })}
             </div>
+            </div>
+            </SettingsSection>
 
             {/* Ручной акцент-цвет поверх Monet */}
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 space-y-3">
+            <SettingsSection
+              id="themes-accent"
+              title="Ручной акцент поверх Monet"
+              summary={(() => {
+                const norm = normalizeAccentHex(settings.customAccentHex);
+                if (!norm) return `Из темы Monet (${MONET_THEMES[monetSeed].name})`;
+                const ratio = getContrastRatio(activeTokens.primary, activeTokens.onPrimary);
+                return `${norm} · WCAG ${ratio.toFixed(1)}:1`;
+              })()}
+            >
+            <div className="pt-2 space-y-3">
               <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                    Ручной акцент поверх Monet
-                  </div>
-                  <div className="text-xs text-slate-500 dark:text-slate-400">
-                    Перекрывает акцент выбранной темы Monet. Выбор другой темы Monet сбрасывает ручной акцент
-                  </div>
+                <div className="min-w-0 text-xs text-slate-500 dark:text-slate-400">
+                  Перекрывает акцент выбранной темы Monet. Выбор другой темы Monet сбрасывает ручной акцент
                 </div>
                 {normalizeAccentHex(settings.customAccentHex) && (
                   <button
@@ -1478,11 +1458,17 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                 );
               })()}
             </div>
-
-            <hr className="border-slate-100 dark:border-slate-800" />
+            </SettingsSection>
 
             {/* Tactile & Sound Toggles */}
-            <div className="space-y-3">
+            <SettingsSection
+              id="themes-physical"
+              title="Физический вид и размер"
+              summary={`Key2: ${physicalEmulation ? 'вкл' : 'выкл'} · Звук: ${
+                soundEnabled ? 'вкл' : 'выкл'
+              } · Высота ${keyboardHeight}%`}
+            >
+            <div className="pt-2 space-y-3">
               <div className="flex items-center justify-between gap-4 py-1">
                 <div className="flex items-start gap-3">
                   <Keyboard className="w-5 h-5 mt-0.5 text-slate-600 dark:text-slate-300 shrink-0" aria-hidden="true" />
@@ -1556,7 +1542,6 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                   />
                 </button>
               </div>
-            </div>
 
             {/* Keyboard Height & Key Scaling Control */}
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
@@ -1626,6 +1611,9 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
               </div>
             </div>
 
+            </div>
+            </SettingsSection>
+
             {/* Landscape Compact & Split Layout Controls */}
             {(() => {
               const ff = resolveFormFactorLayout(settings, {
@@ -1633,9 +1621,26 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                 isWideScreen: previewOrientation === 'landscape',
               });
               return (
+                <SettingsSection
+                  id="themes-form-factor"
+                  title="Альбомный режим и Split"
+                  summary={`Компакт: ${
+                    settings.landscapeCompactMode === 'on'
+                      ? 'вкл'
+                      : settings.landscapeCompactMode === 'off'
+                        ? 'выкл'
+                        : 'авто'
+                  } · Split: ${
+                    settings.splitLayoutMode === 'on'
+                      ? `вкл (${settings.splitGapPx} px)`
+                      : settings.splitLayoutMode === 'auto'
+                        ? 'авто'
+                        : 'выкл'
+                  }`}
+                >
                 <div
                   data-testid="form-factor-settings"
-                  className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3"
+                  className="pt-2 space-y-3"
                 >
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div>
@@ -1788,6 +1793,7 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                     </div>
                   )}
                 </div>
+                </SettingsSection>
               );
             })()}
 
@@ -1804,9 +1810,20 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                 settings.flickChipOutlined;
               const chipAccent = activeTokens.flickBg;
               return (
+                <SettingsSection
+                  id="themes-chip"
+                  title="Карточка предиктивного ввода"
+                  summary={
+                    settings.predictionMode === 'strip'
+                      ? 'Скрыта (выбран режим GBoard)'
+                      : `${settings.flickChipFontSize > 0 ? `${previewChip.fontSizePx} px` : 'Авто'} · ${
+                          previewChip.outlined ? 'Контур' : 'Заливка'
+                        }`
+                  }
+                >
                 <div
                   data-testid="flick-chip-settings"
-                  className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3"
+                  className="pt-2 space-y-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
@@ -1816,6 +1833,11 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                       <div className="text-xs text-slate-500 dark:text-slate-400">
                         Размер шрифта, габариты и контурный режим плашки над клавишей
                       </div>
+                      {settings.predictionMode === 'strip' && (
+                        <div className="text-[11px] font-medium text-amber-700 dark:text-amber-300 mt-0.5">
+                          Сейчас выбран режим «На панели (GBoard)» — карточки над клавишами скрыты.
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
@@ -1988,6 +2010,7 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                     </div>
                   </div>
                 </div>
+                </SettingsSection>
               );
             })()}
 
@@ -2005,9 +2028,26 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                 { id: 'digits', label: 'Минимум' },
               ];
               return (
+                <SettingsSection
+                  id="themes-typography"
+                  title="Шрифт, подписи и язык"
+                  summary={`${keyTypo.fontScalePercent}% · ${
+                    keyTypo.subLabelMode === 'primary'
+                      ? 'Только язык'
+                      : keyTypo.subLabelMode === 'digits'
+                        ? 'Минимум'
+                        : 'RU+EN'
+                  } · ${
+                    langSwitchMode === 'swipe'
+                      ? 'Свайп RU/EN'
+                      : langSwitchMode === 'button'
+                        ? 'Кнопка RU/EN'
+                        : 'Кнопка + свайп'
+                  }`}
+                >
                 <div
                   data-testid="key-typography-settings"
-                  className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-3"
+                  className="pt-2 space-y-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
@@ -2262,8 +2302,6 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                     </div>
                   </div>
                 </div>
-              );
-            })()}
 
             {/* Language Switch Mode Selector */}
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -2322,649 +2360,39 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                 Язык: {lang === 'ru' ? 'RU (ЙЦУКЕН)' : 'EN (QWERTY)'}
               </button>
             </div>
+            </SettingsSection>
+              );
+            })()}
           </div>
         );
       })()}
 
       {tab === 'ai' && (
-        <div
-          role="tabpanel"
-          aria-label="Функции искусственного интеллекта"
-          className="divide-y divide-slate-100 dark:divide-slate-800"
-        >
-          <SettingsToggleRow
-            label="ИИ-предсказания контекста"
-            description="Учитывает входящее сообщение, предлагает быстрые ответы, завершает фразы и включает кнопку «ИИ-правка»"
-            checked={aiEnabled}
-            onToggle={onToggleAi}
-            accentColor={activeTokens.primary}
-            darkMode={darkMode}
-          />
-
-          {aiEnabled && (
-            <div
-              data-testid="ai-model-panel"
-              className="my-2.5 p-3 rounded-2xl border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/70 dark:bg-slate-800/40 space-y-2.5"
-            >
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                    Модель Gemini (Free Tier)
-                  </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    {getGeminiModelOption(settings.aiModel).description}
-                  </div>
-                </div>
-                <div
-                  role="group"
-                  aria-label="Модель Gemini (Free Tier)"
-                  className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/70 dark:border-slate-700/60 self-start sm:self-auto"
-                >
-                  {GEMINI_MODEL_OPTIONS.map((opt) => {
-                    const active = settings.aiModel === opt.id;
-                    return (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        data-testid={`ai-model-${opt.id}`}
-                        aria-pressed={active}
-                        onClick={() => onUpdateSetting('aiModel', opt.id)}
-                        className={`px-2.5 py-1 min-h-[28px] rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                          active
-                            ? 'shadow-sm'
-                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                        style={
-                          active
-                            ? {
-                                backgroundColor: activeTokens.primary,
-                                color: activeTokens.onPrimary,
-                              }
-                            : undefined
-                        }
-                      >
-                        {opt.shortLabel}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="pt-2 border-t border-slate-200/70 dark:border-slate-700/60">
-                <SettingsToggleRow
-                  label="Автопереключение при 429 / 404"
-                  description="Если выбранная модель упёрлась в лимит или недоступна, запрос автоматически уйдёт на следующую модель из списка"
-                  checked={settings.aiAutoFallback}
-                  onToggle={() =>
-                    onUpdateSetting('aiAutoFallback', !settings.aiAutoFallback)
-                  }
-                  accentColor={activeTokens.primary}
-                  darkMode={darkMode}
-                />
-                <div
-                  data-testid="ai-model-chain-summary"
-                  className="text-[11px] font-medium text-slate-600 dark:text-slate-300 mt-1"
-                >
-                  Цепочка:{' '}
-                  <span className="font-semibold text-slate-900 dark:text-slate-100">
-                    {formatGeminiModelChainLabel(
-                      settings.aiModel,
-                      settings.aiAutoFallback
-                    )}
-                  </span>
-                </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-snug">
-                  На бесплатном тарифе AI Studio запросы могут использоваться Google для улучшения моделей. Для приватных текстов можно отключить ИИ или перевести текст через ML Kit на Android.
-                </div>
-              </div>
-            </div>
-          )}
-
-          <div
-            className={`py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
-              !aiEnabled ? 'opacity-45 pointer-events-none' : ''
-            }`}
-          >
-            <div>
-              <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                Стиль ИИ-ответов
-              </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400">
-                Тон подсказок и перефразирования при нажатии «ИИ-правка»
-              </div>
-            </div>
-            <div
-              role="group"
-              aria-label="Стиль ИИ-ответов"
-              className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 self-start sm:self-auto"
-            >
-              {(
-                [
-                  { id: 'casual', label: 'Обычный' },
-                  { id: 'work', label: 'Деловой' },
-                  { id: 'concise', label: 'Краткий' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  aria-pressed={aiTone === opt.id}
-                  disabled={!aiEnabled}
-                  onClick={() => onSelectAiTone(opt.id)}
-                  className={`px-3 py-1.5 min-h-[32px] text-xs font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                    aiTone === opt.id
-                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-50 shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="pt-3 flex flex-wrap items-center justify-between gap-3">
-            <div className="text-xs text-slate-500 dark:text-slate-400 max-w-sm leading-relaxed">
-              При недоступности сети или исчерпании квоты клавиатура автоматически продолжает работу на локальном словаре и движке XT9.
-            </div>
-            <button
-              type="button"
-              onClick={onTriggerAiRefresh}
-              disabled={!aiEnabled || aiLoading}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[36px] rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-opacity disabled:opacity-45"
-              style={{
-                backgroundColor: activeTokens.primaryContainer,
-                color: activeTokens.onPrimaryContainer,
-              }}
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${aiLoading ? 'animate-spin' : ''}`}
-                aria-hidden="true"
-              />
-              <span>{aiLoading ? 'Обновление…' : 'Обновить ИИ-прогноз'}</span>
-            </button>
-          </div>
-        </div>
+        <AiSettingsTab
+          settings={settings}
+          onUpdateSetting={onUpdateSetting}
+          aiEnabled={aiEnabled}
+          onToggleAi={onToggleAi}
+          aiTone={aiTone}
+          onSelectAiTone={onSelectAiTone}
+          onTriggerAiRefresh={onTriggerAiRefresh}
+          aiLoading={aiLoading}
+          aiLastStatus={aiLastStatus}
+          activeTokens={activeTokens}
+          darkMode={darkMode}
+        />
       )}
 
       {tab === 'about' && (
-        <div
-          role="tabpanel"
-          aria-label="О приложении и проверка обновлений"
-          className="space-y-4"
-        >
-          <div className="flex flex-wrap items-start justify-between gap-3 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60">
-            <div>
-              <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                BerryType — Material You BlackBerry Keyboard
-              </div>
-              <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                XT9 + T9 (3×4) · Словари 15 000+ RU/EN · Двухстраничные символы ?123 · Круглый джойстик
-              </div>
-            </div>
-            <div className="text-right shrink-0">
-              <div
-                className="text-sm font-bold font-mono tabular-nums"
-                style={{ color: activeTokens.primary }}
-              >
-                v{APP_VERSION}
-              </div>
-              <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                код сборки {APP_VERSION_CODE}+
-              </div>
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <label
-              htmlFor="about-github-repo"
-              className="block text-xs font-medium text-slate-700 dark:text-slate-300"
-            >
-              GitHub репозиторий для проверки обновлений (owner/repo)
-            </label>
-            <input
-              id="about-github-repo"
-              type="text"
-              value={githubRepo}
-              onChange={(e) => handleRepoChange(e.target.value)}
-              placeholder={DEFAULT_GITHUB_REPO}
-              className="w-full px-3 py-2 rounded-xl text-xs border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2"
-              style={{ ['--tw-ring-color' as string]: activeTokens.primary }}
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleCheckUpdate}
-              disabled={checkingUpdate}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl text-xs font-semibold transition-opacity disabled:opacity-50 whitespace-nowrap shrink-0"
-              style={{
-                backgroundColor: activeTokens.primary,
-                color: activeTokens.onPrimary,
-              }}
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`}
-                aria-hidden="true"
-              />
-              <span>{checkingUpdate ? 'Проверка…' : 'Проверить обновление'}</span>
-            </button>
-
-            <a
-              href={`https://github.com/${normalizedRepoForLink}/actions`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
-            >
-              <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>GitHub Actions</span>
-            </a>
-
-            <button
-              type="button"
-              onClick={onExportProject}
-              disabled={exportingProject}
-              className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              <FolderGit2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>{exportingProject ? 'Сборка…' : 'Экспорт проекта (.zip)'}</span>
-            </button>
-          </div>
-
-          {updateStatus.message && (
-            <div
-              data-testid="about-update-status"
-              className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-xs space-y-2"
-            >
-              <div className="flex items-start gap-2 text-slate-800 dark:text-slate-100">
-                <CheckCircle2
-                  className="w-4 h-4 mt-0.5 shrink-0"
-                  style={{
-                    color:
-                      updateStatus.kind === 'error'
-                        ? '#ef4444'
-                        : activeTokens.primary,
-                  }}
-                  aria-hidden="true"
-                />
-                <span>{updateStatus.message}</span>
-              </div>
-              {updateStatus.notes && updateStatus.notes.length > 0 && (
-                <div
-                  data-testid="about-release-notes"
-                  className="ml-6 rounded-xl border border-slate-200/80 dark:border-slate-700/80 bg-white/80 dark:bg-slate-900/60 p-2.5 space-y-1.5"
-                >
-                  <div
-                    className="text-[11px] font-semibold"
-                    style={{
-                      color:
-                        updateStatus.kind === 'update'
-                          ? activeTokens.primary
-                          : undefined,
-                    }}
-                  >
-                    Что нового{updateStatus.tag ? ` в ${updateStatus.tag}` : ''}:
-                  </div>
-                  <ul className="list-disc list-inside space-y-0.5 text-[11px] text-slate-700 dark:text-slate-200 leading-snug">
-                    {updateStatus.notes.map((line, idx) => (
-                      <li key={idx}>{line}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {(updateStatus.apkUrl || updateStatus.releaseUrl) && (
-                <div className="flex flex-wrap gap-2 pl-6">
-                  {updateStatus.apkUrl && (
-                    <a
-                      href={updateStatus.apkUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-semibold hover:underline"
-                      style={{ color: activeTokens.primary }}
-                    >
-                      <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Скачать APK {updateStatus.tag || ''}</span>
-                    </a>
-                  )}
-                  {updateStatus.releaseUrl && (
-                    <a
-                      href={updateStatus.releaseUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-300 hover:underline"
-                    >
-                      <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                      <span>Открыть на GitHub</span>
-                    </a>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-
-          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
-                  <ShieldCheck
-                    className="w-4 h-4 shrink-0"
-                    style={{ color: activeTokens.primary }}
-                    aria-hidden="true"
-                  />
-                  <span>Резервная копия (JSON)</span>
-                </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
-                  Локальный перенос настроек, словаря, биграмм, сокращений, фраз и закреплённых шаблонов без облака.
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-3 gap-2 text-center text-[11px]">
-              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-2 py-1.5">
-                <div className="font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                  {backupSummary.learnedWordsCount}
-                </div>
-                <div className="text-slate-500 dark:text-slate-400">личных слов</div>
-              </div>
-              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-2 py-1.5">
-                <div className="font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                  {backupSummary.bigramsCount}
-                </div>
-                <div className="text-slate-500 dark:text-slate-400">биграмм</div>
-              </div>
-              <div className="rounded-xl bg-slate-50 dark:bg-slate-800/60 px-2 py-1.5">
-                <div className="font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                  {backupSummary.pinnedClipboardCount}
-                </div>
-                <div className="text-slate-500 dark:text-slate-400">шаблонов</div>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="text-slate-600 dark:text-slate-300">
-                Режим импорта:
-              </span>
-              <div className="inline-flex rounded-xl p-0.5 bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-                {(
-                  [
-                    { id: 'merge', label: 'Объединить' },
-                    { id: 'replace', label: 'Заменить' },
-                  ] as const
-                ).map((opt) => {
-                  const active = backupMode === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      data-testid={`backup-mode-${opt.id}`}
-                      onClick={() => setBackupMode(opt.id)}
-                      aria-pressed={active}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
-                        active
-                          ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
-                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <input
-              ref={backupFileInputRef}
-              type="file"
-              accept=".json,application/json"
-              data-testid="backup-file-input"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.target.value = '';
-                if (!file) return;
-                const reader = new FileReader();
-                reader.onload = () => {
-                  const text = typeof reader.result === 'string' ? reader.result : '';
-                  if (onPreviewBackup) {
-                    const preview = onPreviewBackup(text, backupMode);
-                    if (preview.ok) {
-                      setPendingBackup({ fileName: file.name, rawJson: text });
-                      setBackupStatus({ kind: 'idle', message: '' });
-                    } else {
-                      setPendingBackup(null);
-                      setBackupStatus({ kind: 'error', message: preview.error });
-                    }
-                    return;
-                  }
-                  const res = onImportBackup(text, backupMode);
-                  if (res.ok) {
-                    const c = res.counts;
-                    setBackupStatus({
-                      kind: 'ok',
-                      message: `Импорт (${backupMode === 'replace' ? 'замена' : 'объединение'}): слов ${c.learnedWordsCount}, биграмм ${c.bigramsCount}, словарей ${c.externalDictionariesCount}, сокращений ${c.textShortcutsCount}, шаблонов ${c.pinnedClipboardCount}.`,
-                    });
-                  } else {
-                    setBackupStatus({ kind: 'error', message: res.error });
-                  }
-                };
-                reader.onerror = () => {
-                  setPendingBackup(null);
-                  setBackupStatus({
-                    kind: 'error',
-                    message: 'Не удалось прочитать выбранный файл.',
-                  });
-                };
-                reader.readAsText(file);
-              }}
-            />
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                data-testid="backup-export-btn"
-                onClick={() => {
-                  const c = onExportBackup();
-                  setBackupStatus({
-                    kind: 'ok',
-                    message: `Сохранено: слов ${c.learnedWordsCount}, биграмм ${c.bigramsCount}, словарей ${c.externalDictionariesCount}, сокращений ${c.textShortcutsCount}, шаблонов ${c.pinnedClipboardCount}.`,
-                  });
-                }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl text-xs font-semibold transition-opacity whitespace-nowrap shrink-0"
-                style={{
-                  backgroundColor: activeTokens.primaryContainer,
-                  color: activeTokens.onPrimaryContainer,
-                }}
-              >
-                <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Экспорт JSON</span>
-              </button>
-              <button
-                type="button"
-                data-testid="backup-import-btn"
-                onClick={() => backupFileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
-              >
-                <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Импорт JSON</span>
-              </button>
-            </div>
-
-            {pendingBackup && pendingBackupDiff && (() => {
-              const changedRows = pendingBackupDiff.metrics.filter(
-                (m) => m.added > 0 || m.removed > 0 || m.updated > 0
-              );
-              const exportDateLabel = (() => {
-                const parsed = new Date(pendingBackupDiff.exportedAt);
-                return Number.isNaN(parsed.getTime())
-                  ? ''
-                  : parsed.toLocaleDateString('ru-RU');
-              })();
-              const totalRemoved = pendingBackupDiff.metrics.reduce(
-                (acc, m) => acc + m.removed,
-                0
-              );
-              return (
-                <div
-                  data-testid="backup-diff-preview"
-                  className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/90 dark:bg-slate-800/60 p-3 space-y-2.5"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-[11px] font-semibold text-slate-900 dark:text-slate-100 truncate">
-                        Предпросмотр: {pendingBackup.fileName}
-                      </div>
-                      <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
-                        v{pendingBackupDiff.appVersion}
-                        {exportDateLabel ? ` · ${exportDateLabel}` : ''}
-                        {' · '}
-                        {backupMode === 'replace' ? 'замена' : 'объединение'}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div
-                    data-testid="backup-diff-summary"
-                    className="text-xs font-semibold text-slate-900 dark:text-slate-50"
-                  >
-                    {pendingBackupDiff.shortSummary}
-                  </div>
-
-                  {changedRows.length > 0 || pendingBackupDiff.changedSettingsCount > 0 ? (
-                    <div className="rounded-lg border border-slate-200/80 dark:border-slate-700/80 bg-white dark:bg-slate-900/70 divide-y divide-slate-100 dark:divide-slate-800 text-[11px]">
-                      {changedRows.map((m) => (
-                        <div
-                          key={m.key}
-                          data-testid={`backup-diff-row-${m.key}`}
-                          className="flex items-center justify-between gap-2 px-2.5 py-1.5"
-                        >
-                          <span className="text-slate-700 dark:text-slate-200 truncate">
-                            {m.label}
-                          </span>
-                          <div className="flex items-center gap-2 shrink-0 tabular-nums font-mono">
-                            <span className="text-slate-400 dark:text-slate-500">
-                              {m.current} → {m.result}
-                            </span>
-                            {m.added > 0 && (
-                              <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                                +{m.added}
-                              </span>
-                            )}
-                            {m.updated > 0 && (
-                              <span className="text-amber-600 dark:text-amber-400 font-semibold">
-                                ~{m.updated}
-                              </span>
-                            )}
-                            {m.removed > 0 && (
-                              <span className="text-rose-600 dark:text-rose-400 font-semibold">
-                                −{m.removed}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                      {pendingBackupDiff.changedSettingsCount > 0 && (
-                        <div
-                          data-testid="backup-diff-row-settings"
-                          className="flex items-center justify-between gap-2 px-2.5 py-1.5"
-                        >
-                          <span className="text-slate-700 dark:text-slate-200">
-                            Настройки клавиатуры
-                          </span>
-                          <span className="text-amber-600 dark:text-amber-400 font-semibold tabular-nums font-mono">
-                            ~{pendingBackupDiff.changedSettingsCount}{' '}
-                            {ruPlural(
-                              pendingBackupDiff.changedSettingsCount,
-                              'изм.',
-                              'изм.',
-                              'изм.'
-                            )}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Данные в файле совпадают с текущими.
-                    </div>
-                  )}
-
-                  {backupMode === 'replace' && totalRemoved > 0 && (
-                    <div className="text-[10.5px] text-rose-600 dark:text-rose-400 leading-snug">
-                      В режиме «Заменить» будут удалены записи, которых нет в файле (незакреплённый буфер и API-ключ сохранятся).
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                    <button
-                      type="button"
-                      data-testid="backup-diff-confirm"
-                      onClick={() => {
-                        const res = onImportBackup(pendingBackup.rawJson, backupMode);
-                        if (res.ok) {
-                          setBackupStatus({
-                            kind: 'ok',
-                            message: `Применено (${backupMode === 'replace' ? 'замена' : 'объединение'}): ${pendingBackupDiff.shortSummary}.`,
-                          });
-                        } else {
-                          setBackupStatus({ kind: 'error', message: res.error });
-                        }
-                        setPendingBackup(null);
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] rounded-xl text-xs font-semibold hover:opacity-90 transition-opacity whitespace-nowrap"
-                      style={{
-                        backgroundColor: activeTokens.primary,
-                        color: activeTokens.onPrimary,
-                      }}
-                    >
-                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>
-                        {backupMode === 'replace'
-                          ? 'Применить (Заменить)'
-                          : 'Применить (Объединить)'}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="backup-diff-cancel"
-                      onClick={() => {
-                        setPendingBackup(null);
-                        setBackupStatus({
-                          kind: 'idle',
-                          message: 'Импорт отменён — текущие данные не изменены.',
-                        });
-                      }}
-                      className="px-3 py-1.5 min-h-[34px] rounded-xl text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap"
-                    >
-                      Отмена
-                    </button>
-                  </div>
-                </div>
-              );
-            })()}
-
-            {backupStatus.message && (
-              <div
-                data-testid="backup-status"
-                className={`p-2.5 rounded-xl border text-[11px] leading-snug ${
-                  backupStatus.kind === 'error'
-                    ? 'border-red-300 dark:border-red-800 bg-red-50/70 dark:bg-red-950/30 text-red-700 dark:text-red-300'
-                    : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 text-slate-700 dark:text-slate-200'
-                }`}
-              >
-                {backupStatus.message}
-              </div>
-            )}
-
-            <p className="text-[10.5px] text-slate-500 dark:text-slate-400 leading-snug">
-              Для безопасности API-ключ Gemini и незакреплённая история буфера обмена в файл не включаются.
-            </p>
-          </div>
-
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-            Все Android APK подписываются постоянным ключом — новые сборки с GitHub устанавливаются поверх установленной версии с сохранением настроек, словаря, биграмм и закреплённых шаблонов.
-          </p>
-        </div>
+        <AboutSettingsTab
+          activeTokens={activeTokens}
+          onExportProject={onExportProject}
+          exportingProject={exportingProject}
+          backupSummary={backupSummary}
+          onExportBackup={onExportBackup}
+          onPreviewBackup={onPreviewBackup}
+          onImportBackup={onImportBackup}
+        />
       )}
     </section>
   );

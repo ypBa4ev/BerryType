@@ -67,6 +67,7 @@ test('buildBackupPayload excludes unpinned clipboard items and secrets', () => {
       keySubLabelFontPercent: 90,
       keySubLabelMode: 'primary',
       keyFontBold: true,
+      predictionMode: 'strip',
       customAccentHex: '#e11d48',
     },
     now: new Date('2026-12-20T09:58:00.000Z'),
@@ -83,6 +84,7 @@ test('buildBackupPayload excludes unpinned clipboard items and secrets', () => {
   assert.equal(payload.settings.keySubLabelFontPercent, 90);
   assert.equal(payload.settings.keySubLabelMode, 'primary');
   assert.equal(payload.settings.keyFontBold, true);
+  assert.equal(payload.settings.predictionMode, 'strip');
   assert.equal(payload.settings.customAccentHex, '#E11D48');
 
   const json = serializeBackup(payload);

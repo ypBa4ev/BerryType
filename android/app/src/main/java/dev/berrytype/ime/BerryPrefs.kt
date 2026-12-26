@@ -82,6 +82,7 @@ data class BerrySettings(
     val geminiApiKey: String = "",
     val voiceMode: String = "smart", // "smart" | "gemini_audio"
     val xt9Enabled: Boolean = true,
+    val predictionMode: String = "flick", // "flick" | "strip"
     val textShortcutsEnabled: Boolean = true,
     val glideTypingEnabled: Boolean = true,
     val translatorEnabled: Boolean = true,
@@ -365,6 +366,7 @@ object BerryPrefs {
             keyFontSizePercent = p.getInt("key_font_size_percent", 100).coerceIn(75, 135),
             keySubLabelFontPercent = p.getInt("key_sub_label_font_percent", 100).coerceIn(70, 140),
             keySubLabelMode = p.getString("key_sub_label_mode", "both")?.takeIf { it == "primary" || it == "digits" } ?: "both",
+            predictionMode = p.getString("prediction_mode", "flick")?.takeIf { it == "strip" } ?: "flick",
             keyFontBold = p.getBoolean("key_font_bold", false),
             customAccentHex = BerryEngine.normalizeAccentHex(p.getString("custom_accent_hex", "") ?: "") ?: ""
         )
@@ -426,6 +428,7 @@ object BerryPrefs {
             .putInt("key_font_size_percent", s.keyFontSizePercent.coerceIn(75, 135))
             .putInt("key_sub_label_font_percent", s.keySubLabelFontPercent.coerceIn(70, 140))
             .putString("key_sub_label_mode", if (s.keySubLabelMode == "primary" || s.keySubLabelMode == "digits") s.keySubLabelMode else "both")
+            .putString("prediction_mode", if (s.predictionMode == "strip") "strip" else "flick")
             .putBoolean("key_font_bold", s.keyFontBold)
             .putString("custom_accent_hex", BerryEngine.normalizeAccentHex(s.customAccentHex) ?: "")
         writeGeminiApiKey(p, s.geminiApiKey, editor)
@@ -1161,6 +1164,7 @@ object BerryPrefs {
             put("keyFontSizePercent", s.keyFontSizePercent.coerceIn(75, 135))
             put("keySubLabelFontPercent", s.keySubLabelFontPercent.coerceIn(70, 140))
             put("keySubLabelMode", if (s.keySubLabelMode == "primary" || s.keySubLabelMode == "digits") s.keySubLabelMode else "both")
+            put("predictionMode", if (s.predictionMode == "strip") "strip" else "flick")
             put("keyFontBold", s.keyFontBold)
             put("customAccentHex", BerryEngine.normalizeAccentHex(s.customAccentHex) ?: "")
             put("physicalEmulation", s.physicalEmulation)
@@ -1271,6 +1275,7 @@ object BerryPrefs {
             val compactStr = sObj.optString("landscapeCompactMode", curS.landscapeCompactMode)
             val splitStr = sObj.optString("splitLayoutMode", curS.splitLayoutMode)
             val subLabelStr = sObj.optString("keySubLabelMode", curS.keySubLabelMode)
+            val predModeStr = sObj.optString("predictionMode", curS.predictionMode)
             val accentRaw = if (sObj.has("customAccentHex") && !sObj.isNull("customAccentHex")) {
                 val raw = sObj.optString("customAccentHex", "").trim()
                 if (raw.isEmpty()) "" else (BerryEngine.normalizeAccentHex(raw) ?: curS.customAccentHex)
@@ -1332,6 +1337,7 @@ object BerryPrefs {
                 keyFontSizePercent = optIntSafe("keyFontSizePercent", curS.keyFontSizePercent).coerceIn(75, 135),
                 keySubLabelFontPercent = optIntSafe("keySubLabelFontPercent", curS.keySubLabelFontPercent).coerceIn(70, 140),
                 keySubLabelMode = if (subLabelStr == "both" || subLabelStr == "primary" || subLabelStr == "digits") subLabelStr else curS.keySubLabelMode,
+                predictionMode = if (predModeStr == "flick" || predModeStr == "strip") predModeStr else curS.predictionMode,
                 keyFontBold = optBool("keyFontBold", curS.keyFontBold),
                 customAccentHex = accentRaw
             )
@@ -1621,6 +1627,7 @@ object BerryPrefs {
             val compactStr = sObj.optString("landscapeCompactMode", curS.landscapeCompactMode)
             val splitStr = sObj.optString("splitLayoutMode", curS.splitLayoutMode)
             val subLabelStr = sObj.optString("keySubLabelMode", curS.keySubLabelMode)
+            val predModeStr = sObj.optString("predictionMode", curS.predictionMode)
             val accentRaw = if (sObj.has("customAccentHex") && !sObj.isNull("customAccentHex")) {
                 val raw = sObj.optString("customAccentHex", "").trim()
                 if (raw.isEmpty()) "" else (BerryEngine.normalizeAccentHex(raw) ?: curS.customAccentHex)
@@ -1682,6 +1689,7 @@ object BerryPrefs {
                 keyFontSizePercent = optIntSafe("keyFontSizePercent", curS.keyFontSizePercent).coerceIn(75, 135),
                 keySubLabelFontPercent = optIntSafe("keySubLabelFontPercent", curS.keySubLabelFontPercent).coerceIn(70, 140),
                 keySubLabelMode = if (subLabelStr == "both" || subLabelStr == "primary" || subLabelStr == "digits") subLabelStr else curS.keySubLabelMode,
+                predictionMode = if (predModeStr == "flick" || predModeStr == "strip") predModeStr else curS.predictionMode,
                 keyFontBold = optBool("keyFontBold", curS.keyFontBold),
                 customAccentHex = accentRaw
             )
@@ -1741,6 +1749,7 @@ object BerryPrefs {
         if (curS.keyFontSizePercent != nextSettings.keyFontSizePercent) changedSettings++
         if (curS.keySubLabelFontPercent != nextSettings.keySubLabelFontPercent) changedSettings++
         if (curS.keySubLabelMode != nextSettings.keySubLabelMode) changedSettings++
+        if (curS.predictionMode != nextSettings.predictionMode) changedSettings++
         if (curS.keyFontBold != nextSettings.keyFontBold) changedSettings++
         if (curS.customAccentHex != nextSettings.customAccentHex) changedSettings++
 

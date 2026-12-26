@@ -12,6 +12,7 @@ export type KeyboardLayoutMode = 'qwerty' | 't9';
 export type LandscapeCompactMode = 'auto' | 'on' | 'off';
 export type SplitLayoutMode = 'off' | 'auto' | 'on';
 export type KeySubLabelMode = 'both' | 'primary' | 'digits';
+export type PredictionMode = 'flick' | 'strip';
 export type { TranslatorPriority, GeminiModelId };
 
 export interface KeyboardSettings {
@@ -23,6 +24,7 @@ export interface KeyboardSettings {
   userDictionaries: boolean;
   suggestContactNames: boolean;
   xt9Enabled: boolean;
+  predictionMode: PredictionMode; // 'flick' = свайп от буквы, 'strip' = панель под быстрыми режимами (GBoard)
 
   // 2. Обратная связь по нажатию клавиш
   hapticEnabled: boolean;
@@ -86,6 +88,7 @@ export const DEFAULT_KEYBOARD_SETTINGS: KeyboardSettings = {
   userDictionaries: true,
   suggestContactNames: true,
   xt9Enabled: true,
+  predictionMode: 'flick',
   hapticEnabled: true,
   hapticFeedbackEnabled: true,
   hapticDurationMs: 0,
@@ -132,6 +135,10 @@ export const SPLIT_GAP_DEFAULT = 56;
 export const LONG_PRESS_DELAY_MIN = 200;
 export const LONG_PRESS_DELAY_MAX = 700;
 export const LONG_PRESS_DELAY_DEFAULT = 380;
+
+export function normalizePredictionMode(raw: unknown): PredictionMode {
+  return raw === 'strip' ? 'strip' : 'flick';
+}
 
 export function resolveLongPressDelayMs(raw?: number): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) {

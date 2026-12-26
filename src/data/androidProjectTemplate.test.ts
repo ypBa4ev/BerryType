@@ -73,6 +73,89 @@ function checkBalancedBracesAndParens(kotlinSource: string, filename: string): v
   assert.equal(parens, 0, `${filename}: unbalanced parentheses (${parens})`);
 }
 
+function checkValidKotlinEscapes(kotlinSource: string, filename: string): void {
+  const validEscapes = new Set(['t', 'b', 'n', 'r', "'", '"', '\\', '$', 'u']);
+  let line = 1;
+  let col = 0;
+  let inString = false;
+  let inRawString = false;
+  let inChar = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+
+  for (let i = 0; i < kotlinSource.length; i++) {
+    const ch = kotlinSource[i];
+    const next = kotlinSource[i + 1];
+    const next2 = kotlinSource[i + 2];
+
+    if (ch === '\n') {
+      line++;
+      col = 0;
+      inLineComment = false;
+      continue;
+    }
+    col++;
+
+    if (inLineComment) continue;
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i++;
+        col++;
+      }
+      continue;
+    }
+    if (inRawString) {
+      if (ch === '"' && next === '"' && next2 === '"') {
+        inRawString = false;
+        i += 2;
+        col += 2;
+      }
+      continue;
+    }
+    if (inString || inChar) {
+      if (ch === '\\') {
+        assert.ok(
+          next !== undefined && validEscapes.has(next),
+          `${filename}:${line}:${col}: unsupported Kotlin escape sequence '\\${next ?? ''}'`
+        );
+        if (next === 'u') {
+          assert.match(
+            kotlinSource.slice(i + 2, i + 6),
+            /^[0-9a-fA-F]{4}$/,
+            `${filename}:${line}:${col}: invalid Kotlin unicode escape sequence`
+          );
+        }
+        i++;
+        col++;
+      } else if (inString && ch === '"') {
+        inString = false;
+      } else if (inChar && ch === "'") {
+        inChar = false;
+      }
+      continue;
+    }
+
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      i++;
+      col++;
+    } else if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i++;
+      col++;
+    } else if (ch === '"' && next === '"' && next2 === '"') {
+      inRawString = true;
+      i += 2;
+      col += 2;
+    } else if (ch === '"') {
+      inString = true;
+    } else if (ch === "'") {
+      inChar = true;
+    }
+  }
+}
+
 test('android GitHub template exports full 6-file Kotlin Compose IME architecture', () => {
   const files = getAndroidGitHubTemplateFiles();
   const byPath = new Map(files.map((f) => [f.path, f.content]));
@@ -124,8 +207,8 @@ test('android GitHub template exports full 6-file Kotlin Compose IME architectur
   assert.ok(gradle.includes('BERRY_KEY_PASSWORD'));
   assert.equal(gradle.includes('berrytype-update-key'), false, 'Hardcoded keystore password must be removed');
   assert.ok(gradle.includes('storeType = "PKCS12"'));
-  assert.ok(gradle.includes('versionCode = if (buildNum <= 1) 262 else 256 + buildNum'));
-  assert.ok(gradle.includes('versionName = "0.0.32"'));
+  assert.ok(gradle.includes('versionCode = if (buildNum <= 1) 263 else 256 + buildNum'));
+  assert.ok(gradle.includes('versionName = "0.0.33"'));
   assert.ok(gradle.includes('buildConfig = true'));
   assert.ok(gradle.includes('isMinifyEnabled = true'));
   assert.ok(gradle.includes('isShrinkResources = true'));
@@ -167,6 +250,7 @@ test('android GitHub template exports full 6-file Kotlin Compose IME architectur
     assert.match(src, /^package dev\.berrytype\.ime/, `${kf.path} must start with package declaration`);
     assert.equal(src.includes('undefined'), false, `${kf.path} contains literal 'undefined'`);
     checkBalancedBracesAndParens(src, kf.path);
+    checkValidKotlinEscapes(src, kf.path);
   }
 });
 
@@ -486,11 +570,20 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
 
   const readme = byPath.get('README.md')!;
   assert.ok(
-    readme.includes('v0.0.32') &&
+    readme.includes('v0.0.33') &&
+      readme.includes('v0.0.32') &&
       readme.includes('v0.0.31') &&
       readme.includes('v0.0.30') &&
       readme.includes('v0.0.29') &&
       readme.includes('v0.0.28') &&
+      readme.includes('Режим подсказок') &&
+      readme.includes('Свайп от буквы') &&
+      readme.includes('На панели (GBoard)') &&
+      readme.includes('аккордеоны') &&
+      readme.includes('usedModel') &&
+      readme.includes('LRU-кэш') &&
+      readme.includes('Раздельные проверки в GitHub Actions') &&
+      readme.includes('Декомпозиция крупных модулей') &&
       readme.includes('Слайдеры цвета и контроль контраста ручного акцента') &&
       readme.includes('WCAG') &&
       readme.includes('Чип быстрой вставки свежего копирования') &&
@@ -535,11 +628,24 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
       readme.includes('T9 (3×4)') &&
       readme.includes('джойстик') &&
       readme.includes('15 000+'),
-    'README.md must document current v0.0.32 features including accent sliders and WCAG contrast, quick-paste chip, clipboard search and mailto:, plus v0.0.31/v0.0.30/v0.0.29/v0.0.28 capabilities'
+    'README.md must document current v0.0.33 features including prediction mode toggle, collapsible settings accordions, model status, translation cache, split CI/CD, and modularization, plus v0.0.32/v0.0.31/v0.0.30/v0.0.29/v0.0.28 capabilities'
   );
 
   const workflow = byPath.get('.github/workflows/android-apk.yml')!;
-  assert.ok(workflow.includes('contents: write'), 'Workflow must allow publishing release APK');
+  assert.ok(workflow.includes('pull_request:'), 'Workflow must run verification on pull requests');
+  assert.ok(workflow.includes("branches: [ '**' ]") && workflow.includes("tags: [ 'v*' ]"), 'Workflow must run on all branches and v* tags');
+  assert.ok(workflow.includes('concurrency:') && workflow.includes('cancel-in-progress:'), 'Workflow must cancel stale PR/branch checks without cancelling releases');
+  assert.ok(workflow.includes('permissions:\n  contents: read'), 'Top-level workflow permissions must default to read-only');
+  assert.ok(workflow.includes('verify:') && workflow.includes('release:'), 'Workflow must separate verify and release jobs');
+  assert.ok(workflow.includes('needs: verify'), 'Release job must depend on verify job');
+  assert.ok(
+    workflow.includes("github.ref == 'refs/heads/main'") &&
+      workflow.includes("github.ref == 'refs/heads/master'") &&
+      workflow.includes("startsWith(github.ref, 'refs/tags/')") &&
+      workflow.includes("github.event_name == 'workflow_dispatch'"),
+    'Release job must run only on main/master pushes, v* tags, or manual dispatch'
+  );
+  assert.ok(workflow.includes('contents: write'), 'Release job must allow publishing release APK');
   assert.ok(workflow.includes('actions/checkout@v5'), 'Workflow must use Node 24 checkout@v5');
   assert.ok(workflow.includes('actions/setup-java@v5'), 'Workflow must use Node 24 setup-java@v5');
   assert.ok(workflow.includes('gradle/actions/setup-gradle@v5'), 'Workflow must use Node 24 setup-gradle@v5');
@@ -547,7 +653,7 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
   assert.ok(workflow.includes('softprops/action-gh-release@v3'), 'Workflow must publish APK release with Node 24 action-gh-release@v3');
   assert.ok(workflow.includes('secrets.BERRY_KEYSTORE_BASE64'), 'Workflow must decode signing keystore from GitHub Secrets');
   assert.ok(workflow.includes('gradle assembleRelease --no-daemon'), 'Workflow must build Release APK');
-  assert.ok(workflow.includes('app-release.apk') && workflow.includes('berrytype-v0.0.32-release-apk'), 'Workflow must upload and publish signed Release APK');
+  assert.ok(workflow.includes('app-release.apk') && workflow.includes('berrytype-v0.0.33-release-apk'), 'Workflow must upload and publish signed Release APK');
   assert.ok(workflow.includes('Verify signed Release APK'), 'Workflow must verify signed Release APK output exists');
   assert.ok(workflow.includes('EXPECTED_CERT_SHA256') && workflow.includes('apksigner'), 'Workflow must verify APK SHA-256 matches keystore');
   assert.equal(workflow.includes('assembleDebug'), false, 'Workflow should no longer build debug APK');
@@ -843,12 +949,25 @@ test('Android template includes native JUnit tests for BerryEngine and runs them
   const gradle = byPath.get('android/app/build.gradle.kts')!;
   assert.ok(gradle.includes('isReturnDefaultValues = true'));
   assert.ok(gradle.includes('testImplementation("junit:junit:4.13.2")'));
+  assert.ok(
+    gradle.includes('berryAllowUnsignedCheck') && gradle.includes('isReleaseBuildRequested'),
+    'Gradle must allow unsigned checks for PR/branch verification while keeping strict signing for release builds'
+  );
 
   const workflow = byPath.get('.github/workflows/android-apk.yml')!;
+  const verifyIdx = workflow.indexOf('verify:');
+  const testIdx = workflow.indexOf('gradle testDebugUnitTest compileDebugJavaWithJavac --no-daemon -PberryAllowUnsignedCheck=true');
+  const releaseIdx = workflow.indexOf('release:');
   const decodeIdx = workflow.indexOf('Decode signing keystore from Secrets');
-  const testIdx = workflow.indexOf('gradle testDebugUnitTest --no-daemon');
   const buildIdx = workflow.indexOf('gradle assembleRelease --no-daemon');
-  assert.ok(decodeIdx > 0 && testIdx > decodeIdx && buildIdx > testIdx, 'CI must run JUnit tests after keystore decode and before assembleRelease');
+  assert.ok(
+    verifyIdx > 0 && testIdx > verifyIdx && releaseIdx > testIdx && decodeIdx > releaseIdx && buildIdx > decodeIdx,
+    'CI must run unsigned JUnit tests and compile check in verify job before keystore decode and assembleRelease in release job'
+  );
+  const verifySection = workflow.slice(verifyIdx, releaseIdx);
+  assert.equal(verifySection.includes('secrets.'), false, 'Verify job must not require signing secrets');
+  assert.equal(verifySection.includes('softprops/action-gh-release'), false, 'Verify job must not publish releases');
+  assert.equal(verifySection.includes('contents: write'), false, 'Verify job must remain read-only');
 });
 
 test('Android template includes separate key font and engraving sub-label settings', () => {
@@ -1188,6 +1307,129 @@ test('Android template supports clipboard search, filter chips, and mailto helpe
   assert.ok(ime.includes('var clipboardSearchMode by remember'));
   assert.ok(ime.includes('BerryEngine.filterClipboardEntries('));
   assert.ok(tests.includes('fun mailtoHelpersAndClipboardSearch()'));
+});
+
+test('Android template exposes transparent AI model and fallback status in key test and translator badge', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+
+  const engine = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryEngine.kt')!;
+  const drawers = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryDrawers.kt')!;
+  const mainActivity = byPath.get('android/app/src/main/java/dev/berrytype/ime/MainActivity.kt')!;
+  const tests = byPath.get('android/app/src/test/java/dev/berrytype/ime/BerryEngineTest.kt')!;
+
+  assert.ok(engine.includes('fun extractGeminiFallbackReason('));
+  assert.ok(engine.includes('fun formatFallbackReasonShort('));
+  assert.ok(engine.includes('fun formatUsedModelStatus('));
+  assert.ok(engine.includes('fun formatTranslatorBadgeLabel('));
+  assert.ok(engine.includes('private data class GeminiCallResult('));
+  assert.ok(engine.includes('val fallbackFromModel: String? = null'));
+  assert.ok(engine.includes('val modelFallbackReason: String? = null'));
+
+  assert.ok(drawers.includes('BerryEngine.formatTranslatorBadgeLabel('));
+  assert.ok(drawers.includes('providerFallbackReason'));
+  assert.ok(mainActivity.includes('BerryEngine.formatUsedModelStatus('));
+  assert.ok(mainActivity.includes('force = true'));
+  assert.ok(tests.includes('fun fallbackStatusHelpersFormatModelAndProviderFallbacks()'));
+});
+
+test('Android template supports translation cache and selected-text quick translate', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+
+  const engine = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryEngine.kt')!;
+  const drawers = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryDrawers.kt')!;
+  const ime = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryImeService.kt')!;
+  const tests = byPath.get('android/app/src/test/java/dev/berrytype/ime/BerryEngineTest.kt')!;
+
+  assert.ok(engine.includes('fun buildTranslationCacheKey('));
+  assert.ok(engine.includes('fun resolveTranslateInitialText('));
+  assert.ok(engine.includes('fun formatSelectionTranslateChipLabel('));
+  assert.ok(engine.includes('fun shouldShowSelectionTranslateChip('));
+  assert.ok(engine.includes('fun getCachedTranslation('));
+  assert.ok(engine.includes('fun putCachedTranslation('));
+
+  assert.ok(drawers.includes('BerryAiClient.getCachedTranslation('));
+  assert.ok(drawers.includes('BerryAiClient.putCachedTranslation('));
+  assert.ok(drawers.includes('BerryEngine.resolveTranslateInitialText('));
+  assert.ok(drawers.includes('Заменить выделение'));
+
+  assert.ok(ime.includes('override fun onUpdateSelection('));
+  assert.ok(ime.includes('selectedTextSnapshot'));
+  assert.ok(ime.includes('onQuickTranslateSelection'));
+  assert.ok(ime.includes('BerryEngine.formatSelectionTranslateChipLabel('));
+
+  assert.ok(tests.includes('fun translationCacheAndSelectionHelpers()'));
+});
+
+test('Android template moves AI button to Quick Modes bar and separates flick vs strip prediction modes', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+
+  const prefs = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryPrefs.kt')!;
+  const mainActivity = byPath.get('android/app/src/main/java/dev/berrytype/ime/MainActivity.kt')!;
+  const ime = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryImeService.kt')!;
+
+  assert.ok(prefs.includes('val predictionMode: String = "flick"'));
+  assert.ok(prefs.includes('"prediction_mode"'));
+  assert.ok(prefs.includes('put("predictionMode"'));
+
+  assert.ok(mainActivity.includes('Режим подсказок'));
+  assert.ok(mainActivity.includes('Свайп от буквы'));
+  assert.ok(mainActivity.includes('На панели (GBoard)'));
+
+  const toolbarStart = ime.indexOf('if (settings.showQuickModesBar) {');
+  const toolbarEnd = ime.indexOf('val hasSubBarSlot = true', toolbarStart);
+  assert.ok(toolbarStart > 0 && toolbarEnd > toolbarStart);
+  const toolbarBlock = ime.slice(toolbarStart, toolbarEnd);
+  assert.ok(toolbarBlock.includes('✨ ИИ') && toolbarBlock.includes('triggerAiRewrite()'), 'AI button must live in the Quick Modes toolbar');
+
+  assert.ok(ime.includes('val isStripPredictionMode = settings.predictionMode == "strip"'));
+  assert.ok(ime.includes('if (!isStripPredictionMode && !hasContextualStripItem)'));
+  assert.ok(ime.includes('!isSymbols && settings.predictionMode != "strip" && key.type == KeyType.CHAR'));
+  assert.ok(ime.includes('!settings.showQuickModesBar && settings.aiEnabled && inputPolicy.allowAi'), 'Strip AI button should only act as fallback when Quick Modes bar is hidden');
+});
+
+test('Android template groups settings into collapsible accordions with live summaries', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+  const mainActivity = byPath.get('android/app/src/main/java/dev/berrytype/ime/MainActivity.kt')!;
+
+  assert.ok(mainActivity.includes('import androidx.compose.animation.AnimatedVisibility'));
+  assert.ok(mainActivity.includes('private fun CollapsibleSettingsGroup('));
+  assert.ok(mainActivity.includes('AnimatedVisibility(visible = expanded)'));
+
+  for (const title of [
+    'Подсказки и автоисправление',
+    'Словари, XT9 и контакты',
+    'Вибрация и звук',
+    'Клавиши и тайминги',
+    'Раскладка и жесты',
+    'Переводчик RU ↔ EN',
+    'Текстовые сокращения',
+    'Приватность буфера обмена',
+    'Тема и палитра Monet',
+    'Ручной акцент поверх Monet',
+    'Физический вид и размер',
+    'Альбомный режим и Split',
+    'Карточка предиктивного ввода',
+    'Шрифт, подписи и язык',
+    'Модель и стиль ответов',
+    'API-ключ и безопасность',
+    'Голосовой ввод (Pixel-режим)',
+    'Обновление с GitHub',
+    'Резервная копия (JSON)',
+  ]) {
+    assert.ok(
+      mainActivity.includes(`title = "${title}"`),
+      `Missing CollapsibleSettingsGroup title: ${title}`
+    );
+  }
+
+  // Ensure activeAccentHex is declared before Monet group so Custom Accent group can access it
+  const accentDeclIdx = mainActivity.indexOf('val activeAccentHex = BerryEngine.normalizeAccentHex');
+  const monetGroupIdx = mainActivity.indexOf('title = "Тема и палитра Monet"');
+  assert.ok(accentDeclIdx > 0 && monetGroupIdx > accentDeclIdx, 'activeAccentHex must be hoisted above Monet CollapsibleSettingsGroup');
 });
 
 

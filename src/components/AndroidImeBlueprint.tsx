@@ -51,7 +51,7 @@ export const AndroidImeBlueprint: React.FC = () => {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = 'berrytype-github-project-v0.0.32.zip';
+      a.download = 'berrytype-github-project-v0.0.33.zip';
       a.click();
       URL.revokeObjectURL(url);
     } catch (err: unknown) {
@@ -126,8 +126,8 @@ export const AndroidImeBlueprint: React.FC = () => {
               GitHub Actions (.apk)
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-1 leading-relaxed">
-              Файл <code>.github/workflows/android-apk.yml</code> собирает готовый{' '}
-              <code>app-release.apk</code> в облаке при каждом <code>git push</code>.
+              Файл <code>.github/workflows/android-apk.yml</code> прогоняет тесты и проверку сборки на PR/ветках, а подписанный{' '}
+              <code>app-release.apk</code> публикует только на <code>main</code>/тегах.
             </p>
           </div>
         </div>

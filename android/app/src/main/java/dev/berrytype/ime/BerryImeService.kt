@@ -123,6 +123,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
     private var primaryClipListener: ClipboardManager.OnPrimaryClipChangedListener? = null
     @Volatile private var lastCapturedClip: String? = null
     private var quickPasteClip by mutableStateOf<QuickPasteClip?>(null)
+    private var selectedTextSnapshot by mutableStateOf("")
     @Volatile private var dismissedQuickPasteKey: String? = null
     @Volatile private var audioCaptureActive: Boolean = false
     private var inputComposeView: AbstractComposeView? = null
@@ -286,14 +287,41 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
         activeEditorInfo = info
         ensureImeResumed()
         captureQuickPasteClip(getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager, fromListener = false)
+        selectedTextSnapshot = runCatching {
+            val policy = BerryEngine.resolveInputPolicy(info)
+            if (policy.fieldKind == "password" || policy.fieldKind == "otp") ""
+            else currentInputConnection?.getSelectedText(0)?.toString().orEmpty()
+        }.getOrDefault("")
         inputSessionToken++
         reloadTick++
         syncWindowLayoutPass()
     }
 
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        val policy = BerryEngine.resolveInputPolicy(activeEditorInfo)
+        selectedTextSnapshot = if (
+            policy.fieldKind == "password" ||
+            policy.fieldKind == "otp" ||
+            newSelStart == newSelEnd
+        ) {
+            ""
+        } else {
+            runCatching { currentInputConnection?.getSelectedText(0)?.toString().orEmpty() }.getOrDefault("")
+        }
+    }
+
     override fun onFinishInput() {
         super.onFinishInput()
         activeEditorInfo = null
+        selectedTextSnapshot = ""
     }
 
     override fun onWindowShown() {
@@ -443,6 +471,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 var isSymbols by remember { mutableStateOf(false) }
                 var symbolsPage by remember { mutableIntStateOf(0) }
                 var activeDrawer by remember { mutableStateOf("none") } // "none" | "voice" | "emoji" | "translate" | "settings" | "editor" | "clipboard"
+                var translateAutoRun by remember { mutableStateOf(false) }
                 var emojiSearchMode by remember { mutableStateOf(false) }
                 var emojiSearchQuery by remember { mutableStateOf("") }
                 var clipboardSearchMode by remember { mutableStateOf(false) }
@@ -2119,7 +2148,32 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                             height = metrics.toolbarHeight
                                         ) {
                                             emitFeedback(settings, hostView = hostView)
+                                            translateAutoRun = false
                                             activeDrawer = if (activeDrawer == "translate") "none" else "translate"
+                                        }
+                                    }
+                                    if (settings.aiEnabled && inputPolicy.allowAi) {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1.1f)
+                                                .height(metrics.toolbarHeight)
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(tokens.primaryContainer)
+                                                .clickable {
+                                                    emitFeedback(settings, isFlick = true, hostView = hostView)
+                                                    triggerAiRewrite()
+                                                }
+                                                .padding(horizontal = 4.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = if (rewriting) "ИИ…" else "✨ ИИ",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = tokens.onPrimaryContainer,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
                                         }
                                     }
                                 }
@@ -2138,6 +2192,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                 rows.size,
                                 emojiSearchMode,
                                 settings.showQuickModesBar,
+                                settings.predictionMode,
                                 activeDrawer,
                                 compactLandscape,
                                 splitActive,
@@ -2199,6 +2254,13 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                 settings = settings,
                                 inputPolicy = inputPolicy,
                                 quickPasteClip = activeQuickPaste,
+                                selectedText = selectedTextSnapshot,
+                                activeDrawer = activeDrawer,
+                                onQuickTranslateSelection = {
+                                    emitFeedback(settings, isFlick = true, hostView = hostView)
+                                    translateAutoRun = true
+                                    activeDrawer = "translate"
+                                },
                                 isMidWord = isMidWordForQuickPaste,
                                 onAcceptQuickPaste = { clip ->
                                     emitFeedback(settings, isFlick = true, hostView = hostView)
@@ -2546,21 +2608,29 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                     activeDrawer == "translate" -> BerryTranslateDrawer(
                                         tokens = tokens,
                                         initialText = beforeCursorSnapshot.takeLast(600),
+                                        selectedText = selectedTextSnapshot,
+                                        autoTranslate = translateAutoRun,
                                         settings = settings,
                                         aiAllowed = settings.aiEnabled && inputPolicy.allowAi,
                                         hasGeminiKey = settings.geminiApiKey.isNotBlank(),
                                         apiKey = settings.geminiApiKey,
-                                        onReplaceText = { translated ->
+                                        onReplaceText = { translated, fromSelection ->
                                             lastSpaceTapMs = 0L
                                             emitFeedback(settings, isFlick = true)
                                             val ic = currentInputConnection
                                             if (ic != null) {
-                                                val beforeLen = beforeCursorSnapshot.length
-                                                if (beforeLen > 0) {
-                                                    ic.deleteSurroundingText(beforeLen, 0)
+                                                if (fromSelection) {
+                                                    ic.commitText(translated, 1)
+                                                    selectedTextSnapshot = ""
+                                                } else {
+                                                    val beforeLen = beforeCursorSnapshot.length
+                                                    if (beforeLen > 0) {
+                                                        ic.deleteSurroundingText(beforeLen, 0)
+                                                    }
+                                                    ic.commitText(translated, 1)
                                                 }
-                                                ic.commitText(translated, 1)
                                             }
+                                            translateAutoRun = false
                                             activeDrawer = "none"
                                             refreshContext(translated)
                                         },
@@ -2568,10 +2638,14 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                             lastSpaceTapMs = 0L
                                             emitFeedback(settings, isFlick = true)
                                             currentInputConnection?.commitText(translated, 1)
+                                            translateAutoRun = false
                                             activeDrawer = "none"
                                             refreshContext(beforeCursorSnapshot + translated)
                                         },
-                                        onClose = { activeDrawer = "none" },
+                                        onClose = {
+                                            translateAutoRun = false
+                                            activeDrawer = "none"
+                                        },
                                         modifier = Modifier.fillMaxSize()
                                     )
                                     activeDrawer == "settings" -> BerryQuickSettingsDrawer(
@@ -2846,7 +2920,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                             horizontalArrangement = Arrangement.spacedBy(metrics.keyGap)
                                         ) {
                                             displayKeys.forEachIndexed { colIdx, key ->
-                                                val flickWord = if (!isSymbols && key.type == KeyType.CHAR) {
+                                                val flickWord = if (!isSymbols && settings.predictionMode != "strip" && key.type == KeyType.CHAR) {
                                                     predictions.flickMap[key.id]
                                                 } else null
                                                 val isPressed = pressedKeyId == key.id
@@ -2873,7 +2947,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                     else -> tokens.keyText
                                                 }
 
-                                                val showSpaceLearnHere = key.type == KeyType.SPACE && spaceLearnWord != null && (splitData == null || colIdx < splitLeftSize)
+                                                val showSpaceLearnHere = settings.predictionMode != "strip" && key.type == KeyType.SPACE && spaceLearnWord != null && (splitData == null || colIdx < splitLeftSize)
                                                 val isSpaceWithLearn = showSpaceLearnHere
                                                 Box(
                                                     modifier = Modifier
@@ -3902,6 +3976,9 @@ private fun BerrySuggestionStrip(
     settings: BerrySettings,
     inputPolicy: InputPolicy,
     quickPasteClip: QuickPasteClip? = null,
+    selectedText: String = "",
+    activeDrawer: String = "none",
+    onQuickTranslateSelection: (() -> Unit)? = null,
     isMidWord: Boolean = false,
     onAcceptQuickPaste: ((QuickPasteClip) -> Unit)? = null,
     onDismissQuickPaste: ((QuickPasteClip) -> Unit)? = null,
@@ -4134,6 +4211,41 @@ private fun BerrySuggestionStrip(
             }
         }
     } else {
+        val isStripPredictionMode = settings.predictionMode == "strip"
+        val showQuickPasteChip = quickPasteClip != null &&
+            onAcceptQuickPaste != null &&
+            BerryEngine.isQuickPasteFresh(quickPasteClip.copiedAt, System.currentTimeMillis()) &&
+            !isMidWord &&
+            t9Digits.isEmpty() &&
+            multitapCycleChars.isEmpty() &&
+            !glideActive &&
+            glidePostCandidates.size <= 1 &&
+            pendingForgetWord == null &&
+            BerryEngine.canShowQuickPasteInField(
+                fieldKind = inputPolicy.fieldKind,
+                isIncognito = inputPolicy.isIncognito,
+                clipKind = quickPasteClip.kind
+            )
+        val showSelectionTranslateChip = activeDrawer != "translate" &&
+            onQuickTranslateSelection != null &&
+            t9Digits.isEmpty() &&
+            multitapCycleChars.isEmpty() &&
+            !glideActive &&
+            glidePostCandidates.size <= 1 &&
+            pendingForgetWord == null &&
+            BerryEngine.shouldShowSelectionTranslateChip(selectedText, settings.translatorEnabled, inputPolicy.fieldKind)
+        val hasContextualStripItem = settings.keyboardLayoutMode == "t9" ||
+            showQuickPasteChip ||
+            showSelectionTranslateChip ||
+            pendingForgetWord != null ||
+            !inputPolicy.allowSuggestions ||
+            (glideActive && glideCandidates.isNotEmpty()) ||
+            glidePostCandidates.size > 1 ||
+            (aiLoading && inputPolicy.allowAi) ||
+            !settings.showQuickModesBar
+        if (!isStripPredictionMode && !hasContextualStripItem) {
+            return
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -4174,20 +4286,6 @@ private fun BerrySuggestionStrip(
                     )
                 }
             }
-            val showQuickPasteChip = quickPasteClip != null &&
-                onAcceptQuickPaste != null &&
-                BerryEngine.isQuickPasteFresh(quickPasteClip.copiedAt, System.currentTimeMillis()) &&
-                !isMidWord &&
-                t9Digits.isEmpty() &&
-                multitapCycleChars.isEmpty() &&
-                !glideActive &&
-                glidePostCandidates.size <= 1 &&
-                pendingForgetWord == null &&
-                BerryEngine.canShowQuickPasteInField(
-                    fieldKind = inputPolicy.fieldKind,
-                    isIncognito = inputPolicy.isIncognito,
-                    clipKind = quickPasteClip.kind
-                )
             if (showQuickPasteChip && quickPasteClip != null && onAcceptQuickPaste != null) {
                 val chipLabel = remember(quickPasteClip.text, quickPasteClip.kind) {
                     BerryEngine.formatQuickPasteChipLabel(quickPasteClip.text, quickPasteClip.kind)
@@ -4262,6 +4360,41 @@ private fun BerrySuggestionStrip(
                                 maxLines = 1
                             )
                         }
+                    }
+                }
+            } else if (showSelectionTranslateChip) {
+                val chipLabel = remember(selectedText) {
+                    BerryEngine.formatSelectionTranslateChipLabel(selectedText)
+                }
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(tokens.primaryContainer)
+                            .border(0.5.dp, tokens.primary.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                            .clickable { onQuickTranslateSelection() }
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Translate,
+                            contentDescription = "Перевести выделенный текст",
+                            tint = tokens.onPrimaryContainer,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = chipLabel,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.onPrimaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 220.dp)
+                        )
                     }
                 }
             } else {
@@ -4482,10 +4615,21 @@ private fun BerrySuggestionStrip(
                             )
                         }
                     }
+                } else if (!isStripPredictionMode && settings.keyboardLayoutMode != "t9") {
+                    Text(
+                        text = if (aiLoading && inputPolicy.allowAi) "ИИ подбирает…" else "Свайп вверх по клавише → слово",
+                        fontSize = 11.sp,
+                        color = tokens.keySubText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 3.dp)
+                    )
                 } else if (predictions.stripSuggestions.isEmpty()) {
                     Text(
                         text = if (settings.keyboardLayoutMode == "t9" && !isSymbols) {
                             "T9: нажимайте 2–9 · * выбор варианта"
+                        } else if (isStripPredictionMode) {
+                            "Начните ввод для подсказок"
                         } else {
                             "Начните ввод или свайпните слово вверх"
                         },
@@ -4528,7 +4672,7 @@ private fun BerrySuggestionStrip(
                 )
             }
 
-            if (pendingForgetWord == null && settings.aiEnabled && inputPolicy.allowAi) {
+            if (pendingForgetWord == null && !settings.showQuickModesBar && settings.aiEnabled && inputPolicy.allowAi) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -4694,7 +4838,11 @@ private fun BerrySubBarRow(
             }
             else -> {
                 Text(
-                    text = "Свайп вправо → 123 · Свайп вверх → слово",
+                    text = if (settings.predictionMode == "strip") {
+                        "Свайп вправо → 123 · Фразы"
+                    } else {
+                        "Свайп вправо → 123 · Свайп вверх → слово"
+                    },
                     fontSize = 10.sp,
                     color = tokens.keySubText,
                     maxLines = 1,

@@ -14,6 +14,7 @@ import {
 } from './src/engine/translatorProviders.ts';
 import {
   buildGeminiModelChain,
+  extractGeminiFallbackReason,
   getGeminiModelOption,
   isFallbackableGeminiError,
   type GeminiModelId,
@@ -104,6 +105,8 @@ interface PredictPayload {
   smartCorrection: string | null;
   quickReplies: string[];
   usedModel?: GeminiModelId;
+  fallbackFromModel?: GeminiModelId | null;
+  fallbackReason?: string | null;
 }
 
 const PREDICT_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -228,14 +231,26 @@ async function runWithModelFallback<T>(
   rawModel: unknown,
   autoFallback: boolean,
   runner: (modelId: GeminiModelId) => Promise<T>
-): Promise<{ result: T; usedModel: GeminiModelId }> {
+): Promise<{
+  result: T;
+  usedModel: GeminiModelId;
+  fallbackFromModel: GeminiModelId | null;
+  fallbackReason: string | null;
+}> {
   const chain = buildGeminiModelChain(rawModel, autoFallback);
   let lastErr: unknown = new Error('No Gemini model available');
+  let fallbackFromModel: GeminiModelId | null = null;
+  let fallbackReason: string | null = null;
   for (let i = 0; i < chain.length; i += 1) {
     const modelId = chain[i];
     try {
       const result = await runner(modelId);
-      return { result, usedModel: modelId };
+      return {
+        result,
+        usedModel: modelId,
+        fallbackFromModel: i > 0 ? fallbackFromModel : null,
+        fallbackReason: i > 0 ? fallbackReason : null,
+      };
     } catch (err: unknown) {
       lastErr = err;
       const formatted = formatGeminiError(err);
@@ -243,6 +258,10 @@ async function runWithModelFallback<T>(
       const hasNext = i < chain.length - 1;
       if (!hasNext || !isFallbackableGeminiError(formatted.status, rawMsg)) {
         throw err;
+      }
+      if (!fallbackFromModel) {
+        fallbackFromModel = modelId;
+        fallbackReason = extractGeminiFallbackReason(formatted.status, rawMsg);
       }
     }
   }
@@ -337,7 +356,12 @@ async function createApp() {
       .join('\n');
 
     try {
-      const { result: response, usedModel } = await runWithModelFallback(
+      const {
+        result: response,
+        usedModel,
+        fallbackFromModel,
+        fallbackReason,
+      } = await runWithModelFallback(
         body.model,
         autoFallback,
         (modelId) => {
@@ -398,6 +422,8 @@ async function createApp() {
           ? parsed.quickReplies.map((r) => String(r).trim()).filter(Boolean).slice(0, 2)
           : [],
         usedModel,
+        fallbackFromModel,
+        fallbackReason,
       };
       writePredictCache(cacheKey, payload);
       res.json(payload);
@@ -439,7 +465,12 @@ async function createApp() {
 
     try {
       const autoFallback = body.autoFallback !== false;
-      const { result: response, usedModel } = await runWithModelFallback(
+      const {
+        result: response,
+        usedModel,
+        fallbackFromModel,
+        fallbackReason,
+      } = await runWithModelFallback(
         body.model,
         autoFallback,
         (modelId) => {
@@ -471,6 +502,8 @@ async function createApp() {
       res.json({
         improvedText: parsed.improvedText?.trim() || text,
         usedModel,
+        fallbackFromModel,
+        fallbackReason,
       });
     } catch (err: unknown) {
       const formatted = formatGeminiError(err);
@@ -544,7 +577,12 @@ async function createApp() {
         }
         try {
           const autoFallback = body.autoFallback !== false;
-          const { result: interaction, usedModel } = await runWithModelFallback(
+          const {
+            result: interaction,
+            usedModel,
+            fallbackFromModel,
+            fallbackReason: modelFallbackReason,
+          } = await runWithModelFallback(
             body.model,
             autoFallback,
             (modelId) =>
@@ -582,6 +620,8 @@ async function createApp() {
               targetLang: pair.target,
               usedProvider: 'ai',
               usedModel,
+              fallbackFromModel,
+              modelFallbackReason,
               fallbackReason: firstFailureReason,
             });
             return;
@@ -717,7 +757,12 @@ async function createApp() {
         .join('\n');
 
       const autoFallback = body.autoFallback !== false;
-      const { result: polishInteraction, usedModel } = await runWithModelFallback(
+      const {
+        result: polishInteraction,
+        usedModel,
+        fallbackFromModel,
+        fallbackReason,
+      } = await runWithModelFallback(
         body.model,
         autoFallback,
         (modelId) =>
@@ -753,6 +798,8 @@ async function createApp() {
         rawTranscript: transcript,
         refinedText,
         usedModel,
+        fallbackFromModel,
+        fallbackReason,
       });
     } catch (err: unknown) {
       const formatted = formatGeminiError(err);
@@ -812,7 +859,7 @@ async function createApp() {
       res.setHeader('Expires', '0');
       res.setHeader(
         'Content-Disposition',
-        'attachment; filename="berrytype-github-project-v0.0.32.zip"'
+        'attachment; filename="berrytype-github-project-v0.0.33.zip"'
       );
       res.send(Buffer.from(zipBytes));
     } catch {

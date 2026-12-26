@@ -24,6 +24,7 @@ import {
   type KeyboardSettings,
   type LandscapeCompactMode,
   type OneHandedMode,
+  type PredictionMode,
   type SplitLayoutMode,
   type SwipeSensitivity,
   type TranslatorPriority,
@@ -56,6 +57,7 @@ const VALID_SPLIT_MODE = new Set<SplitLayoutMode>(['off', 'auto', 'on']);
 const VALID_SENSITIVITY = new Set<SwipeSensitivity>(['low', 'medium', 'high']);
 const VALID_LAYOUT = new Set<KeyboardLayoutMode>(['qwerty', 't9']);
 const VALID_SUB_LABEL_MODE = new Set<KeySubLabelMode>(['both', 'primary', 'digits']);
+const VALID_PREDICTION_MODE = new Set<PredictionMode>(['flick', 'strip']);
 const VALID_LANG_SWITCH = new Set<LangSwitchMode>(['button', 'swipe', 'both']);
 const VALID_THEME_MODE = new Set<BackupThemeMode>(['light', 'dark', 'amoled', 'system']);
 const VALID_MONET_SEED = new Set<MonetSeedId>([
@@ -410,6 +412,12 @@ function sanitizeSettingsPayload(raw: unknown): BackupSettingsPayload {
   ) {
     out.keySubLabelMode = raw.keySubLabelMode as KeySubLabelMode;
   }
+  if (
+    typeof raw.predictionMode === 'string' &&
+    VALID_PREDICTION_MODE.has(raw.predictionMode as PredictionMode)
+  ) {
+    out.predictionMode = raw.predictionMode as PredictionMode;
+  }
   if (typeof raw.translatorPriority === 'string') {
     out.translatorPriority = normalizeTranslatorPriority(
       raw.translatorPriority as TranslatorPriority
@@ -493,6 +501,7 @@ export function buildBackupPayload(input: BackupSnapshotInput): BerryTypeBackupV
     userDictionaries: s.userDictionaries,
     suggestContactNames: s.suggestContactNames,
     xt9Enabled: s.xt9Enabled,
+    predictionMode: s.predictionMode,
     hapticEnabled: s.hapticEnabled,
     hapticFeedbackEnabled: s.hapticFeedbackEnabled,
     hapticDurationMs: s.hapticDurationMs,
@@ -744,6 +753,7 @@ export function applyBackupToState(
     'userDictionaries',
     'suggestContactNames',
     'xt9Enabled',
+    'predictionMode',
     'hapticEnabled',
     'hapticFeedbackEnabled',
     'hapticDurationMs',

@@ -101,3 +101,102 @@ export function isFallbackableGeminiError(
     message
   );
 }
+
+export function extractGeminiFallbackReason(
+  status: number,
+  message?: string
+): string {
+  if (status === 429) return '429';
+  if (status === 404) return '404';
+  if (status === 503) return '503';
+  const msg = message ?? '';
+  if (/429|RESOURCE_EXHAUSTED|quota/i.test(msg)) return '429';
+  if (/404|NOT_FOUND/i.test(msg)) return '404';
+  if (/503|UNAVAILABLE/i.test(msg)) return '503';
+  return 'fallback';
+}
+
+export function formatFallbackReasonShort(reason?: string | null): string | null {
+  if (!reason) return null;
+  const r = reason.trim();
+  if (!r) return null;
+  switch (r) {
+    case '429':
+    case 'ai_rate_limited':
+      return '429';
+    case '404':
+      return '404';
+    case '503':
+      return '503';
+    case 'ai_not_configured':
+      return 'нет ключа';
+    case 'ai_empty':
+    case 'ai_error':
+      return 'сбой ИИ';
+    case 'google_web_unavailable':
+    case 'google_web_error':
+      return 'Google недоступен';
+    case 'mlkit_unavailable':
+    case 'mlkit_error':
+      return 'офлайн недоступен';
+    case 'fallback':
+      return 'fallback';
+    default:
+      return r.length > 20 ? r.slice(0, 20) : r;
+  }
+}
+
+export function formatUsedModelStatus(
+  usedModel?: string | null,
+  fallbackFromModel?: string | null,
+  fallbackReason?: string | null
+): string {
+  if (!usedModel) return '';
+  const usedLabel = getGeminiModelShortLabel(normalizeGeminiModelId(usedModel));
+  const fromLabel =
+    fallbackFromModel && fallbackFromModel !== usedModel
+      ? getGeminiModelShortLabel(normalizeGeminiModelId(fallbackFromModel))
+      : null;
+  const reasonLabel = fromLabel ? formatFallbackReasonShort(fallbackReason) : null;
+  if (fromLabel && reasonLabel) {
+    return `${fromLabel} → ${usedLabel} (${reasonLabel})`;
+  }
+  if (fromLabel) {
+    return `${fromLabel} → ${usedLabel}`;
+  }
+  return usedLabel;
+}
+
+export function formatTranslatorBadgeLabel(params: {
+  usedProvider: 'ai' | 'google_web' | 'mlkit';
+  providerLabel: string;
+  usedModel?: string | null;
+  fallbackFromModel?: string | null;
+  modelFallbackReason?: string | null;
+  fallbackReason?: string | null;
+}): string {
+  const {
+    usedProvider,
+    providerLabel,
+    usedModel,
+    fallbackFromModel,
+    modelFallbackReason,
+    fallbackReason,
+  } = params;
+
+  if (usedProvider === 'ai' && usedModel) {
+    const modelShort = getGeminiModelShortLabel(normalizeGeminiModelId(usedModel));
+    const modelFellBack = Boolean(fallbackFromModel && fallbackFromModel !== usedModel);
+    const reason = modelFellBack ? formatFallbackReasonShort(modelFallbackReason) : null;
+    if (modelFellBack && reason) {
+      return `${providerLabel} · ${modelShort} (${reason})`;
+    }
+    return `${providerLabel} · ${modelShort}`;
+  }
+
+  const providerReason = formatFallbackReasonShort(fallbackReason);
+  if (providerReason && usedProvider !== 'ai') {
+    return `${providerLabel} (${providerReason})`;
+  }
+  return providerLabel;
+}

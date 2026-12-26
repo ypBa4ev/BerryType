@@ -7,6 +7,9 @@ export interface AiPredictionSnapshot {
   nextWords: string[];
   smartCorrection: string | null;
   quickReplies: string[];
+  usedModel?: string;
+  fallbackFromModel?: string | null;
+  fallbackReason?: string | null;
 }
 
 export type AiSkipReason =
