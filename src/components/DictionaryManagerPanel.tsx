@@ -166,7 +166,10 @@ export const DictionaryManagerPanel: React.FC<DictionaryManagerPanelProps> = ({
       onAddExternalDictionary(dict);
       setExternalFeedback({
         type: 'ok',
-        text: `Добавлен словарь «${baseName}» (${words.length} слов)`,
+        text:
+          words.length > 50_000
+            ? `Добавлен словарь «${baseName}» (${words.length.toLocaleString('ru-RU')} слов). В веб-версии хранится только в текущей сессии; на Android сохраняется полностью в файл.`
+            : `Добавлен словарь «${baseName}» (${words.length.toLocaleString('ru-RU')} слов)`,
       });
     } catch {
       setExternalFeedback({
@@ -238,12 +241,12 @@ export const DictionaryManagerPanel: React.FC<DictionaryManagerPanelProps> = ({
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status}`);
       }
-      const maxBytes = 5 * 1024 * 1024;
+      const maxBytes = 64 * 1024 * 1024;
       const contentLen = Number(resp.headers.get('content-length') || 0);
       if (contentLen > maxBytes) {
         setExternalFeedback({
           type: 'error',
-          text: 'Файл словаря превышает лимит 5 МБ',
+          text: 'Файл словаря превышает лимит 64 МБ',
         });
         return;
       }
@@ -251,7 +254,7 @@ export const DictionaryManagerPanel: React.FC<DictionaryManagerPanelProps> = ({
       if (rawText.length > maxBytes) {
         setExternalFeedback({
           type: 'error',
-          text: 'Файл словаря превышает лимит 5 МБ',
+          text: 'Файл словаря превышает лимит 64 МБ',
         });
         return;
       }
@@ -642,13 +645,16 @@ export const DictionaryManagerPanel: React.FC<DictionaryManagerPanelProps> = ({
             >
               {externalDictionaries.map((dict) => {
                 const isExpanded = expandedDictId === dict.id;
-                const filteredWords = isExpanded
-                  ? dict.words.filter((w) =>
-                      !dictWordFilter.trim()
-                        ? true
-                        : w.includes(dictWordFilter.trim().toLowerCase())
-                    )
-                  : [];
+                const filteredWords: string[] = [];
+                if (isExpanded) {
+                  const needle = dictWordFilter.trim().toLowerCase();
+                  for (let i = 0; i < dict.words.length && filteredWords.length < 120; i++) {
+                    const w = dict.words[i];
+                    if (!needle || w.includes(needle)) {
+                      filteredWords.push(w);
+                    }
+                  }
+                }
 
                 return (
                   <div key={dict.id} className="p-3 space-y-2.5">
@@ -658,7 +664,7 @@ export const DictionaryManagerPanel: React.FC<DictionaryManagerPanelProps> = ({
                           {dict.name}
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
-                          {LANG_LABEL[dict.lang]} · {dict.words.length} слов ·{' '}
+                          {LANG_LABEL[dict.lang]} · {dict.words.length.toLocaleString('ru-RU')} слов ·{' '}
                           {SOURCE_LABEL[dict.sourceType]}
                         </div>
                       </div>

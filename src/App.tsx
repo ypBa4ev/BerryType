@@ -138,6 +138,15 @@ import {
   type BackupImportMode,
 } from './engine/backup';
 import { APP_VERSION } from './data/appVersion';
+import {
+  MAX_APP_LAYOUT_PROFILES,
+  loadAppLayoutProfiles,
+  removeAppLayoutProfile,
+  resolvePerAppProfile,
+  saveAppLayoutProfiles,
+  upsertAppLayoutProfile,
+  type AppLayoutProfile,
+} from './engine/perAppMemory';
 
 type ActiveView = 'studio' | 'ime';
 type MobileTab = 'phone' | 'controls';
@@ -339,11 +348,120 @@ export default function App() {
     setTextShortcuts(DEFAULT_TEXT_SHORTCUTS.map((s) => ({ ...s })));
   }, []);
 
+  const [activeAppPackage, setActiveAppPackage] = useState<string>('');
+  const [appLayoutProfiles, setAppLayoutProfiles] = useState<AppLayoutProfile[]>(() =>
+    loadAppLayoutProfiles()
+  );
+
+  useEffect(() => {
+    saveAppLayoutProfiles(appLayoutProfiles);
+  }, [appLayoutProfiles]);
+
+  const handleToggleLang = useCallback(() => {
+    setLang((prev) => {
+      const next: LanguageCode = prev === 'ru' ? 'en' : 'ru';
+      if (settings.perAppMemoryEnabled && activeAppPackage) {
+        setAppLayoutProfiles((profiles) =>
+          upsertAppLayoutProfile(
+            profiles,
+            activeAppPackage,
+            {
+              isRussian: next === 'ru',
+              fallbackLayoutMode: settings.keyboardLayoutMode,
+            },
+            MAX_APP_LAYOUT_PROFILES
+          )
+        );
+      }
+      return next;
+    });
+  }, [activeAppPackage, settings.keyboardLayoutMode, settings.perAppMemoryEnabled]);
+
+  const handleSelectAppPackage = useCallback(
+    (pkg: string) => {
+      setActiveAppPackage(pkg);
+      if (!pkg) return;
+      const resolved = resolvePerAppProfile({
+        packageName: pkg,
+        profiles: appLayoutProfiles,
+        enabled: settings.perAppMemoryEnabled,
+        fallbackIsRussian: lang === 'ru',
+        fallbackLayoutMode: settings.keyboardLayoutMode,
+      });
+      if (resolved) {
+        setLang(resolved.isRussian ? 'ru' : 'en');
+        setSettings((prev) =>
+          prev.keyboardLayoutMode === resolved.layoutMode
+            ? prev
+            : { ...prev, keyboardLayoutMode: resolved.layoutMode }
+        );
+      }
+    },
+    [appLayoutProfiles, lang, settings.keyboardLayoutMode, settings.perAppMemoryEnabled]
+  );
+
+  const handleUpdateAppProfile = useCallback(
+    (
+      pkg: string,
+      patch: { isRussian?: boolean; layoutMode?: KeyboardSettings['keyboardLayoutMode'] }
+    ) => {
+      setAppLayoutProfiles((profiles) =>
+        upsertAppLayoutProfile(
+          profiles,
+          pkg,
+          {
+            ...patch,
+            fallbackIsRussian: lang === 'ru',
+            fallbackLayoutMode: settings.keyboardLayoutMode,
+          },
+          MAX_APP_LAYOUT_PROFILES
+        )
+      );
+      if (pkg === activeAppPackage) {
+        if (typeof patch.isRussian === 'boolean') {
+          setLang(patch.isRussian ? 'ru' : 'en');
+        }
+        if (patch.layoutMode) {
+          setSettings((prev) =>
+            prev.keyboardLayoutMode === patch.layoutMode
+              ? prev
+              : { ...prev, keyboardLayoutMode: patch.layoutMode! }
+          );
+        }
+      }
+    },
+    [activeAppPackage, lang, settings.keyboardLayoutMode]
+  );
+
+  const handleRemoveAppProfile = useCallback((pkg: string) => {
+    setAppLayoutProfiles((profiles) => removeAppLayoutProfile(profiles, pkg));
+  }, []);
+
+  const handleClearAppProfiles = useCallback(() => {
+    setAppLayoutProfiles([]);
+  }, []);
+
   const handleUpdateSetting = useCallback(
     <K extends keyof KeyboardSettings>(key: K, value: KeyboardSettings[K]) => {
-      setSettings((prev) => ({ ...prev, [key]: value }));
+      setSettings((prev) => {
+        const next = { ...prev, [key]: value };
+        if (key === 'keyboardLayoutMode' && prev.perAppMemoryEnabled && activeAppPackage) {
+          setAppLayoutProfiles((profiles) =>
+            upsertAppLayoutProfile(
+              profiles,
+              activeAppPackage,
+              {
+                layoutMode: value as KeyboardSettings['keyboardLayoutMode'],
+                fallbackIsRussian: lang === 'ru',
+              },
+              MAX_APP_LAYOUT_PROFILES
+            )
+          );
+        }
+        return next;
+      });
     },
-    []
+    [activeAppPackage, lang]
   );
 
   const handleSelectMonet = useCallback((seed: MonetSeedId) => {
@@ -2764,12 +2882,12 @@ export default function App() {
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = 'berrytype-github-project-v0.0.33.zip';
+      link.download = 'berrytype-github-project-v0.0.34.zip';
       document.body.appendChild(link);
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      showNotice('Архив berrytype-github-project-v0.0.33.zip загружен');
+      showNotice('Архив berrytype-github-project-v0.0.34.zip загружен');
     } catch {
       showNotice('Не удалось сформировать ZIP-архив');
     } finally {
@@ -4182,7 +4300,7 @@ export default function App() {
                         t9SessionRef.current = null;
                         setT9Session(null);
                         lastT9PunctRef.current = null;
-                        setLang((prev) => (prev === 'ru' ? 'en' : 'ru'));
+                        handleToggleLang();
                       }}
                       physicalEmulation={physicalEmulation}
                       soundEnabled={soundEnabled}
@@ -4342,7 +4460,7 @@ export default function App() {
                   lang={lang}
                   langSwitchMode={langSwitchMode}
                   onSelectLangSwitchMode={setLangSwitchMode}
-                  onToggleLang={() => setLang((l) => (l === 'ru' ? 'en' : 'ru'))}
+                  onToggleLang={handleToggleLang}
                   stats={stats}
                   learnedWords={learnedWords}
                   onAddLearnedWord={handleAddLearnedWordManual}
@@ -4399,6 +4517,12 @@ export default function App() {
                   onImportBackup={handleImportBackup}
                   previewOrientation={previewOrientation}
                   onChangePreviewOrientation={setPreviewOrientation}
+                  activeAppPackage={activeAppPackage}
+                  appLayoutProfiles={appLayoutProfiles}
+                  onSelectAppPackage={handleSelectAppPackage}
+                  onUpdateAppProfile={handleUpdateAppProfile}
+                  onRemoveAppProfile={handleRemoveAppProfile}
+                  onClearAppProfiles={handleClearAppProfiles}
                 />
               </div>
             </div>

@@ -401,10 +401,9 @@ class BerryTactileFeedback(context: Context) {
         appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
 
     private val soundPool: SoundPool
-    private var clickSoundId: Int = 0
-    private var tickSoundId: Int = 0
-    @Volatile private var clickReady: Boolean = false
-    @Volatile private var tickReady: Boolean = false
+    private val sampleIds = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val readySamples = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+    private val loadingKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     init {
         val attrs = AudioAttributes.Builder()
@@ -412,20 +411,60 @@ class BerryTactileFeedback(context: Context) {
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
         soundPool = SoundPool.Builder()
-            .setMaxStreams(4)
+            .setMaxStreams(6)
             .setAudioAttributes(attrs)
             .build()
         soundPool.setOnLoadCompleteListener { _, sampleId, status ->
             if (status == 0) {
-                if (sampleId == clickSoundId) clickReady = true
-                if (sampleId == tickSoundId) tickReady = true
+                readySamples.add(sampleId)
             }
         }
         runCatching {
-            val clickFile = ensureClickWav("berry_click.wav", baseFreq = 1350.0, overtoneFreq = 2900.0, durationMs = 16)
-            val tickFile = ensureClickWav("berry_tick.wav", baseFreq = 1850.0, overtoneFreq = 3400.0, durationMs = 12)
-            clickSoundId = soundPool.load(clickFile.absolutePath, 1)
-            tickSoundId = soundPool.load(tickFile.absolutePath, 1)
+            // Preload default BlackBerry classic set ("berry_click.wav" & "berry_tick.wav")
+            preloadProfile("blackberry")
+        }
+    }
+
+    private fun preloadProfile(profileRaw: String) {
+        val profile = BerryEngine.normalizeSoundProfile(profileRaw)
+        listOf("standard", "flick", "space", "enter", "backspace").forEach { role ->
+            ensureSampleLoaded(profile, role)
+        }
+    }
+
+    private fun ensureSampleLoaded(profileRaw: String, roleRaw: String): Int {
+        val profile = BerryEngine.normalizeSoundProfile(profileRaw)
+        val role = when (roleRaw.trim().lowercase()) {
+            "flick" -> "flick"
+            "space" -> "space"
+            "enter" -> "enter"
+            "backspace", "delete" -> "backspace"
+            else -> "standard"
+        }
+        val cacheKey = "${profile}_${role}"
+        sampleIds[cacheKey]?.let { return it }
+        if (!loadingKeys.add(cacheKey)) return sampleIds[cacheKey] ?: 0
+        return runCatching {
+            val spec = BerryEngine.resolveSoundKeySpec(profile, role, specialKeyTones = true)
+            val filename = BerryEngine.soundWavFileName(profile, role)
+            val wavFile = ensureClickWav(
+                filename = filename,
+                baseFreq = spec.baseFreq,
+                overtoneFreq = spec.overtoneFreq,
+                durationMs = spec.durationMs,
+                decay = spec.decay,
+                snapAmp = spec.snapAmp
+            )
+            val loadedId = soundPool.load(wavFile.absolutePath, 1)
+            if (loadedId != 0) {
+                sampleIds[cacheKey] = loadedId
+            } else {
+                loadingKeys.remove(cacheKey)
+            }
+            loadedId
+        }.getOrElse {
+            loadingKeys.remove(cacheKey)
+            0
         }
     }
 
@@ -433,7 +472,9 @@ class BerryTactileFeedback(context: Context) {
         filename: String,
         baseFreq: Double,
         overtoneFreq: Double,
-        durationMs: Int
+        durationMs: Int,
+        decay: Double = 280.0,
+        snapAmp: Double = 0.55
     ): File {
         val file = File(appContext.cacheDir, filename)
         if (file.exists() && file.length() > 100L) return file
@@ -474,8 +515,8 @@ class BerryTactileFeedback(context: Context) {
 
         for (i in 0 until numSamples) {
             val t = i.toDouble() / sampleRate
-            val env = exp(-t * 280.0)
-            val snap = if (i < 16) 0.55 else 0.0
+            val env = exp(-t * decay)
+            val snap = if (i < 16) snapAmp else 0.0
             val wave = sin(2.0 * PI * baseFreq * t) * 0.72 +
                 sin(2.0 * PI * overtoneFreq * t) * 0.28 +
                 snap
@@ -487,7 +528,12 @@ class BerryTactileFeedback(context: Context) {
         return file
     }
 
-    fun play(settings: BerrySettings, isFlick: Boolean = false, view: View? = null) {
+    fun play(
+        settings: BerrySettings,
+        isFlick: Boolean = false,
+        view: View? = null,
+        soundRole: String = if (isFlick) "flick" else "standard"
+    ) {
         if (settings.hapticEnabled) {
             val vib = vibrator
             var vibrated = false
@@ -544,12 +590,25 @@ class BerryTactileFeedback(context: Context) {
         }
 
         if (settings.soundEnabled) {
-            val vol = (settings.soundVolume.coerceIn(1, 10) / 10f).coerceIn(0.05f, 1f)
+            val profile = BerryEngine.normalizeSoundProfile(settings.soundProfile)
+            val effectiveRole = when (soundRole.trim().lowercase()) {
+                "flick" -> "flick"
+                "space" -> if (settings.soundSpecialKeyTones) "space" else "standard"
+                "enter" -> if (settings.soundSpecialKeyTones) "enter" else "standard"
+                "backspace", "delete" -> if (settings.soundSpecialKeyTones) "backspace" else "standard"
+                else -> "standard"
+            }
+            val spec = BerryEngine.resolveSoundKeySpec(profile, effectiveRole, settings.soundSpecialKeyTones)
+            val vol = ((settings.soundVolume.coerceIn(1, 10) / 10f) * spec.volumeScale).coerceIn(0.04f, 1f)
+            val targetId = ensureSampleLoaded(profile, effectiveRole)
+            val fallbackId = sampleIds["blackberry_standard"] ?: 0
             val played = when {
-                isFlick && tickReady && tickSoundId != 0 ->
-                    soundPool.play(tickSoundId, vol, vol, 1, 0, 1f) != 0
-                clickReady && clickSoundId != 0 ->
-                    soundPool.play(clickSoundId, vol, vol, 1, 0, if (isFlick) 1.15f else 1f) != 0
+                targetId != 0 && readySamples.contains(targetId) ->
+                    soundPool.play(targetId, vol, vol, 1, 0, spec.rate) != 0
+                fallbackId != 0 && readySamples.contains(fallbackId) -> {
+                    val fbRate = if (effectiveRole == "flick") 1.15f else spec.rate
+                    soundPool.play(fallbackId, vol, vol, 1, 0, fbRate) != 0
+                }
                 else -> false
             }
             if (!played) {

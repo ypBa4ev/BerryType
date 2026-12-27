@@ -13,6 +13,7 @@ import {
   Keyboard,
   VolumeX,
   SlidersHorizontal,
+  Trash2,
 } from 'lucide-react';
 import {
   FLICK_CHIP_FONT_MAX,
@@ -37,6 +38,14 @@ import {
   type KeySubLabelMode,
   type KeyboardSettings,
 } from '../engine/keyboardSettings';
+import {
+  SOUND_PROFILE_PRESETS,
+  getSoundProfilePreset,
+  type SoundProfileId,
+} from '../engine/soundProfiles';
+import { playTactileClick, type TactileSoundKind } from '../utils/tactileAudio';
+import { formatTouchBiasSummary } from '../engine/touchCalibration';
+import { TouchCalibrationSection } from './TouchCalibrationSection';
 import {
   buildTranslatorChain,
   formatTranslatorChainLabel,
@@ -75,7 +84,25 @@ import { TextShortcutsPanel } from './TextShortcutsPanel';
 import { SettingsToggleRow } from './settings/SettingsToggleRow';
 import { SettingsSection } from './settings/SettingsSection';
 import { AiSettingsTab } from './settings/AiSettingsTab';
-import { AboutSettingsTab } from './settings/AboutSettingsTab';
+import {
+  AboutSettingsTab,
+  UPDATE_STORAGE_KEYS,
+  fetchLatestGithubRelease,
+  readStoredAvailableUpdateTag,
+  shouldSkipWebAutoCheckForSaveData,
+} from './settings/AboutSettingsTab';
+import {
+  DEFAULT_AUTO_UPDATE_INTERVAL_HOURS,
+  DEFAULT_GITHUB_REPO,
+  normalizeAutoUpdateIntervalHours,
+  shouldAutoCheckUpdate,
+} from '../data/appVersion';
+import {
+  SAMPLE_SIMULATOR_APPS,
+  formatAppDisplayLabel,
+  inferDefaultAppLang,
+  type AppLayoutProfile,
+} from '../engine/perAppMemory';
 
 type SettingsTab =
   | 'prediction'
@@ -151,6 +178,15 @@ interface BlackBerrySettingsCardProps {
   ) => { ok: true; counts: BackupCounts } | { ok: false; error: string };
   previewOrientation?: 'portrait' | 'landscape';
   onChangePreviewOrientation?: (orientation: 'portrait' | 'landscape') => void;
+  activeAppPackage?: string;
+  appLayoutProfiles?: AppLayoutProfile[];
+  onSelectAppPackage?: (packageName: string) => void;
+  onUpdateAppProfile?: (
+    packageName: string,
+    patch: { isRussian?: boolean; layoutMode?: KeyboardSettings['keyboardLayoutMode'] }
+  ) => void;
+  onRemoveAppProfile?: (packageName: string) => void;
+  onClearAppProfiles?: () => void;
 }
 
 
@@ -204,8 +240,55 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
   onImportBackup,
   previewOrientation = 'portrait',
   onChangePreviewOrientation,
+  activeAppPackage = '',
+  appLayoutProfiles = [],
+  onSelectAppPackage,
+  onUpdateAppProfile,
+  onRemoveAppProfile,
+  onClearAppProfiles,
 }) => {
   const [tab, setTab] = useState<SettingsTab>('prediction');
+  const [availableUpdateTag, setAvailableUpdateTag] = useState<string | null>(() =>
+    readStoredAvailableUpdateTag()
+  );
+  React.useEffect(() => {
+    const checkIfDue = () => {
+      try {
+        const rawInterval = localStorage.getItem(UPDATE_STORAGE_KEYS.intervalHours);
+        const intervalHours =
+          rawInterval === null
+            ? DEFAULT_AUTO_UPDATE_INTERVAL_HOURS
+            : normalizeAutoUpdateIntervalHours(rawInterval);
+        if (intervalHours <= 0) return;
+        const rawWifi = localStorage.getItem(UPDATE_STORAGE_KEYS.wifiOnly);
+        const wifiOnly = rawWifi === null ? true : rawWifi === 'true';
+        if (shouldSkipWebAutoCheckForSaveData(wifiOnly)) return;
+        const lastCheckedAtMs = Number(
+          localStorage.getItem(UPDATE_STORAGE_KEYS.lastCheckedAtMs) || '0'
+        );
+        if (
+          !shouldAutoCheckUpdate({
+            intervalHours,
+            lastCheckedAtMs: Number.isFinite(lastCheckedAtMs) ? lastCheckedAtMs : 0,
+            nowMs: Date.now(),
+          })
+        ) {
+          return;
+        }
+        const repo =
+          localStorage.getItem(UPDATE_STORAGE_KEYS.repo) || DEFAULT_GITHUB_REPO;
+        void fetchLatestGithubRelease(repo).then((res) => {
+          if (res.kind === 'update') setAvailableUpdateTag(res.tag || null);
+          else if (res.kind === 'ok') setAvailableUpdateTag(null);
+        });
+      } catch {
+        // Ignore storage errors
+      }
+    };
+    checkIfDue();
+    const timer = window.setInterval(checkIfDue, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [accentHexDraft, setAccentHexDraft] = useState<string>(
     settings.customAccentHex || ''
   );
@@ -258,6 +341,15 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
               >
                 <Icon className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{item.label}</span>
+                {item.id === 'about' && availableUpdateTag && (
+                  <span
+                    data-testid="about-update-badge"
+                    title={`Доступно обновление ${availableUpdateTag}`}
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: activeTokens.primary }}
+                    aria-label={`Доступно обновление ${availableUpdateTag}`}
+                  />
+                )}
               </button>
             );
           })}
@@ -428,6 +520,162 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
           />
             </div>
           </SettingsSection>
+
+          <SettingsSection
+            id="prediction-per-app"
+            title="Память по приложениям"
+            summary={`${
+              settings.perAppMemoryEnabled ? 'Вкл' : 'Выкл'
+            } · Профилей: ${appLayoutProfiles.length}${
+              activeAppPackage ? ` · ${formatAppDisplayLabel(activeAppPackage)}` : ''
+            }`}
+          >
+            <div className="space-y-3">
+              <SettingsToggleRow
+                label="Запоминать язык и режим по приложениям"
+                description="Для браузеров и мессенджеров по умолчанию открывается RU (адресная строка работает как поиск), для терминалов — EN"
+                checked={settings.perAppMemoryEnabled}
+                onToggle={() =>
+                  onUpdateSetting('perAppMemoryEnabled', !settings.perAppMemoryEnabled)
+                }
+                accentColor={activeTokens.primary}
+                darkMode={darkMode}
+              />
+
+              {onSelectAppPackage && (
+                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                  <div className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Проверить в симуляторе (активное приложение)
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {SAMPLE_SIMULATOR_APPS.map((app) => {
+                      const active = activeAppPackage === app.packageName;
+                      return (
+                        <button
+                          key={app.packageName || 'default'}
+                          type="button"
+                          data-testid={`sim-app-${app.packageName || 'default'}`}
+                          aria-pressed={active}
+                          onClick={() => onSelectAppPackage(app.packageName)}
+                          title={app.hint}
+                          className={`px-2.5 py-1.5 min-h-[30px] rounded-xl text-xs font-medium border transition-colors ${
+                            active
+                              ? 'border-transparent shadow-sm'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                          }`}
+                          style={
+                            active
+                              ? {
+                                  backgroundColor: activeTokens.primary,
+                                  color: activeTokens.onPrimary,
+                                }
+                              : undefined
+                          }
+                        >
+                          {app.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {activeAppPackage && (
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      <span className="font-mono">{activeAppPackage}</span>
+                      {' · '}
+                      {appLayoutProfiles.some((p) => p.packageName === activeAppPackage)
+                        ? 'сохранённый профиль'
+                        : inferDefaultAppLang(activeAppPackage) === 'en'
+                          ? 'автопрофиль: EN (терминал/код)'
+                          : inferDefaultAppLang(activeAppPackage) === 'ru'
+                            ? 'автопрофиль: RU (браузер/мессенджер)'
+                            : 'без автопрофиля — переключите язык или T9, чтобы запомнить'}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Сохранённые профили ({appLayoutProfiles.length})
+                  </span>
+                  {appLayoutProfiles.length > 0 && onClearAppProfiles && (
+                    <button
+                      type="button"
+                      onClick={onClearAppProfiles}
+                      className="text-xs font-medium text-slate-500 hover:text-slate-900 dark:hover:text-slate-100"
+                    >
+                      Очистить все
+                    </button>
+                  )}
+                </div>
+
+                {appLayoutProfiles.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug">
+                    Пока нет ручных переопределений. Выберите приложение выше и переключите RU/EN или QWERTY/T9.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-2xl border border-slate-200 dark:border-slate-800 overflow-hidden">
+                    {appLayoutProfiles.map((profile) => (
+                      <div
+                        key={profile.packageName}
+                        className="px-3 py-2 flex items-center justify-between gap-2 bg-slate-50/60 dark:bg-slate-900/40"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+                            {formatAppDisplayLabel(profile.packageName)}
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                            {profile.packageName}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {onUpdateAppProfile && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateAppProfile(profile.packageName, {
+                                    isRussian: !profile.isRussian,
+                                  })
+                                }
+                                className="px-2 py-1 min-h-[26px] rounded-lg text-[11px] font-semibold border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-white dark:hover:bg-slate-800"
+                                title="Переключить язык по умолчанию"
+                              >
+                                {profile.isRussian ? 'RU' : 'EN'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateAppProfile(profile.packageName, {
+                                    layoutMode:
+                                      profile.layoutMode === 't9' ? 'qwerty' : 't9',
+                                  })
+                                }
+                                className="px-2 py-1 min-h-[26px] rounded-lg text-[11px] font-semibold border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 hover:bg-white dark:hover:bg-slate-800"
+                                title="Переключить режим раскладки"
+                              >
+                                {profile.layoutMode === 't9' ? 'T9' : 'QWERTY'}
+                              </button>
+                            </>
+                          )}
+                          {onRemoveAppProfile && (
+                            <button
+                              type="button"
+                              onClick={() => onRemoveAppProfile(profile.packageName)}
+                              aria-label={`Удалить профиль ${profile.packageName}`}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </SettingsSection>
         </div>
       )}
 
@@ -446,7 +694,11 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
                   ? 'авто'
                   : `${settings.hapticDurationMs} мс`
                 : 'выкл'
-            } · Звук: ${soundEnabled ? `${settings.soundVolume}/10` : 'выкл'}`}
+            } · Звук: ${
+              soundEnabled
+                ? `${getSoundProfilePreset(settings.soundProfile).label}, ${settings.soundVolume}/10`
+                : 'выкл'
+            }`}
             defaultOpen
           >
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -525,33 +777,142 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
           />
 
           <div
-            className={`py-2.5 space-y-2 ${
+            className={`pl-3 border-l-2 border-slate-200 dark:border-slate-700 divide-y divide-slate-100 dark:divide-slate-800 ${
               !soundEnabled ? 'opacity-45 pointer-events-none' : ''
             }`}
           >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-sm font-medium text-slate-900 dark:text-slate-100">
-                <Volume2 className="w-4 h-4 text-slate-500" aria-hidden="true" />
-                <span>Громкость звука</span>
+            <div className="py-2.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-sm font-medium text-slate-900 dark:text-slate-100">
+                  <Volume2 className="w-4 h-4 text-slate-500" aria-hidden="true" />
+                  <span>Громкость звука</span>
+                </div>
+                <span className="text-xs font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-200">
+                  {settings.soundVolume}
+                </span>
               </div>
-              <span className="text-xs font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-200">
-                {settings.soundVolume}
-              </span>
+              <input
+                type="range"
+                min={1}
+                max={10}
+                step={1}
+                disabled={!soundEnabled}
+                value={settings.soundVolume}
+                onChange={(e) => {
+                  const vol = Number(e.target.value);
+                  onUpdateSetting('soundVolume', vol);
+                  playTactileClick(
+                    'tap',
+                    soundEnabled,
+                    vol,
+                    settings.soundProfile,
+                    settings.soundSpecialKeyTones
+                  );
+                }}
+                aria-label="Громкость звука"
+                className="w-full h-2 rounded-lg appearance-none cursor-pointer bg-slate-200 dark:bg-slate-700"
+                style={{ accentColor: activeTokens.primary }}
+              />
             </div>
-            <input
-              type="range"
-              min={1}
-              max={10}
-              step={1}
+
+            <div className="py-2.5 space-y-2">
+              <div>
+                <div className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                  Профиль звука
+                </div>
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  {getSoundProfilePreset(settings.soundProfile).description}
+                </div>
+              </div>
+              <div
+                className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800"
+                role="group"
+                aria-label="Профиль звука клавиш"
+              >
+                {SOUND_PROFILE_PRESETS.map((preset) => {
+                  const active = settings.soundProfile === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      disabled={!soundEnabled}
+                      aria-pressed={active}
+                      onClick={() => {
+                        onUpdateSetting('soundProfile', preset.id as SoundProfileId);
+                        playTactileClick(
+                          'tap',
+                          soundEnabled,
+                          settings.soundVolume,
+                          preset.id,
+                          settings.soundSpecialKeyTones
+                        );
+                      }}
+                      className={`px-2 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                        active
+                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-slate-50 shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <SettingsToggleRow
+              label="Отдельный тон для пробела, Enter и Backspace"
+              description="Глубокий пробел, плотный Enter и короткий возврат"
+              checked={settings.soundSpecialKeyTones}
               disabled={!soundEnabled}
-              value={settings.soundVolume}
-              onChange={(e) =>
-                onUpdateSetting('soundVolume', Number(e.target.value))
-              }
-              aria-label="Громкость звука"
-              className="w-full h-2 rounded-lg appearance-none cursor-pointer bg-slate-200 dark:bg-slate-700"
-              style={{ accentColor: activeTokens.primary }}
+              onToggle={() => {
+                const next = !settings.soundSpecialKeyTones;
+                onUpdateSetting('soundSpecialKeyTones', next);
+                playTactileClick(
+                  'space',
+                  soundEnabled,
+                  settings.soundVolume,
+                  settings.soundProfile,
+                  next
+                );
+              }}
+              accentColor={activeTokens.primary}
+              darkMode={darkMode}
             />
+
+            <div className="py-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                Прослушать
+              </span>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {(
+                  [
+                    { kind: 'tap', label: 'Клавиша' },
+                    { kind: 'space', label: 'Пробел' },
+                    { kind: 'enter', label: 'Enter' },
+                    { kind: 'delete', label: 'Backspace' },
+                  ] as Array<{ kind: TactileSoundKind; label: string }>
+                ).map((item) => (
+                  <button
+                    key={item.kind}
+                    type="button"
+                    disabled={!soundEnabled}
+                    onClick={() =>
+                      playTactileClick(
+                        item.kind,
+                        soundEnabled,
+                        settings.soundVolume,
+                        settings.soundProfile,
+                        settings.soundSpecialKeyTones
+                      )
+                    }
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors"
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
             </div>
           </SettingsSection>
@@ -671,6 +1032,23 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
             </div>
           </div>
             </div>
+          </SettingsSection>
+
+          <SettingsSection
+            id="feedback-calibration"
+            title="Калибровка зон нажатия"
+            summary={formatTouchBiasSummary(
+              settings.touchOffsetX,
+              settings.touchOffsetY,
+              settings.touchCalibrationEnabled
+            )}
+          >
+            <TouchCalibrationSection
+              settings={settings}
+              onUpdateSetting={onUpdateSetting}
+              accentColor={activeTokens.primary}
+              darkMode={darkMode}
+            />
           </SettingsSection>
         </div>
       )}
@@ -2392,6 +2770,7 @@ export const BlackBerrySettingsCard: React.FC<BlackBerrySettingsCardProps> = ({
           onExportBackup={onExportBackup}
           onPreviewBackup={onPreviewBackup}
           onImportBackup={onImportBackup}
+          onAvailableUpdateTagChange={setAvailableUpdateTag}
         />
       )}
     </section>

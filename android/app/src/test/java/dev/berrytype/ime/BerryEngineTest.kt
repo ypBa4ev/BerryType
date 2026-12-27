@@ -751,6 +751,170 @@ class BerryEngineTest {
         assertFalse(BerryEngine.shouldShowSelectionTranslateChip("secret", true, "password"))
         assertFalse(BerryEngine.shouldShowSelectionTranslateChip("Привет", false, "standard"))
     }
+
+    @Test
+    fun testAutoUpdateSchedulingHelpers() {
+        assertEquals(listOf(0, 1, 6, 12, 24), BerryEngine.AUTO_UPDATE_INTERVAL_OPTIONS)
+        assertEquals(0, BerryEngine.normalizeAutoUpdateIntervalHours(0))
+        assertEquals(6, BerryEngine.normalizeAutoUpdateIntervalHours(6))
+        assertEquals(24, BerryEngine.normalizeAutoUpdateIntervalHours(99))
+        assertEquals("Выкл", BerryEngine.formatAutoUpdateIntervalLabel(0))
+        assertEquals("12 ч", BerryEngine.formatAutoUpdateIntervalLabel(12))
+
+        assertTrue(BerryEngine.isNewerVersion("v0.0.34-b1", "0.0.33"))
+        assertTrue(BerryEngine.isNewerVersion("v0.1.0", "0.0.33"))
+        assertFalse(BerryEngine.isNewerVersion("v0.0.33-b42", "0.0.33"))
+        assertFalse(BerryEngine.isNewerVersion("v0.0.32", "0.0.33"))
+        assertFalse(BerryEngine.isNewerVersion(null, "0.0.33"))
+
+        val now = 1_800_000_000_000L
+        assertFalse(BerryEngine.shouldAutoCheckUpdate(0, 0L, now))
+        assertTrue(BerryEngine.shouldAutoCheckUpdate(6, 0L, now))
+        assertFalse(BerryEngine.shouldAutoCheckUpdate(6, now - 5L * 3_600_000L, now))
+        assertTrue(BerryEngine.shouldAutoCheckUpdate(6, now - 6L * 3_600_000L, now))
+        assertFalse(BerryEngine.shouldAutoCheckUpdate(1, now + 10_000L, now))
+
+        assertEquals("никогда", BerryEngine.formatLastCheckedRelative(0L, now))
+        assertEquals("только что", BerryEngine.formatLastCheckedRelative(now - 20_000L, now))
+        assertEquals("15 мин назад", BerryEngine.formatLastCheckedRelative(now - 15L * 60_000L, now))
+        assertEquals("4 ч назад", BerryEngine.formatLastCheckedRelative(now - 4L * 3_600_000L, now))
+        assertEquals("2 дн назад", BerryEngine.formatLastCheckedRelative(now - 2L * 86_400_000L, now))
+    }
+
+    @Test
+    fun testPerAppLayoutMemoryHelpers() {
+        assertEquals("org.telegram.messenger", BerryEngine.normalizePackageName("  Org.Telegram.Messenger! "))
+        assertEquals("", BerryEngine.normalizePackageName("x"))
+
+        // Terminals / code editors -> EN
+        assertEquals("en", BerryEngine.inferDefaultAppLang("com.termux"))
+        assertEquals("en", BerryEngine.inferDefaultAppLang("com.server.auditor.ssh.client"))
+        assertEquals("en", BerryEngine.inferDefaultAppLang("com.foxdebug.acode"))
+
+        // Browsers (address bar doubles as search) & messengers -> RU
+        assertEquals("ru", BerryEngine.inferDefaultAppLang("com.android.chrome"))
+        assertEquals("ru", BerryEngine.inferDefaultAppLang("org.mozilla.firefox"))
+        assertEquals("ru", BerryEngine.inferDefaultAppLang("com.yandex.browser"))
+        assertEquals("ru", BerryEngine.inferDefaultAppLang("org.telegram.messenger"))
+        assertEquals("ru", BerryEngine.inferDefaultAppLang("com.radolyn.ayugram"))
+        assertEquals("ru", BerryEngine.inferDefaultAppLang("ru.max.messenger"))
+
+        // Boundary check for short tokens
+        assertNull(BerryEngine.inferDefaultAppLang("com.example.climax"))
+        assertNull(BerryEngine.inferDefaultAppLang("com.google.android.keep"))
+
+        val saved = listOf(
+            AppLayoutProfile(
+                packageName = "com.android.chrome",
+                isRussian = false,
+                layoutMode = "t9",
+                updatedAt = 1000L
+            )
+        )
+        val fromSaved = BerryEngine.resolvePerAppProfile(
+            packageName = "com.android.chrome",
+            profiles = saved,
+            enabled = true,
+            fallbackIsRussian = true,
+            fallbackLayoutMode = "qwerty"
+        )
+        assertEquals(false, fromSaved?.isRussian)
+        assertEquals("t9", fromSaved?.layoutMode)
+        assertEquals("saved", fromSaved?.source)
+
+        val browserUri = BerryEngine.resolvePerAppProfile(
+            packageName = "org.mozilla.fenix",
+            profiles = saved,
+            enabled = true,
+            fieldKind = "uri",
+            fallbackIsRussian = false,
+            fallbackLayoutMode = "qwerty"
+        )
+        assertEquals(true, browserUri?.isRussian)
+        assertEquals("heuristic", browserUri?.source)
+
+        assertNull(BerryEngine.resolvePerAppProfile("com.termux", saved, enabled = false))
+        assertNull(BerryEngine.resolvePerAppProfile("com.termux", saved, enabled = true, isIncognito = true))
+        assertNull(BerryEngine.resolvePerAppProfile("com.android.chrome", saved, enabled = true, fieldKind = "password"))
+        assertNull(BerryEngine.resolvePerAppProfile("com.android.chrome", saved, enabled = true, fieldKind = "otp"))
+    }
+
+    @Test
+    fun testExternalWordStoreLookup() {
+        val store = ExternalWordStore.fromSortedWords(
+            listOf("ёршик", "ёршика", "абакан", "привет", "приветствие", "яблоко", "привет")
+        )
+        assertEquals(6, store.size)
+        assertTrue(store.contains("ёршик"))
+        assertTrue(store.contains("ЁРШИКА"))
+        assertTrue(store.contains("абакан"))
+        assertTrue(store.contains("яблоко"))
+        assertFalse(store.contains("несуществующее"))
+        assertTrue(store.hasPrefix("прив"))
+        assertTrue(store.hasPrefix("ёрш"))
+        assertFalse(store.hasPrefix("ыыы"))
+        assertEquals(listOf("приветствие"), store.prefixMatches("привет", limit = 5, excludeExact = true))
+        assertEquals(listOf("ёршик", "ёршика"), store.prefixMatches("ёрш", limit = 5, excludeExact = false))
+    }
+
+    @Test
+    fun testSoundProfileHelpers() {
+        assertEquals(listOf("blackberry", "nokia", "soft", "mechanical"), BerryEngine.SOUND_PROFILE_IDS)
+        assertEquals("blackberry", BerryEngine.normalizeSoundProfile("unknown"))
+        assertEquals("nokia", BerryEngine.normalizeSoundProfile(" NOKIA "))
+        assertEquals("berry_click.wav", BerryEngine.soundWavFileName("blackberry", "standard"))
+        assertEquals("berry_tick.wav", BerryEngine.soundWavFileName("blackberry", "flick"))
+        assertEquals("berry_nokia_space.wav", BerryEngine.soundWavFileName("nokia", "space"))
+
+        BerryEngine.SOUND_PROFILE_IDS.forEach { profile ->
+            val std = BerryEngine.resolveSoundKeySpec(profile, "standard", specialKeyTones = true)
+            val space = BerryEngine.resolveSoundKeySpec(profile, "space", specialKeyTones = true)
+            val enter = BerryEngine.resolveSoundKeySpec(profile, "enter", specialKeyTones = true)
+            val bs = BerryEngine.resolveSoundKeySpec(profile, "backspace", specialKeyTones = true)
+            val flick = BerryEngine.resolveSoundKeySpec(profile, "flick", specialKeyTones = true)
+
+            assertTrue(space.baseFreq < std.baseFreq)
+            assertNotEquals(enter.baseFreq, std.baseFreq)
+            assertNotEquals(bs.baseFreq, std.baseFreq)
+            assertNotEquals(flick.baseFreq, std.baseFreq)
+
+            assertEquals(std, BerryEngine.resolveSoundKeySpec(profile, "space", specialKeyTones = false))
+            assertEquals(std, BerryEngine.resolveSoundKeySpec(profile, "enter", specialKeyTones = false))
+            assertEquals(std, BerryEngine.resolveSoundKeySpec(profile, "backspace", specialKeyTones = false))
+            assertEquals(flick, BerryEngine.resolveSoundKeySpec(profile, "flick", specialKeyTones = false))
+        }
+    }
+
+    @Test
+    fun testTouchCalibrationHelpers() {
+        assertEquals(-12f, BerryEngine.clampTouchOffset(-25f), 0.001f)
+        assertEquals(12f, BerryEngine.clampTouchOffset(25f), 0.001f)
+        assertEquals(3.5f, BerryEngine.clampTouchOffset(3.26f), 0.001f)
+
+        var state = TouchCalibrationState(0f, 0f, 0)
+        repeat(25) {
+            state = BerryEngine.applyTouchBiasSample(state, -4f, 5f, 36f, 46f)
+        }
+        assertTrue(state.offsetX < -2.5f)
+        assertTrue(state.offsetY > 3.2f)
+        val afterOutlier = BerryEngine.applyTouchBiasSample(state, 90f, -90f, 36f, 46f)
+        assertEquals(state, afterOutlier)
+
+        val guided = BerryEngine.computeGuidedCalibrationOffset(
+            listOf(-4f to 5f, -3.8f to 4.8f, -4.1f to 5.1f, -3.9f to 4.9f, -4f to 5f, 19f to -18f)
+        )
+        assertNotNull(guided)
+        assertEquals(-4f, guided!!.offsetX, 0.6f)
+        assertEquals(5f, guided.offsetY, 0.6f)
+
+        val centers = mapOf('f' to (100f to 100f), 'g' to (132f to 100f))
+        val sizes = mapOf('f' to (32f to 44f), 'g' to (32f to 44f))
+        val hit = BerryEngine.resolveCalibratedKeyChar(113f, 102f, centers, sizes, -6f, 2f, enabled = true, fallbackChar = 'f')
+        assertEquals('g', hit)
+        assertEquals('f', BerryEngine.resolveCalibratedKeyChar(113f, 102f, centers, sizes, -6f, 2f, enabled = false, fallbackChar = 'f'))
+        assertEquals("X -2.5 · Y +3.0 dp", BerryEngine.formatTouchBiasSummary(-2.5f, 3f, enabled = true))
+    }
 }
+
 
 

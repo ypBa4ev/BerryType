@@ -4,6 +4,15 @@ import {
   DEFAULT_GEMINI_MODEL,
   type GeminiModelId,
 } from './geminiModels';
+import {
+  DEFAULT_SOUND_PROFILE,
+  DEFAULT_SOUND_SPECIAL_KEY_TONES,
+  type SoundProfileId,
+} from './soundProfiles';
+import {
+  DEFAULT_TOUCH_CALIBRATION_AUTO,
+  DEFAULT_TOUCH_CALIBRATION_ENABLED,
+} from './touchCalibration';
 import { DEFAULT_CLIPBOARD_TTL_HOURS } from './clipboardHistory';
 
 export type OneHandedMode = 'off' | 'left' | 'right';
@@ -13,7 +22,7 @@ export type LandscapeCompactMode = 'auto' | 'on' | 'off';
 export type SplitLayoutMode = 'off' | 'auto' | 'on';
 export type KeySubLabelMode = 'both' | 'primary' | 'digits';
 export type PredictionMode = 'flick' | 'strip';
-export type { TranslatorPriority, GeminiModelId };
+export type { TranslatorPriority, GeminiModelId, SoundProfileId };
 
 export interface KeyboardSettings {
   // 1. Прогнозирование и исправление (выделенные пункты)
@@ -25,15 +34,23 @@ export interface KeyboardSettings {
   suggestContactNames: boolean;
   xt9Enabled: boolean;
   predictionMode: PredictionMode; // 'flick' = свайп от буквы, 'strip' = панель под быстрыми режимами (GBoard)
+  perAppMemoryEnabled: boolean; // Память языка и режима (QWERTY/T9) по packageName приложения
 
   // 2. Обратная связь по нажатию клавиш
   hapticEnabled: boolean;
   hapticFeedbackEnabled: boolean; // Haptic-вибросигнал (короткий тактильный отклик)
   hapticDurationMs: number; // 0 = системное по умолчанию (12 мс)
   soundVolume: number; // 1..10 (по умолчанию 8)
+  soundProfile: SoundProfileId; // 'blackberry' | 'nokia' | 'soft' | 'mechanical'
+  soundSpecialKeyTones: boolean; // Отдельный тон для пробела, Enter и Backspace
   keyMagnification: boolean;
   popupDismissDelayMs: number; // 0 = по умолчанию, 60, 120, 200
   longPressDelayMs: number; // 200..700 мс (по умолчанию 380 мс)
+  touchCalibrationEnabled: boolean; // Локальная микро-поправка хитбоксов (без отправки данных)
+  touchCalibrationAuto: boolean; // Автокалибровка смещения по обычным касаниям
+  touchOffsetX: number; // -12..+12 px/dp (смещение пальца по горизонтали)
+  touchOffsetY: number; // -12..+12 px/dp (смещение пальца по вертикали)
+  touchCalibrationSamples: number; // Кол-во локальных касаний в выборке
 
   // 3. Расширения, ряд цифр, одной рукой и свайпы
   showQuickModesBar: boolean;
@@ -89,13 +106,21 @@ export const DEFAULT_KEYBOARD_SETTINGS: KeyboardSettings = {
   suggestContactNames: true,
   xt9Enabled: true,
   predictionMode: 'flick',
+  perAppMemoryEnabled: true,
   hapticEnabled: true,
   hapticFeedbackEnabled: true,
   hapticDurationMs: 0,
   soundVolume: 8,
+  soundProfile: DEFAULT_SOUND_PROFILE,
+  soundSpecialKeyTones: DEFAULT_SOUND_SPECIAL_KEY_TONES,
   keyMagnification: true,
   popupDismissDelayMs: 0,
   longPressDelayMs: 380,
+  touchCalibrationEnabled: DEFAULT_TOUCH_CALIBRATION_ENABLED,
+  touchCalibrationAuto: DEFAULT_TOUCH_CALIBRATION_AUTO,
+  touchOffsetX: 0,
+  touchOffsetY: 0,
+  touchCalibrationSamples: 0,
   showQuickModesBar: true,
   swipeExtensionsEnabled: true,
   numberRowEnabled: false,

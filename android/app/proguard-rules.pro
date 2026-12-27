@@ -2,6 +2,7 @@
 -keep class dev.berrytype.ime.BerryImeService { *; }
 -keep class dev.berrytype.ime.MainActivity { *; }
 -keep class dev.berrytype.ime.BuildConfig { *; }
+-keep class dev.berrytype.ime.BerryUpdateWorker { *; }
 -keep class androidx.core.content.FileProvider { *; }
 
 # Preserve Kotlin enums used in settings and IME state

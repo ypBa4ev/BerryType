@@ -9,7 +9,12 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStream
+import java.io.InputStreamReader
 import java.security.KeyStore
+import java.util.PriorityQueue
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -59,9 +64,16 @@ data class BerrySettings(
     val hapticDurationMs: Int = 0, // 0 = системное по умолчанию
     val soundEnabled: Boolean = true,
     val soundVolume: Int = 8, // 1..10
+    val soundProfile: String = "blackberry", // "blackberry" | "nokia" | "soft" | "mechanical"
+    val soundSpecialKeyTones: Boolean = true,
     val keyMagnification: Boolean = true,
     val popupDismissDelayMs: Int = 0,
     val longPressDelayMs: Int = 380, // 200..700 мс
+    val touchCalibrationEnabled: Boolean = true,
+    val touchCalibrationAuto: Boolean = true,
+    val touchOffsetX: Float = 0f, // -12..+12 dp
+    val touchOffsetY: Float = 0f, // -12..+12 dp
+    val touchCalibrationSamples: Int = 0,
 
     // 3. Расширения клавиатуры
     val showQuickModesBar: Boolean = true,
@@ -73,6 +85,8 @@ data class BerrySettings(
 
     // 4. Обновления из GitHub
     val githubRepo: String = "ypBa4ev/BerryType",
+    val autoUpdateIntervalHours: Int = 24, // 0 = выкл, 1, 6, 12, 24
+    val autoUpdateWifiOnly: Boolean = true,
 
     // 5. ИИ-предиктивный ввод (Gemini), XT9 и голосовой ввод
     val aiEnabled: Boolean = true,
@@ -83,6 +97,7 @@ data class BerrySettings(
     val voiceMode: String = "smart", // "smart" | "gemini_audio"
     val xt9Enabled: Boolean = true,
     val predictionMode: String = "flick", // "flick" | "strip"
+    val perAppMemoryEnabled: Boolean = true,
     val textShortcutsEnabled: Boolean = true,
     val glideTypingEnabled: Boolean = true,
     val translatorEnabled: Boolean = true,
@@ -121,7 +136,9 @@ data class ExternalDictionary(
     val lang: String, // "ru" | "en" | "all"
     val enabled: Boolean,
     val words: List<String>,
-    val sourceType: String // "file" | "url" | "custom" | "pack"
+    val sourceType: String, // "file" | "url" | "custom" | "pack"
+    val wordCount: Int = words.size,
+    val isFileBacked: Boolean = false
 )
 
 data class ClipboardEntry(
@@ -329,9 +346,16 @@ object BerryPrefs {
             hapticDurationMs = p.getInt("haptic_duration_ms", 0),
             soundEnabled = p.getBoolean("sound_enabled", true),
             soundVolume = p.getInt("sound_volume", 8).coerceIn(1, 10),
+            soundProfile = BerryEngine.normalizeSoundProfile(p.getString("sound_profile", "blackberry")),
+            soundSpecialKeyTones = p.getBoolean("sound_special_key_tones", true),
             keyMagnification = p.getBoolean("key_magnification", true),
             popupDismissDelayMs = p.getInt("popup_dismiss_delay_ms", 0),
             longPressDelayMs = p.getInt("long_press_delay_ms", 380).coerceIn(200, 700),
+            touchCalibrationEnabled = p.getBoolean("touch_calibration_enabled", true),
+            touchCalibrationAuto = p.getBoolean("touch_calibration_auto", true),
+            touchOffsetX = BerryEngine.clampTouchOffset(p.getFloat("touch_offset_x", 0f)),
+            touchOffsetY = BerryEngine.clampTouchOffset(p.getFloat("touch_offset_y", 0f)),
+            touchCalibrationSamples = BerryEngine.clampTouchCalibrationSamples(p.getInt("touch_calibration_samples", 0)),
             showQuickModesBar = p.getBoolean("show_quick_modes_bar", true),
             swipeExtensionsEnabled = p.getBoolean("swipe_extensions_enabled", true),
             numberRowEnabled = p.getBoolean("number_row_enabled", false),
@@ -339,6 +363,10 @@ object BerryPrefs {
             swipeSensitivity = p.getString("swipe_sensitivity", "medium")?.takeIf { it == "low" || it == "high" } ?: "medium",
             keyboardLayoutMode = p.getString("keyboard_layout_mode", "qwerty")?.takeIf { it == "t9" } ?: "qwerty",
             githubRepo = p.getString("github_repo", null)?.takeIf { it.isNotBlank() } ?: "ypBa4ev/BerryType",
+            autoUpdateIntervalHours = BerryEngine.normalizeAutoUpdateIntervalHours(
+                p.getInt("auto_update_interval_hours", BerryEngine.DEFAULT_AUTO_UPDATE_INTERVAL_HOURS)
+            ),
+            autoUpdateWifiOnly = p.getBoolean("auto_update_wifi_only", true),
             aiEnabled = p.getBoolean("ai_enabled", true),
             aiTone = p.getString("ai_tone", "casual") ?: "casual",
             aiModel = BerryEngine.normalizeGeminiModelId(p.getString("ai_model", BerryEngine.DEFAULT_GEMINI_MODEL)),
@@ -367,6 +395,7 @@ object BerryPrefs {
             keySubLabelFontPercent = p.getInt("key_sub_label_font_percent", 100).coerceIn(70, 140),
             keySubLabelMode = p.getString("key_sub_label_mode", "both")?.takeIf { it == "primary" || it == "digits" } ?: "both",
             predictionMode = p.getString("prediction_mode", "flick")?.takeIf { it == "strip" } ?: "flick",
+            perAppMemoryEnabled = p.getBoolean("per_app_memory_enabled", true),
             keyFontBold = p.getBoolean("key_font_bold", false),
             customAccentHex = BerryEngine.normalizeAccentHex(p.getString("custom_accent_hex", "") ?: "") ?: ""
         )
@@ -392,9 +421,16 @@ object BerryPrefs {
             .putInt("haptic_duration_ms", s.hapticDurationMs)
             .putBoolean("sound_enabled", s.soundEnabled)
             .putInt("sound_volume", s.soundVolume.coerceIn(1, 10))
+            .putString("sound_profile", BerryEngine.normalizeSoundProfile(s.soundProfile))
+            .putBoolean("sound_special_key_tones", s.soundSpecialKeyTones)
             .putBoolean("key_magnification", s.keyMagnification)
             .putInt("popup_dismiss_delay_ms", s.popupDismissDelayMs)
             .putInt("long_press_delay_ms", s.longPressDelayMs.coerceIn(200, 700))
+            .putBoolean("touch_calibration_enabled", s.touchCalibrationEnabled)
+            .putBoolean("touch_calibration_auto", s.touchCalibrationAuto)
+            .putFloat("touch_offset_x", BerryEngine.clampTouchOffset(s.touchOffsetX))
+            .putFloat("touch_offset_y", BerryEngine.clampTouchOffset(s.touchOffsetY))
+            .putInt("touch_calibration_samples", BerryEngine.clampTouchCalibrationSamples(s.touchCalibrationSamples))
             .putBoolean("show_quick_modes_bar", s.showQuickModesBar)
             .putBoolean("swipe_extensions_enabled", s.swipeExtensionsEnabled)
             .putBoolean("number_row_enabled", s.numberRowEnabled)
@@ -402,6 +438,8 @@ object BerryPrefs {
             .putString("swipe_sensitivity", if (s.swipeSensitivity == "low" || s.swipeSensitivity == "high") s.swipeSensitivity else "medium")
             .putString("keyboard_layout_mode", if (s.keyboardLayoutMode == "t9") "t9" else "qwerty")
             .putString("github_repo", s.githubRepo.trim())
+            .putInt("auto_update_interval_hours", BerryEngine.normalizeAutoUpdateIntervalHours(s.autoUpdateIntervalHours))
+            .putBoolean("auto_update_wifi_only", s.autoUpdateWifiOnly)
             .putBoolean("ai_enabled", s.aiEnabled)
             .putString("ai_tone", s.aiTone)
             .putString("ai_model", BerryEngine.normalizeGeminiModelId(s.aiModel))
@@ -429,6 +467,7 @@ object BerryPrefs {
             .putInt("key_sub_label_font_percent", s.keySubLabelFontPercent.coerceIn(70, 140))
             .putString("key_sub_label_mode", if (s.keySubLabelMode == "primary" || s.keySubLabelMode == "digits") s.keySubLabelMode else "both")
             .putString("prediction_mode", if (s.predictionMode == "strip") "strip" else "flick")
+            .putBoolean("per_app_memory_enabled", s.perAppMemoryEnabled)
             .putBoolean("key_font_bold", s.keyFontBold)
             .putString("custom_accent_hex", BerryEngine.normalizeAccentHex(s.customAccentHex) ?: "")
         writeGeminiApiKey(p, s.geminiApiKey, editor)
@@ -441,6 +480,55 @@ object BerryPrefs {
             "multitap", "numpad" -> raw
             else -> "t9"
         }
+    }
+
+    data class CachedUpdateState(
+        val lastCheckedAtMs: Long = 0L,
+        val latestTag: String? = null,
+        val latestApkUrl: String? = null,
+        val latestReleaseNotes: List<String> = emptyList()
+    )
+
+    fun loadCachedUpdateState(context: Context): CachedUpdateState {
+        val p = prefs(context)
+        val notesRaw = p.getString("update_cached_notes", null)
+        val notes = if (notesRaw.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching {
+                val arr = JSONArray(notesRaw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val item = arr.optString(i, "").trim()
+                        if (item.isNotEmpty()) add(item)
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+        return CachedUpdateState(
+            lastCheckedAtMs = p.getLong("update_last_checked_at", 0L).coerceAtLeast(0L),
+            latestTag = p.getString("update_cached_tag", null)?.takeIf { it.isNotBlank() },
+            latestApkUrl = p.getString("update_cached_apk_url", null)?.takeIf { it.isNotBlank() },
+            latestReleaseNotes = notes
+        )
+    }
+
+    fun saveCachedUpdateState(
+        context: Context,
+        lastCheckedAtMs: Long,
+        latestTag: String?,
+        latestApkUrl: String?,
+        latestReleaseNotes: List<String>
+    ) {
+        val notesJson = JSONArray().apply {
+            latestReleaseNotes.take(12).forEach { put(it) }
+        }.toString()
+        prefs(context).edit()
+            .putLong("update_last_checked_at", lastCheckedAtMs.coerceAtLeast(0L))
+            .putString("update_cached_tag", latestTag?.trim().orEmpty())
+            .putString("update_cached_apk_url", latestApkUrl?.trim().orEmpty())
+            .putString("update_cached_notes", notesJson)
+            .apply()
     }
 
     fun saveT9InputMode(context: Context, mode: String) {
@@ -617,14 +705,39 @@ object BerryPrefs {
         return cleaned
     }
 
-    fun parseDictionaryText(rawText: String, fileName: String = ""): List<String> {
+    const val MAX_EXTERNAL_DICT_WORDS = 2_000_000
+    const val MAX_INLINE_EXTERNAL_DICT_WORDS = 5_000
+    const val MAX_BACKUP_DICT_WORDS = 50_000
+    private const val EXTERNAL_SORT_CHUNK_SIZE = 150_000
+    private const val PREF_EXTERNAL_DICTS_VERSION = "external_dicts_version"
+
+    private fun safeDictFileName(id: String): String {
+        val cleaned = id.trim().replace(Regex("[^a-zA-Z0-9_-]+"), "_").take(80)
+        return (cleaned.ifEmpty { "dict" }) + ".txt"
+    }
+
+    private fun externalDictsDir(context: Context): File =
+        File(context.filesDir, "external_dicts").apply { mkdirs() }
+
+    private fun externalDictFile(context: Context, id: String): File =
+        File(externalDictsDir(context), safeDictFileName(id))
+
+    fun loadExternalDictsVersion(context: Context): Long =
+        prefs(context).getLong(PREF_EXTERNAL_DICTS_VERSION, 0L)
+
+    fun parseDictionaryText(
+        rawText: String,
+        fileName: String = "",
+        maxWords: Int = MAX_EXTERNAL_DICT_WORDS
+    ): List<String> {
         val trimmed = rawText.replace("\uFEFF", "").trim()
         if (trimmed.isEmpty()) return emptyList()
+        val cap = maxWords.coerceAtLeast(1)
         val lowerName = fileName.lowercase()
         val seen = LinkedHashSet<String>()
 
         fun pushToken(token: String) {
-            if (seen.size >= 5000) return
+            if (seen.size >= cap) return
             normalizeDictionaryWord(token)?.let { seen.add(it) }
         }
 
@@ -666,6 +779,7 @@ object BerryPrefs {
         val isTabular = lowerName.endsWith(".csv") || lowerName.endsWith(".tsv")
 
         for ((idx, rawLine) in lines.withIndex()) {
+            if (seen.size >= cap) break
             val line = rawLine.trim()
             if (line.isEmpty()) continue
             if (idx == 0 && line.all { it.isDigit() }) continue
@@ -689,6 +803,236 @@ object BerryPrefs {
             }
         }
         return seen.toList()
+    }
+
+    private fun writeSortedUniqueChunk(chunk: MutableList<String>, cacheDir: File, index: Int): File {
+        chunk.sort()
+        val chunkFile = File(cacheDir, "berry_dict_chunk_${System.nanoTime()}_$index.tmp")
+        chunkFile.bufferedWriter(Charsets.UTF_8).use { writer ->
+            var prev = ""
+            for (w in chunk) {
+                if (w != prev) {
+                    writer.write(w)
+                    writer.newLine()
+                    prev = w
+                }
+            }
+        }
+        chunk.clear()
+        return chunkFile
+    }
+
+    private fun mergeSortedFiles(inputs: List<File>, output: File, maxWords: Int = MAX_EXTERNAL_DICT_WORDS): Int {
+        data class Cursor(val word: String, val reader: BufferedReader)
+        val readers = mutableListOf<BufferedReader>()
+        val pq = PriorityQueue<Cursor>(compareBy { it.word })
+        var written = 0
+        try {
+            for (f in inputs) {
+                if (!f.exists()) continue
+                val r = f.bufferedReader(Charsets.UTF_8)
+                readers.add(r)
+                val first = r.readLine()
+                if (!first.isNullOrEmpty()) pq.add(Cursor(first, r))
+            }
+            output.parentFile?.mkdirs()
+            val tmpOut = File(output.parentFile, output.name + ".tmp")
+            tmpOut.bufferedWriter(Charsets.UTF_8).use { writer ->
+                var last = ""
+                while (pq.isNotEmpty() && written < maxWords) {
+                    val cur = pq.poll() ?: break
+                    if (cur.word != last) {
+                        writer.write(cur.word)
+                        writer.newLine()
+                        last = cur.word
+                        written++
+                    }
+                    val next = cur.reader.readLine()
+                    if (!next.isNullOrEmpty()) {
+                        pq.add(Cursor(next, cur.reader))
+                    }
+                }
+            }
+            if (output.exists()) output.delete()
+            tmpOut.renameTo(output)
+        } finally {
+            for (r in readers) {
+                runCatching { r.close() }
+            }
+        }
+        return written
+    }
+
+    /**
+     * Streams a dictionary file of arbitrary size (100k - 2M+ words) without loading it
+     * into SharedPreferences or risking OOM. Uses chunked external merge-sort so peak
+     * RAM stays low even for 30+ MB word lists.
+     */
+    fun importExternalDictionaryFromStream(
+        context: Context,
+        inputStream: InputStream,
+        fileName: String,
+        dictId: String,
+        title: String,
+        langOverride: String? = null,
+        sourceType: String = "file",
+        maxWords: Int = MAX_EXTERNAL_DICT_WORDS
+    ): Pair<ExternalDictionary?, String> {
+        val lowerName = fileName.lowercase()
+        val cap = maxWords.coerceAtLeast(1)
+
+        // JSON requires parsing the whole document
+        if (lowerName.endsWith(".json")) {
+            val raw = inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val parsed = parseDictionaryText(raw, fileName, cap)
+            if (parsed.isEmpty()) {
+                return null to "В файле «$fileName» не найдено подходящих слов"
+            }
+            val lang = langOverride ?: detectDictionaryLanguage(parsed)
+            return if (parsed.size <= MAX_INLINE_EXTERNAL_DICT_WORDS) {
+                ExternalDictionary(
+                    id = dictId,
+                    name = title,
+                    lang = lang,
+                    enabled = true,
+                    words = parsed,
+                    sourceType = sourceType,
+                    wordCount = parsed.size,
+                    isFileBacked = false
+                ) to "Добавлен словарь «$title» (${parsed.size} слов)"
+            } else {
+                val outFile = externalDictFile(context, dictId)
+                val sorted = parsed.sorted()
+                outFile.bufferedWriter(Charsets.UTF_8).use { writer ->
+                    for (w in sorted) {
+                        writer.write(w)
+                        writer.newLine()
+                    }
+                }
+                ExternalDictionary(
+                    id = dictId,
+                    name = title,
+                    lang = lang,
+                    enabled = true,
+                    words = emptyList(),
+                    sourceType = sourceType,
+                    wordCount = sorted.size,
+                    isFileBacked = true
+                ) to "Добавлен словарь «$title» (${sorted.size} слов)"
+            }
+        }
+
+        val tempChunks = mutableListOf<File>()
+        val sampleWords = ArrayList<String>(120)
+        val chunk = ArrayList<String>(EXTERNAL_SORT_CHUNK_SIZE)
+        val isDic = lowerName.endsWith(".dic")
+        val isTabular = lowerName.endsWith(".csv") || lowerName.endsWith(".tsv")
+        val wsRegex = Regex("\\s+")
+        val tabRegex = Regex("[\t,;]+")
+        val plainSplitRegex = Regex("[\\s,;|\t]+")
+
+        try {
+            var lineIdx = 0
+            var totalAccepted = 0
+            var detectDicHeader = false
+            BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8), 32 * 1024).use { reader ->
+                while (totalAccepted < cap * 2) {
+                    val rawLine = reader.readLine() ?: break
+                    val line = (if (lineIdx == 0) rawLine.replace("\uFEFF", "") else rawLine).trim()
+                    if (line.isEmpty()) {
+                        lineIdx++
+                        continue
+                    }
+                    if (lineIdx == 0 && line.all { it.isDigit() }) {
+                        detectDicHeader = true
+                        lineIdx++
+                        continue
+                    }
+                    if (line.startsWith("#") || line.startsWith("//")) {
+                        lineIdx++
+                        continue
+                    }
+
+                    fun acceptRaw(token: String) {
+                        val norm = normalizeDictionaryWord(token) ?: return
+                        if (sampleWords.size < 120) sampleWords.add(norm)
+                        chunk.add(norm)
+                        totalAccepted++
+                        if (chunk.size >= EXTERNAL_SORT_CHUNK_SIZE) {
+                            tempChunks.add(writeSortedUniqueChunk(chunk, context.cacheDir, tempChunks.size))
+                        }
+                    }
+
+                    when {
+                        isDic || (detectDicHeader && line.contains('/')) -> {
+                            val primary = line.split(wsRegex).firstOrNull()?.substringBefore('/') ?: ""
+                            acceptRaw(primary)
+                        }
+                        isTabular -> {
+                            val cells = line.split(tabRegex)
+                            val first = cells.firstOrNull()?.trim { it == '"' || it == ' ' || it.code == 39 } ?: ""
+                            if (lineIdx == 0 && first.lowercase() in listOf("word", "words", "term", "слово", "слова")) {
+                                lineIdx++
+                                continue
+                            }
+                            for (cell in cells) {
+                                acceptRaw(cell.trim { it == '"' || it == ' ' || it.code == 39 })
+                            }
+                        }
+                        else -> {
+                            for (token in line.split(plainSplitRegex)) {
+                                acceptRaw(token)
+                            }
+                        }
+                    }
+                    lineIdx++
+                }
+            }
+
+            if (chunk.isNotEmpty()) {
+                tempChunks.add(writeSortedUniqueChunk(chunk, context.cacheDir, tempChunks.size))
+            }
+            if (tempChunks.isEmpty()) {
+                return null to "В файле «$fileName» не найдено подходящих слов"
+            }
+
+            val outFile = externalDictFile(context, dictId)
+            val uniqueCount = mergeSortedFiles(tempChunks, outFile, cap)
+            if (uniqueCount == 0) {
+                outFile.delete()
+                return null to "В файле «$fileName» не найдено подходящих слов"
+            }
+            val lang = langOverride ?: detectDictionaryLanguage(sampleWords)
+            return if (uniqueCount <= MAX_INLINE_EXTERNAL_DICT_WORDS) {
+                val words = outFile.bufferedReader(Charsets.UTF_8).useLines { it.filter { w -> w.isNotEmpty() }.toList() }
+                outFile.delete()
+                ExternalDictionary(
+                    id = dictId,
+                    name = title,
+                    lang = lang,
+                    enabled = true,
+                    words = words,
+                    sourceType = sourceType,
+                    wordCount = words.size,
+                    isFileBacked = false
+                ) to "Добавлен словарь «$title» (${words.size} слов)"
+            } else {
+                ExternalDictionary(
+                    id = dictId,
+                    name = title,
+                    lang = lang,
+                    enabled = true,
+                    words = emptyList(),
+                    sourceType = sourceType,
+                    wordCount = uniqueCount,
+                    isFileBacked = true
+                ) to "Добавлен словарь «$title» ($uniqueCount слов)"
+            }
+        } finally {
+            for (f in tempChunks) {
+                runCatching { f.delete() }
+            }
+        }
     }
 
     fun detectDictionaryLanguage(words: List<String>): String {
@@ -768,20 +1112,32 @@ object BerryPrefs {
             val list = mutableListOf<ExternalDictionary>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val wordsArr = obj.optJSONArray("words") ?: JSONArray()
+                val id = obj.optString("id")
+                val isFileBacked = obj.optBoolean("isFileBacked", false)
+                val wordsArr = obj.optJSONArray("words")
                 val words = mutableListOf<String>()
-                for (j in 0 until wordsArr.length()) {
-                    val w = wordsArr.optString(j)
-                    if (w.isNotBlank()) words.add(w)
+                if (!isFileBacked && wordsArr != null) {
+                    for (j in 0 until wordsArr.length()) {
+                        val w = wordsArr.optString(j)
+                        if (w.isNotBlank()) words.add(w)
+                    }
                 }
+                val count = if (obj.has("wordCount")) {
+                    obj.optInt("wordCount", words.size).coerceAtLeast(0)
+                } else {
+                    words.size
+                }
+                val safeCount = if (isFileBacked && !externalDictFile(context, id).exists()) 0 else count
                 list.add(
                     ExternalDictionary(
-                        id = obj.optString("id"),
+                        id = id,
                         name = obj.optString("name"),
                         lang = obj.optString("lang", "all"),
                         enabled = obj.optBoolean("enabled", true),
                         words = words,
-                        sourceType = obj.optString("sourceType", "custom")
+                        sourceType = obj.optString("sourceType", "custom"),
+                        wordCount = safeCount,
+                        isFileBacked = isFileBacked
                     )
                 )
             }
@@ -793,31 +1149,109 @@ object BerryPrefs {
 
     fun saveExternalDictionaries(context: Context, dicts: List<ExternalDictionary>) {
         val arr = JSONArray()
+        val keepFiles = HashSet<String>()
         for (dict in dicts) {
+            var isFile = dict.isFileBacked
+            var wordsToWrite = dict.words
+            var count = dict.wordCount
+            if (!isFile && dict.words.size > MAX_INLINE_EXTERNAL_DICT_WORDS) {
+                val f = externalDictFile(context, dict.id)
+                val sorted = dict.words.mapNotNull { normalizeDictionaryWord(it) }.distinct().sorted()
+                f.bufferedWriter(Charsets.UTF_8).use { writer ->
+                    for (w in sorted) {
+                        writer.write(w)
+                        writer.newLine()
+                    }
+                }
+                isFile = true
+                wordsToWrite = emptyList()
+                count = sorted.size
+            }
+            if (isFile) {
+                keepFiles.add(safeDictFileName(dict.id))
+            }
             val obj = JSONObject().apply {
                 put("id", dict.id)
                 put("name", dict.name)
                 put("lang", dict.lang)
                 put("enabled", dict.enabled)
                 put("sourceType", dict.sourceType)
-                put("words", JSONArray(dict.words))
+                put("wordCount", count)
+                put("isFileBacked", isFile)
+                put("words", if (isFile) JSONArray() else JSONArray(wordsToWrite))
             }
             arr.put(obj)
         }
-        prefs(context).edit().putString("external_dictionaries_json", arr.toString()).apply()
+        // Clean up orphaned dictionary files
+        externalDictsDir(context).listFiles()?.forEach { file ->
+            if (file.isFile && file.name.endsWith(".txt") && !keepFiles.contains(file.name)) {
+                runCatching { file.delete() }
+            }
+        }
+        val nextVer = loadExternalDictsVersion(context) + 1L
+        prefs(context).edit()
+            .putString("external_dictionaries_json", arr.toString())
+            .putLong(PREF_EXTERNAL_DICTS_VERSION, nextVer)
+            .apply()
+    }
+
+    fun searchExternalDictionaryWords(
+        context: Context,
+        dictId: String,
+        query: String,
+        limit: Int = 30
+    ): List<String> {
+        val file = externalDictFile(context, dictId)
+        if (!file.exists()) return emptyList()
+        val needle = query.trim().lowercase()
+        val out = ArrayList<String>(limit)
+        return runCatching {
+            file.bufferedReader(Charsets.UTF_8).useLines { lines ->
+                for (line in lines) {
+                    if (line.isEmpty()) continue
+                    if (needle.isEmpty() || line.contains(needle, ignoreCase = true)) {
+                        out.add(line)
+                        if (out.size >= limit) break
+                    }
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
     }
 
     fun loadActiveExternalWords(context: Context, isRussian: Boolean): List<String> {
         val targetLang = if (isRussian) "ru" else "en"
         val seen = LinkedHashSet<String>()
         for (dict in loadExternalDictionaries(context)) {
-            if (!dict.enabled) continue
+            if (!dict.enabled || dict.isFileBacked) continue
             if (dict.lang != "all" && dict.lang != targetLang) continue
             for (w in dict.words) {
                 normalizeDictionaryWord(w)?.let { seen.add(it) }
             }
         }
         return seen.toList()
+    }
+
+    fun loadActiveExternalWordStore(context: Context, isRussian: Boolean): ExternalWordStore? {
+        val targetLang = if (isRussian) "ru" else "en"
+        val files = loadExternalDictionaries(context)
+            .filter { it.enabled && it.isFileBacked && (it.lang == "all" || it.lang == targetLang) }
+            .map { externalDictFile(context, it.id) }
+            .filter { it.exists() && it.length() > 0L }
+        if (files.isEmpty()) return null
+        return runCatching {
+            if (files.size == 1) {
+                ExternalWordStore.fromSortedBytes(files[0].readBytes())
+            } else {
+                val mergedTmp = File(context.cacheDir, "berry_ext_merged_${targetLang}.tmp")
+                try {
+                    mergeSortedFiles(files, mergedTmp, MAX_EXTERNAL_DICT_WORDS * 2)
+                    ExternalWordStore.fromSortedBytes(mergedTmp.readBytes())
+                } finally {
+                    runCatching { mergedTmp.delete() }
+                }
+            }
+        }.getOrNull()
     }
 
     fun loadQuickPhrases(context: Context, isRussian: Boolean): List<String> {
@@ -1135,9 +1569,16 @@ object BerryPrefs {
             put("hapticDurationMs", s.hapticDurationMs)
             put("soundEnabled", s.soundEnabled)
             put("soundVolume", s.soundVolume.coerceIn(1, 10))
+            put("soundProfile", BerryEngine.normalizeSoundProfile(s.soundProfile))
+            put("soundSpecialKeyTones", s.soundSpecialKeyTones)
             put("keyMagnification", s.keyMagnification)
             put("popupDismissDelayMs", s.popupDismissDelayMs)
             put("longPressDelayMs", s.longPressDelayMs.coerceIn(200, 700))
+            put("touchCalibrationEnabled", s.touchCalibrationEnabled)
+            put("touchCalibrationAuto", s.touchCalibrationAuto)
+            put("touchOffsetX", BerryEngine.clampTouchOffset(s.touchOffsetX).toDouble())
+            put("touchOffsetY", BerryEngine.clampTouchOffset(s.touchOffsetY).toDouble())
+            put("touchCalibrationSamples", BerryEngine.clampTouchCalibrationSamples(s.touchCalibrationSamples))
             put("showQuickModesBar", s.showQuickModesBar)
             put("swipeExtensionsEnabled", s.swipeExtensionsEnabled)
             put("numberRowEnabled", s.numberRowEnabled)
@@ -1165,6 +1606,7 @@ object BerryPrefs {
             put("keySubLabelFontPercent", s.keySubLabelFontPercent.coerceIn(70, 140))
             put("keySubLabelMode", if (s.keySubLabelMode == "primary" || s.keySubLabelMode == "digits") s.keySubLabelMode else "both")
             put("predictionMode", if (s.predictionMode == "strip") "strip" else "flick")
+            put("perAppMemoryEnabled", s.perAppMemoryEnabled)
             put("keyFontBold", s.keyFontBold)
             put("customAccentHex", BerryEngine.normalizeAccentHex(s.customAccentHex) ?: "")
             put("physicalEmulation", s.physicalEmulation)
@@ -1179,6 +1621,8 @@ object BerryPrefs {
             put("aiAutoFallback", s.aiAutoFallback)
             put("voiceMode", s.voiceMode)
             put("githubRepo", s.githubRepo)
+            put("autoUpdateIntervalHours", BerryEngine.normalizeAutoUpdateIntervalHours(s.autoUpdateIntervalHours))
+            put("autoUpdateWifiOnly", s.autoUpdateWifiOnly)
         }
         val words = loadLearnedWords(context)
         val blocked = loadBlockedWords(context)
@@ -1195,7 +1639,12 @@ object BerryPrefs {
         }
         val dicts = loadExternalDictionaries(context)
         val dictsArr = JSONArray()
+        var skippedLargeDicts = 0
         for (dict in dicts) {
+            if (dict.isFileBacked || dict.words.size > MAX_BACKUP_DICT_WORDS) {
+                skippedLargeDicts++
+                continue
+            }
             dictsArr.put(JSONObject().apply {
                 put("id", dict.id)
                 put("name", dict.name)
@@ -1237,7 +1686,8 @@ object BerryPrefs {
             put("quickPhrases", phrasesObj)
             put("pinnedClipboard", JSONArray(pinned))
         }
-        val summary = "Сохранено: слов ${words.size}, биграмм $bigramTotal, словарей ${dicts.size}, сокращений ${shortcuts.size}, шаблонов ${pinned.size}."
+        val skippedNote = if (skippedLargeDicts > 0) " (пропущено больших словарей: $skippedLargeDicts)" else ""
+        val summary = "Сохранено: слов ${words.size}, биграмм $bigramTotal, словарей ${dictsArr.length()}, сокращений ${shortcuts.size}, шаблонов ${pinned.size}$skippedNote."
         return root.toString(2) to summary
     }
 
@@ -1301,9 +1751,16 @@ object BerryPrefs {
                 hapticDurationMs = optIntSafe("hapticDurationMs", curS.hapticDurationMs).coerceIn(0, 150),
                 soundEnabled = optBool("soundEnabled", curS.soundEnabled),
                 soundVolume = optIntSafe("soundVolume", curS.soundVolume).coerceIn(1, 10),
+                soundProfile = if (sObj.has("soundProfile") && !sObj.isNull("soundProfile")) BerryEngine.normalizeSoundProfile(sObj.optString("soundProfile", curS.soundProfile)) else curS.soundProfile,
+                soundSpecialKeyTones = optBool("soundSpecialKeyTones", curS.soundSpecialKeyTones),
                 keyMagnification = optBool("keyMagnification", curS.keyMagnification),
                 popupDismissDelayMs = optIntSafe("popupDismissDelayMs", curS.popupDismissDelayMs).coerceIn(0, 500),
                 longPressDelayMs = optIntSafe("longPressDelayMs", curS.longPressDelayMs).coerceIn(200, 700),
+                touchCalibrationEnabled = optBool("touchCalibrationEnabled", curS.touchCalibrationEnabled),
+                touchCalibrationAuto = optBool("touchCalibrationAuto", curS.touchCalibrationAuto),
+                touchOffsetX = if (sObj.has("touchOffsetX") && !sObj.isNull("touchOffsetX")) BerryEngine.clampTouchOffset(sObj.optDouble("touchOffsetX", curS.touchOffsetX.toDouble()).toFloat()) else curS.touchOffsetX,
+                touchOffsetY = if (sObj.has("touchOffsetY") && !sObj.isNull("touchOffsetY")) BerryEngine.clampTouchOffset(sObj.optDouble("touchOffsetY", curS.touchOffsetY.toDouble()).toFloat()) else curS.touchOffsetY,
+                touchCalibrationSamples = if (sObj.has("touchCalibrationSamples") && !sObj.isNull("touchCalibrationSamples")) BerryEngine.clampTouchCalibrationSamples(optIntSafe("touchCalibrationSamples", curS.touchCalibrationSamples)) else curS.touchCalibrationSamples,
                 showQuickModesBar = optBool("showQuickModesBar", curS.showQuickModesBar),
                 swipeExtensionsEnabled = optBool("swipeExtensionsEnabled", curS.swipeExtensionsEnabled),
                 numberRowEnabled = optBool("numberRowEnabled", curS.numberRowEnabled),
@@ -1311,6 +1768,8 @@ object BerryPrefs {
                 swipeSensitivity = if (sensStr == "low" || sensStr == "medium" || sensStr == "high") sensStr else curS.swipeSensitivity,
                 keyboardLayoutMode = if (layoutStr == "t9" || layoutStr == "qwerty") layoutStr else curS.keyboardLayoutMode,
                 githubRepo = if (repoStr.isNotBlank()) repoStr else curS.githubRepo,
+                autoUpdateIntervalHours = if (sObj.has("autoUpdateIntervalHours") && !sObj.isNull("autoUpdateIntervalHours")) BerryEngine.normalizeAutoUpdateIntervalHours(optIntSafe("autoUpdateIntervalHours", curS.autoUpdateIntervalHours)) else curS.autoUpdateIntervalHours,
+                autoUpdateWifiOnly = optBool("autoUpdateWifiOnly", curS.autoUpdateWifiOnly),
                 aiEnabled = optBool("aiEnabled", curS.aiEnabled),
                 aiTone = if (toneStr == "casual" || toneStr == "work" || toneStr == "concise") toneStr else curS.aiTone,
                 aiModel = if (sObj.has("aiModel") && !sObj.isNull("aiModel")) BerryEngine.normalizeGeminiModelId(sObj.optString("aiModel", curS.aiModel)) else curS.aiModel,
@@ -1338,6 +1797,7 @@ object BerryPrefs {
                 keySubLabelFontPercent = optIntSafe("keySubLabelFontPercent", curS.keySubLabelFontPercent).coerceIn(70, 140),
                 keySubLabelMode = if (subLabelStr == "both" || subLabelStr == "primary" || subLabelStr == "digits") subLabelStr else curS.keySubLabelMode,
                 predictionMode = if (predModeStr == "flick" || predModeStr == "strip") predModeStr else curS.predictionMode,
+                perAppMemoryEnabled = optBool("perAppMemoryEnabled", curS.perAppMemoryEnabled),
                 keyFontBold = optBool("keyFontBold", curS.keyFontBold),
                 customAccentHex = accentRaw
             )
@@ -1468,7 +1928,7 @@ object BerryPrefs {
                     val w = dwArr.optString(j, "").trim().lowercase()
                     if (w.length in 2..64 && !w.contains(' ') && wSeen.add(w)) {
                         dwList.add(w)
-                        if (dwList.size >= 5000) break
+                        if (dwList.size >= MAX_BACKUP_DICT_WORDS) break
                     }
                 }
                 if (dwList.isEmpty()) continue
@@ -1653,9 +2113,16 @@ object BerryPrefs {
                 hapticDurationMs = optIntSafe("hapticDurationMs", curS.hapticDurationMs).coerceIn(0, 150),
                 soundEnabled = optBool("soundEnabled", curS.soundEnabled),
                 soundVolume = optIntSafe("soundVolume", curS.soundVolume).coerceIn(1, 10),
+                soundProfile = if (sObj.has("soundProfile") && !sObj.isNull("soundProfile")) BerryEngine.normalizeSoundProfile(sObj.optString("soundProfile", curS.soundProfile)) else curS.soundProfile,
+                soundSpecialKeyTones = optBool("soundSpecialKeyTones", curS.soundSpecialKeyTones),
                 keyMagnification = optBool("keyMagnification", curS.keyMagnification),
                 popupDismissDelayMs = optIntSafe("popupDismissDelayMs", curS.popupDismissDelayMs).coerceIn(0, 500),
                 longPressDelayMs = optIntSafe("longPressDelayMs", curS.longPressDelayMs).coerceIn(200, 700),
+                touchCalibrationEnabled = optBool("touchCalibrationEnabled", curS.touchCalibrationEnabled),
+                touchCalibrationAuto = optBool("touchCalibrationAuto", curS.touchCalibrationAuto),
+                touchOffsetX = if (sObj.has("touchOffsetX") && !sObj.isNull("touchOffsetX")) BerryEngine.clampTouchOffset(sObj.optDouble("touchOffsetX", curS.touchOffsetX.toDouble()).toFloat()) else curS.touchOffsetX,
+                touchOffsetY = if (sObj.has("touchOffsetY") && !sObj.isNull("touchOffsetY")) BerryEngine.clampTouchOffset(sObj.optDouble("touchOffsetY", curS.touchOffsetY.toDouble()).toFloat()) else curS.touchOffsetY,
+                touchCalibrationSamples = if (sObj.has("touchCalibrationSamples") && !sObj.isNull("touchCalibrationSamples")) BerryEngine.clampTouchCalibrationSamples(optIntSafe("touchCalibrationSamples", curS.touchCalibrationSamples)) else curS.touchCalibrationSamples,
                 showQuickModesBar = optBool("showQuickModesBar", curS.showQuickModesBar),
                 swipeExtensionsEnabled = optBool("swipeExtensionsEnabled", curS.swipeExtensionsEnabled),
                 numberRowEnabled = optBool("numberRowEnabled", curS.numberRowEnabled),
@@ -1663,6 +2130,8 @@ object BerryPrefs {
                 swipeSensitivity = if (sensStr == "low" || sensStr == "medium" || sensStr == "high") sensStr else curS.swipeSensitivity,
                 keyboardLayoutMode = if (layoutStr == "t9" || layoutStr == "qwerty") layoutStr else curS.keyboardLayoutMode,
                 githubRepo = if (repoStr.isNotBlank()) repoStr else curS.githubRepo,
+                autoUpdateIntervalHours = if (sObj.has("autoUpdateIntervalHours") && !sObj.isNull("autoUpdateIntervalHours")) BerryEngine.normalizeAutoUpdateIntervalHours(optIntSafe("autoUpdateIntervalHours", curS.autoUpdateIntervalHours)) else curS.autoUpdateIntervalHours,
+                autoUpdateWifiOnly = optBool("autoUpdateWifiOnly", curS.autoUpdateWifiOnly),
                 aiEnabled = optBool("aiEnabled", curS.aiEnabled),
                 aiTone = if (toneStr == "casual" || toneStr == "work" || toneStr == "concise") toneStr else curS.aiTone,
                 aiModel = if (sObj.has("aiModel") && !sObj.isNull("aiModel")) BerryEngine.normalizeGeminiModelId(sObj.optString("aiModel", curS.aiModel)) else curS.aiModel,
@@ -1690,6 +2159,7 @@ object BerryPrefs {
                 keySubLabelFontPercent = optIntSafe("keySubLabelFontPercent", curS.keySubLabelFontPercent).coerceIn(70, 140),
                 keySubLabelMode = if (subLabelStr == "both" || subLabelStr == "primary" || subLabelStr == "digits") subLabelStr else curS.keySubLabelMode,
                 predictionMode = if (predModeStr == "flick" || predModeStr == "strip") predModeStr else curS.predictionMode,
+                perAppMemoryEnabled = optBool("perAppMemoryEnabled", curS.perAppMemoryEnabled),
                 keyFontBold = optBool("keyFontBold", curS.keyFontBold),
                 customAccentHex = accentRaw
             )
@@ -1713,9 +2183,16 @@ object BerryPrefs {
         if (curS.hapticDurationMs != nextSettings.hapticDurationMs) changedSettings++
         if (curS.soundEnabled != nextSettings.soundEnabled) changedSettings++
         if (curS.soundVolume != nextSettings.soundVolume) changedSettings++
+        if (curS.soundProfile != nextSettings.soundProfile) changedSettings++
+        if (curS.soundSpecialKeyTones != nextSettings.soundSpecialKeyTones) changedSettings++
         if (curS.keyMagnification != nextSettings.keyMagnification) changedSettings++
         if (curS.popupDismissDelayMs != nextSettings.popupDismissDelayMs) changedSettings++
         if (curS.longPressDelayMs != nextSettings.longPressDelayMs) changedSettings++
+        if (curS.touchCalibrationEnabled != nextSettings.touchCalibrationEnabled) changedSettings++
+        if (curS.touchCalibrationAuto != nextSettings.touchCalibrationAuto) changedSettings++
+        if (curS.touchOffsetX != nextSettings.touchOffsetX) changedSettings++
+        if (curS.touchOffsetY != nextSettings.touchOffsetY) changedSettings++
+        if (curS.touchCalibrationSamples != nextSettings.touchCalibrationSamples) changedSettings++
         if (curS.showQuickModesBar != nextSettings.showQuickModesBar) changedSettings++
         if (curS.swipeExtensionsEnabled != nextSettings.swipeExtensionsEnabled) changedSettings++
         if (curS.numberRowEnabled != nextSettings.numberRowEnabled) changedSettings++
@@ -1723,6 +2200,8 @@ object BerryPrefs {
         if (curS.swipeSensitivity != nextSettings.swipeSensitivity) changedSettings++
         if (curS.keyboardLayoutMode != nextSettings.keyboardLayoutMode) changedSettings++
         if (curS.githubRepo != nextSettings.githubRepo) changedSettings++
+        if (curS.autoUpdateIntervalHours != nextSettings.autoUpdateIntervalHours) changedSettings++
+        if (curS.autoUpdateWifiOnly != nextSettings.autoUpdateWifiOnly) changedSettings++
         if (curS.aiEnabled != nextSettings.aiEnabled) changedSettings++
         if (curS.aiTone != nextSettings.aiTone) changedSettings++
         if (curS.aiModel != nextSettings.aiModel) changedSettings++
@@ -1750,6 +2229,7 @@ object BerryPrefs {
         if (curS.keySubLabelFontPercent != nextSettings.keySubLabelFontPercent) changedSettings++
         if (curS.keySubLabelMode != nextSettings.keySubLabelMode) changedSettings++
         if (curS.predictionMode != nextSettings.predictionMode) changedSettings++
+        if (curS.perAppMemoryEnabled != nextSettings.perAppMemoryEnabled) changedSettings++
         if (curS.keyFontBold != nextSettings.keyFontBold) changedSettings++
         if (curS.customAccentHex != nextSettings.customAccentHex) changedSettings++
 
@@ -1900,7 +2380,7 @@ object BerryPrefs {
                     val w = dwArr.optString(j, "").trim().lowercase()
                     if (w.length in 2..64 && !w.contains(' ') && wSeen.add(w)) {
                         dwList.add(w)
-                        if (dwList.size >= 5000) break
+                        if (dwList.size >= MAX_BACKUP_DICT_WORDS) break
                     }
                 }
                 if (dwList.isEmpty()) continue
@@ -2084,6 +2564,92 @@ object BerryPrefs {
             hasChanges = hasChanges,
             shortSummary = shortSummary
         ) to null
+    }
+
+    private const val PREF_APP_LAYOUT_PROFILES = "app_layout_profiles"
+
+    fun loadAppLayoutProfiles(context: Context): List<AppLayoutProfile> {
+        val raw = prefs(context).getString(PREF_APP_LAYOUT_PROFILES, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val seen = HashSet<String>()
+            val out = mutableListOf<AppLayoutProfile>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val pkg = BerryEngine.normalizePackageName(obj.optString("packageName", ""))
+                if (pkg.isEmpty() || !seen.add(pkg)) continue
+                val isRu = obj.optBoolean("isRussian", true)
+                val mode = if (obj.optString("layoutMode", "qwerty") == "t9") "t9" else "qwerty"
+                val updatedAt = obj.optLong("updatedAt", 0L).coerceAtLeast(0L)
+                out.add(AppLayoutProfile(pkg, isRu, mode, updatedAt))
+            }
+            out.sortedByDescending { it.updatedAt }.take(BerryEngine.MAX_APP_LAYOUT_PROFILES)
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveAppLayoutProfiles(context: Context, profiles: List<AppLayoutProfile>) {
+        val capped = profiles
+            .mapNotNull { p ->
+                val pkg = BerryEngine.normalizePackageName(p.packageName)
+                if (pkg.isEmpty()) null else p.copy(
+                    packageName = pkg,
+                    layoutMode = if (p.layoutMode == "t9") "t9" else "qwerty"
+                )
+            }
+            .sortedByDescending { it.updatedAt }
+            .distinctBy { it.packageName }
+            .take(BerryEngine.MAX_APP_LAYOUT_PROFILES)
+        val arr = JSONArray()
+        for (p in capped) {
+            arr.put(
+                JSONObject().apply {
+                    put("packageName", p.packageName)
+                    put("isRussian", p.isRussian)
+                    put("layoutMode", p.layoutMode)
+                    put("updatedAt", p.updatedAt)
+                }
+            )
+        }
+        prefs(context).edit().putString(PREF_APP_LAYOUT_PROFILES, arr.toString()).apply()
+    }
+
+    fun upsertAppLayoutProfile(
+        context: Context,
+        rawPackageName: String,
+        isRussian: Boolean? = null,
+        layoutMode: String? = null,
+        fallbackIsRussian: Boolean = true,
+        fallbackLayoutMode: String = "qwerty"
+    ): List<AppLayoutProfile> {
+        val pkg = BerryEngine.normalizePackageName(rawPackageName)
+        val current = loadAppLayoutProfiles(context)
+        if (pkg.isEmpty()) return current
+        val existing = current.firstOrNull { BerryEngine.normalizePackageName(it.packageName) == pkg }
+        val next = AppLayoutProfile(
+            packageName = pkg,
+            isRussian = isRussian ?: existing?.isRussian ?: fallbackIsRussian,
+            layoutMode = when (layoutMode) {
+                "t9", "qwerty" -> layoutMode
+                else -> existing?.layoutMode ?: if (fallbackLayoutMode == "t9") "t9" else "qwerty"
+            },
+            updatedAt = System.currentTimeMillis()
+        )
+        val updated = (listOf(next) + current.filterNot { BerryEngine.normalizePackageName(it.packageName) == pkg })
+            .take(BerryEngine.MAX_APP_LAYOUT_PROFILES)
+        saveAppLayoutProfiles(context, updated)
+        return updated
+    }
+
+    fun removeAppLayoutProfile(context: Context, rawPackageName: String): List<AppLayoutProfile> {
+        val pkg = BerryEngine.normalizePackageName(rawPackageName)
+        val updated = loadAppLayoutProfiles(context)
+            .filterNot { BerryEngine.normalizePackageName(it.packageName) == pkg }
+        saveAppLayoutProfiles(context, updated)
+        return updated
+    }
+
+    fun clearAppLayoutProfiles(context: Context) {
+        prefs(context).edit().remove(PREF_APP_LAYOUT_PROFILES).apply()
     }
 }
 

@@ -129,6 +129,13 @@ test('parseAndValidateBackup clamps invalid values and strips secret keys', () =
       geminiApiKey: 'AIza-secret-should-be-dropped',
       keyboardHeightPercent: 999,
       soundVolume: -5,
+      soundProfile: 'nokia',
+      soundSpecialKeyTones: false,
+      touchCalibrationEnabled: true,
+      touchCalibrationAuto: false,
+      touchOffsetX: -19,
+      touchOffsetY: 3.3,
+      touchCalibrationSamples: 42,
       flickChipFontSize: 200,
       keyFontSizePercent: 250,
       keySubLabelFontPercent: 30,
@@ -152,6 +159,13 @@ test('parseAndValidateBackup clamps invalid values and strips secret keys', () =
   assert.equal('geminiApiKey' in parsed.backup.settings, false);
   assert.equal(parsed.backup.settings.keyboardHeightPercent, 130);
   assert.equal(parsed.backup.settings.soundVolume, 1);
+  assert.equal(parsed.backup.settings.soundProfile, 'nokia');
+  assert.equal(parsed.backup.settings.soundSpecialKeyTones, false);
+  assert.equal(parsed.backup.settings.touchCalibrationEnabled, true);
+  assert.equal(parsed.backup.settings.touchCalibrationAuto, false);
+  assert.equal(parsed.backup.settings.touchOffsetX, -12);
+  assert.equal(parsed.backup.settings.touchOffsetY, 3.5);
+  assert.equal(parsed.backup.settings.touchCalibrationSamples, 42);
   assert.equal(parsed.backup.settings.flickChipFontSize, 26);
   assert.equal(parsed.backup.settings.keyFontSizePercent, 135);
   assert.equal(parsed.backup.settings.keySubLabelFontPercent, 70);

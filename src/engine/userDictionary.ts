@@ -16,7 +16,7 @@ export interface ExternalDictionary {
 
 export const EXTERNAL_DICTS_STORAGE_KEY = 'berrytype_external_dicts_v1';
 export const BLOCKED_WORDS_STORAGE_KEY = 'berrytype_blocked_words_v1';
-export const MAX_EXTERNAL_DICT_WORDS = 5000;
+export const MAX_EXTERNAL_DICT_WORDS = 2_000_000;
 export const MAX_BLOCKED_WORDS = 300;
 
 export function normalizeBlockedWord(raw: string): string | null {
@@ -104,17 +104,19 @@ function collectFromUnknownJson(value: unknown, out: string[]): void {
 
 export function parseDictionaryContent(
   rawText: string,
-  filename?: string
+  filename?: string,
+  maxWords: number = MAX_EXTERNAL_DICT_WORDS
 ): string[] {
   const trimmed = rawText.replace(/^\uFEFF/, '').trim();
   if (!trimmed) return [];
 
+  const cap = Math.max(1, Math.round(maxWords));
   const lowerName = (filename ?? '').toLowerCase();
   const seen = new Set<string>();
   const result: string[] = [];
 
   const pushToken = (token: string) => {
-    if (result.length >= MAX_EXTERNAL_DICT_WORDS) return;
+    if (result.length >= cap) return;
     const norm = normalizeDictionaryWord(token);
     if (!norm || seen.has(norm)) return;
     seen.add(norm);

@@ -19,11 +19,13 @@ export const BERRY_ENGINE_PART_PREDICTION = `    fun correctTypo(
         val lexSet = index.wordSet
         val lexicon = index.words
         val masks = index.masks
+        val extStore = if (isRussian) activeRuExternalStore else activeEnExternalStore
         val converted = convertWrongLayout(lower, isRussian)
         if (isKnownWord(rawWord, isRussian, learned, contacts, externalWords)) {
             return null
         }
         if (converted.isNotEmpty() && !isBlocked(converted) && (lexSet.contains(converted) ||
+                (extStore != null && extStore.contains(converted)) ||
                 learned.any { it.equals(converted, ignoreCase = true) } ||
                 externalWords.any { it.equals(converted, ignoreCase = true) } ||
                 contacts.any { it.equals(converted, ignoreCase = true) })
@@ -34,6 +36,7 @@ export const BERRY_ENGINE_PART_PREDICTION = `    fun correctTypo(
         if (lower.length < 3) return null
         val bucket = index.byFirstChar[lower[0]].orEmpty()
         val isPrefix = bucket.any { !isBlocked(it) && it.startsWith(lower) } ||
+            (extStore != null && extStore.hasPrefix(lower)) ||
             learned.any { !isBlocked(it) && it.lowercase().startsWith(lower) } ||
             externalWords.any { !isBlocked(it) && it.lowercase().startsWith(lower) } ||
             contacts.any { !isBlocked(it) && it.lowercase().startsWith(lower) }
@@ -227,6 +230,12 @@ export const BERRY_ENGINE_PART_PREDICTION = `    fun correctTypo(
         }
         scanPersonal(learned, 104)
         scanPersonal(externalWords, 97)
+        val extStore = if (isRussian) activeRuExternalStore else activeEnExternalStore
+        if (extStore != null) {
+            for (w in extStore.prefixMatches(lower, limit = 8, excludeExact = false)) {
+                pushCandidate(w, 84)
+            }
+        }
         scanPersonal(contacts, 96)
 
         return scored.entries
@@ -456,6 +465,17 @@ export const BERRY_ENGINE_PART_PREDICTION = `    fun correctTypo(
                     add(matchCase(currentWord, w, shiftMode), 86 - matched * 2 + bgBoost)
                     matched++
                     if (matched >= 10) break
+                }
+            }
+            if (settings.userDictionaries && policy.allowUserDictionary) {
+                val extStore = if (isRussian) activeRuExternalStore else activeEnExternalStore
+                if (extStore != null) {
+                    val storeMatches = extStore.prefixMatches(lower, limit = 10, excludeExact = true)
+                    storeMatches.forEachIndexed { idx, w ->
+                        if (blocked.isEmpty() || !blocked.contains(w)) {
+                            add(matchCase(currentWord, w, shiftMode), 80 - idx)
+                        }
+                    }
                 }
             }
             if (settings.xt9Enabled && lower.length >= 2) {
@@ -958,6 +978,56 @@ export const BERRY_ENGINE_PART_PREDICTION = `    fun correctTypo(
             }
         }
         return result
+    }
+
+    const val DEFAULT_AUTO_UPDATE_INTERVAL_HOURS = 24
+    val AUTO_UPDATE_INTERVAL_OPTIONS = listOf(0, 1, 6, 12, 24)
+
+    fun normalizeAutoUpdateIntervalHours(raw: Int): Int {
+        return if (raw in AUTO_UPDATE_INTERVAL_OPTIONS) raw else DEFAULT_AUTO_UPDATE_INTERVAL_HOURS
+    }
+
+    fun formatAutoUpdateIntervalLabel(hours: Int): String {
+        val norm = normalizeAutoUpdateIntervalHours(hours)
+        return if (norm == 0) "Выкл" else "$norm ч"
+    }
+
+    fun parseSemverTuple(tag: String?): Triple<Int, Int, Int>? {
+        if (tag.isNullOrBlank()) return null
+        val match = Regex("v?(\\\\d+)\\\\.(\\\\d+)\\\\.(\\\\d+)", RegexOption.IGNORE_CASE).find(tag.trim())
+            ?: return null
+        val major = match.groupValues[1].toIntOrNull() ?: return null
+        val minor = match.groupValues[2].toIntOrNull() ?: return null
+        val patch = match.groupValues[3].toIntOrNull() ?: return null
+        return Triple(major, minor, patch)
+    }
+
+    fun isNewerVersion(latestTag: String?, currentVersion: String): Boolean {
+        val latest = parseSemverTuple(latestTag) ?: return false
+        val current = parseSemverTuple(currentVersion) ?: return false
+        if (latest.first != current.first) return latest.first > current.first
+        if (latest.second != current.second) return latest.second > current.second
+        return latest.third > current.third
+    }
+
+    fun shouldAutoCheckUpdate(intervalHours: Int, lastCheckedAtMs: Long, nowMs: Long): Boolean {
+        val interval = normalizeAutoUpdateIntervalHours(intervalHours)
+        if (interval <= 0) return false
+        if (lastCheckedAtMs <= 0L) return true
+        if (lastCheckedAtMs > nowMs) return false
+        return (nowMs - lastCheckedAtMs) >= interval.toLong() * 3_600_000L
+    }
+
+    fun formatLastCheckedRelative(lastCheckedAtMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+        if (lastCheckedAtMs <= 0L) return "никогда"
+        val diffMs = (nowMs - lastCheckedAtMs).coerceAtLeast(0L)
+        val diffMin = diffMs / 60_000L
+        if (diffMin < 1L) return "только что"
+        if (diffMin < 60L) return "$diffMin мин назад"
+        val diffHours = diffMin / 60L
+        if (diffHours < 24L) return "$diffHours ч назад"
+        val diffDays = diffHours / 24L
+        return "$diffDays дн назад"
     }
 
     fun ruPlural(n: Int, one: String, few: String, many: String): String {

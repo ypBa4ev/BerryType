@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -12,10 +12,17 @@ import {
 import {
   APP_VERSION,
   APP_VERSION_CODE,
+  AUTO_UPDATE_INTERVAL_OPTIONS,
+  DEFAULT_AUTO_UPDATE_INTERVAL_HOURS,
   DEFAULT_GITHUB_REPO,
+  formatAutoUpdateIntervalLabel,
+  formatLastCheckedRelative,
   isNewerVersion,
   isSafeGithubReleaseUrl,
+  normalizeAutoUpdateIntervalHours,
   normalizeGithubRepo,
+  shouldAutoCheckUpdate,
+  type AutoUpdateIntervalHours,
 } from '../../data/appVersion';
 import {
   ruPlural,
@@ -26,6 +33,155 @@ import {
 import { parseReleaseNotes } from '../../engine/releaseNotes';
 import type { MonetTokens } from '../../theme/materialYou';
 import { SettingsSection } from './SettingsSection';
+
+export const UPDATE_STORAGE_KEYS = {
+  repo: 'berrytype_github_repo',
+  intervalHours: 'berrytype_auto_update_interval_hours',
+  wifiOnly: 'berrytype_auto_update_wifi_only',
+  lastCheckedAtMs: 'berrytype_update_last_checked_at',
+  latestTag: 'berrytype_update_latest_tag',
+  latestApkUrl: 'berrytype_update_latest_apk_url',
+  latestReleaseUrl: 'berrytype_update_latest_release_url',
+  latestNotes: 'berrytype_update_latest_notes',
+} as const;
+
+export interface GithubUpdateCheckResult {
+  kind: 'ok' | 'update' | 'error';
+  message: string;
+  releaseUrl?: string;
+  apkUrl?: string;
+  tag?: string;
+  notes?: string[];
+  checkedAtMs: number;
+}
+
+export function shouldSkipWebAutoCheckForSaveData(wifiOnly: boolean): boolean {
+  if (!wifiOnly || typeof navigator === 'undefined') return false;
+  const conn = (navigator as Navigator & {
+    connection?: { saveData?: boolean };
+  }).connection;
+  return Boolean(conn?.saveData);
+}
+
+export function readStoredAvailableUpdateTag(): string | null {
+  try {
+    const tag = localStorage.getItem(UPDATE_STORAGE_KEYS.latestTag)?.trim() || '';
+    return tag && isNewerVersion(tag, APP_VERSION) ? tag : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchLatestGithubRelease(
+  rawRepo: string
+): Promise<GithubUpdateCheckResult> {
+  const checkedAtMs = Date.now();
+  const repo = normalizeGithubRepo(rawRepo);
+  if (!repo) {
+    return {
+      kind: 'error',
+      message: 'Укажите репозиторий в формате owner/repo (например, ypBa4ev/BerryType).',
+      checkedAtMs,
+    };
+  }
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+      headers: { Accept: 'application/vnd.github+json' },
+    });
+    if (res.status === 404) {
+      try {
+        localStorage.setItem(UPDATE_STORAGE_KEYS.lastCheckedAtMs, String(checkedAtMs));
+        localStorage.removeItem(UPDATE_STORAGE_KEYS.latestTag);
+        localStorage.removeItem(UPDATE_STORAGE_KEYS.latestApkUrl);
+        localStorage.removeItem(UPDATE_STORAGE_KEYS.latestReleaseUrl);
+        localStorage.removeItem(UPDATE_STORAGE_KEYS.latestNotes);
+      } catch {
+        // Ignore storage errors
+      }
+      return {
+        kind: 'ok',
+        message: 'Опубликованных релизов пока нет — готовый APK доступен во вкладке GitHub Actions.',
+        releaseUrl: `https://github.com/${repo}/actions`,
+        checkedAtMs,
+      };
+    }
+    if (!res.ok) {
+      return {
+        kind: 'error',
+        message: `GitHub API вернул HTTP ${res.status}. Попробуйте позже или откройте Actions.`,
+        releaseUrl: `https://github.com/${repo}/actions`,
+        checkedAtMs,
+      };
+    }
+    const data = (await res.json()) as {
+      tag_name?: string;
+      html_url?: string;
+      body?: string;
+      assets?: Array<{ name?: string; browser_download_url?: string }>;
+    };
+    const tag = data.tag_name?.trim() || '';
+    const notes = parseReleaseNotes(typeof data.body === 'string' ? data.body : '', 8);
+    const apkAsset = data.assets?.find(
+      (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk')
+    );
+    const rawApkUrl = apkAsset?.browser_download_url;
+    const safeApkUrl =
+      typeof rawApkUrl === 'string' && isSafeGithubReleaseUrl(rawApkUrl)
+        ? rawApkUrl
+        : undefined;
+    const rawReleaseUrl = data.html_url;
+    const safeReleaseUrl =
+      typeof rawReleaseUrl === 'string' && isSafeGithubReleaseUrl(rawReleaseUrl)
+        ? rawReleaseUrl
+        : `https://github.com/${repo}/releases`;
+    const isNewer = Boolean(tag && isNewerVersion(tag, APP_VERSION));
+    try {
+      localStorage.setItem(UPDATE_STORAGE_KEYS.lastCheckedAtMs, String(checkedAtMs));
+      if (isNewer && tag) {
+        localStorage.setItem(UPDATE_STORAGE_KEYS.latestTag, tag);
+        if (safeApkUrl) localStorage.setItem(UPDATE_STORAGE_KEYS.latestApkUrl, safeApkUrl);
+        else localStorage.removeItem(UPDATE_STORAGE_KEYS.latestApkUrl);
+        localStorage.setItem(UPDATE_STORAGE_KEYS.latestReleaseUrl, safeReleaseUrl);
+        localStorage.setItem(UPDATE_STORAGE_KEYS.latestNotes, JSON.stringify(notes));
+      } else {
+        localStorage.removeItem(UPDATE_STORAGE_KEYS.latestTag);
+        localStorage.removeItem(UPDATE_STORAGE_KEYS.latestApkUrl);
+        localStorage.removeItem(UPDATE_STORAGE_KEYS.latestReleaseUrl);
+        localStorage.removeItem(UPDATE_STORAGE_KEYS.latestNotes);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    if (isNewer) {
+      return {
+        kind: 'update',
+        message: `Доступно обновление ${tag} (текущая: v${APP_VERSION}).`,
+        releaseUrl: safeReleaseUrl,
+        apkUrl: safeApkUrl,
+        tag,
+        notes,
+        checkedAtMs,
+      };
+    }
+    return {
+      kind: 'ok',
+      message: tag
+        ? `У вас актуальная версия v${APP_VERSION} (последний релиз: ${tag}).`
+        : `У вас актуальная версия v${APP_VERSION}.`,
+      releaseUrl: safeReleaseUrl,
+      apkUrl: safeApkUrl,
+      tag: tag || undefined,
+      notes,
+      checkedAtMs,
+    };
+  } catch {
+    return {
+      kind: 'error',
+      message: 'Не удалось связаться с GitHub API. Проверьте подключение к интернету.',
+      checkedAtMs,
+    };
+  }
+}
 
 export interface AboutSettingsTabProps {
   activeTokens: MonetTokens['light'];
@@ -41,6 +197,7 @@ export interface AboutSettingsTabProps {
     rawJson: string,
     mode: BackupImportMode
   ) => { ok: true; counts: BackupCounts } | { ok: false; error: string };
+  onAvailableUpdateTagChange?: (tag: string | null) => void;
 }
 
 export const AboutSettingsTab: React.FC<AboutSettingsTabProps> = ({
@@ -51,6 +208,7 @@ export const AboutSettingsTab: React.FC<AboutSettingsTabProps> = ({
   onExportBackup,
   onPreviewBackup,
   onImportBackup,
+  onAvailableUpdateTagChange,
 }) => {
   const [backupMode, setBackupMode] = useState<BackupImportMode>('merge');
   const [pendingBackup, setPendingBackup] = useState<{
@@ -70,11 +228,39 @@ export const AboutSettingsTab: React.FC<AboutSettingsTabProps> = ({
 
   const [githubRepo, setGithubRepo] = useState<string>(() => {
     try {
-      return localStorage.getItem('berrytype_github_repo') || DEFAULT_GITHUB_REPO;
+      return localStorage.getItem(UPDATE_STORAGE_KEYS.repo) || DEFAULT_GITHUB_REPO;
     } catch {
       return DEFAULT_GITHUB_REPO;
     }
   });
+  const [autoUpdateIntervalHours, setAutoUpdateIntervalHours] =
+    useState<AutoUpdateIntervalHours>(() => {
+      try {
+        const raw = localStorage.getItem(UPDATE_STORAGE_KEYS.intervalHours);
+        return raw === null
+          ? DEFAULT_AUTO_UPDATE_INTERVAL_HOURS
+          : normalizeAutoUpdateIntervalHours(raw);
+      } catch {
+        return DEFAULT_AUTO_UPDATE_INTERVAL_HOURS;
+      }
+    });
+  const [autoUpdateWifiOnly, setAutoUpdateWifiOnly] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem(UPDATE_STORAGE_KEYS.wifiOnly);
+      return raw === null ? true : raw === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [lastCheckedAtMs, setLastCheckedAtMs] = useState<number>(() => {
+    try {
+      const raw = Number(localStorage.getItem(UPDATE_STORAGE_KEYS.lastCheckedAtMs) || '0');
+      return Number.isFinite(raw) && raw > 0 ? raw : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateStatus, setUpdateStatus] = useState<{
     kind: 'idle' | 'ok' | 'update' | 'error';
@@ -83,102 +269,131 @@ export const AboutSettingsTab: React.FC<AboutSettingsTabProps> = ({
     apkUrl?: string;
     tag?: string;
     notes?: string[];
-  }>({ kind: 'idle', message: '' });
+  }>(() => {
+    const cachedTag = readStoredAvailableUpdateTag();
+    if (!cachedTag) return { kind: 'idle', message: '' };
+    let apkUrl: string | undefined;
+    let releaseUrl: string | undefined;
+    let notes: string[] | undefined;
+    try {
+      const rawApk = localStorage.getItem(UPDATE_STORAGE_KEYS.latestApkUrl);
+      if (rawApk && isSafeGithubReleaseUrl(rawApk)) apkUrl = rawApk;
+      const rawRel = localStorage.getItem(UPDATE_STORAGE_KEYS.latestReleaseUrl);
+      if (rawRel && isSafeGithubReleaseUrl(rawRel)) releaseUrl = rawRel;
+      const rawNotes = localStorage.getItem(UPDATE_STORAGE_KEYS.latestNotes);
+      if (rawNotes) {
+        const parsed = JSON.parse(rawNotes);
+        if (Array.isArray(parsed)) {
+          notes = parsed.filter((x): x is string => typeof x === 'string');
+        }
+      }
+    } catch {
+      // Ignore corrupt cache
+    }
+    return {
+      kind: 'update',
+      message: `Доступно обновление ${cachedTag} (текущая: v${APP_VERSION}).`,
+      tag: cachedTag,
+      apkUrl,
+      releaseUrl,
+      notes,
+    };
+  });
 
   const handleRepoChange = (value: string) => {
     setGithubRepo(value);
     try {
-      localStorage.setItem('berrytype_github_repo', value);
+      localStorage.setItem(UPDATE_STORAGE_KEYS.repo, value);
     } catch {
       // Ignore storage quota errors
     }
   };
 
-  const handleCheckUpdate = async () => {
-    const repo = normalizeGithubRepo(githubRepo);
-    if (!repo) {
-      setUpdateStatus({
-        kind: 'error',
-        message: 'Укажите репозиторий в формате owner/repo (например, ypBa4ev/BerryType).',
-      });
-      return;
-    }
-    setCheckingUpdate(true);
-    setUpdateStatus({ kind: 'idle', message: 'Проверяем релизы на GitHub…' });
+  const handleIntervalChange = (hours: AutoUpdateIntervalHours) => {
+    const norm = normalizeAutoUpdateIntervalHours(hours);
+    setAutoUpdateIntervalHours(norm);
     try {
-      const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
-        headers: { Accept: 'application/vnd.github+json' },
-      });
-      if (res.status === 404) {
-        setUpdateStatus({
-          kind: 'ok',
-          message: 'Опубликованных релизов пока нет — готовый APK доступен во вкладке GitHub Actions.',
-          releaseUrl: `https://github.com/${repo}/actions`,
-        });
-        return;
-      }
-      if (!res.ok) {
-        setUpdateStatus({
-          kind: 'error',
-          message: `GitHub API вернул HTTP ${res.status}. Попробуйте позже или откройте Actions.`,
-          releaseUrl: `https://github.com/${repo}/actions`,
-        });
-        return;
-      }
-      const data = (await res.json()) as {
-        tag_name?: string;
-        html_url?: string;
-        body?: string;
-        assets?: Array<{ name?: string; browser_download_url?: string }>;
-      };
-      const tag = data.tag_name?.trim() || '';
-      const notes = parseReleaseNotes(typeof data.body === 'string' ? data.body : '', 8);
-      const apkAsset = data.assets?.find((a) =>
-        typeof a.name === 'string' && a.name.toLowerCase().endsWith('.apk')
-      );
-      const rawApkUrl = apkAsset?.browser_download_url;
-      const safeApkUrl =
-        typeof rawApkUrl === 'string' && isSafeGithubReleaseUrl(rawApkUrl)
-          ? rawApkUrl
-          : undefined;
-      const rawReleaseUrl = data.html_url;
-      const safeReleaseUrl =
-        typeof rawReleaseUrl === 'string' && isSafeGithubReleaseUrl(rawReleaseUrl)
-          ? rawReleaseUrl
-          : `https://github.com/${repo}/releases`;
-      if (tag && isNewerVersion(tag, APP_VERSION)) {
-        setUpdateStatus({
-          kind: 'update',
-          message: `Доступно обновление ${tag} (текущая: v${APP_VERSION}).`,
-          releaseUrl: safeReleaseUrl,
-          apkUrl: safeApkUrl,
-          tag,
-          notes,
-        });
-      } else {
-        setUpdateStatus({
-          kind: 'ok',
-          message: tag
-            ? `У вас актуальная версия v${APP_VERSION} (последний релиз: ${tag}).`
-            : `У вас актуальная версия v${APP_VERSION}.`,
-          releaseUrl: safeReleaseUrl,
-          apkUrl: safeApkUrl,
-          tag: tag || undefined,
-          notes,
-        });
-      }
+      localStorage.setItem(UPDATE_STORAGE_KEYS.intervalHours, String(norm));
     } catch {
-      setUpdateStatus({
-        kind: 'error',
-        message: 'Не удалось связаться с GitHub API. Проверьте подключение к интернету.',
-      });
-    } finally {
-      setCheckingUpdate(false);
+      // Ignore storage quota errors
     }
   };
 
+  const handleWifiOnlyChange = (next: boolean) => {
+    setAutoUpdateWifiOnly(next);
+    try {
+      localStorage.setItem(UPDATE_STORAGE_KEYS.wifiOnly, String(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const handleCheckUpdate = useCallback(
+    async (silent = false) => {
+      if (!silent) {
+        setCheckingUpdate(true);
+        setUpdateStatus({ kind: 'idle', message: 'Проверяем релизы на GitHub…' });
+      }
+      const res = await fetchLatestGithubRelease(githubRepo);
+      if (res.kind !== 'error') {
+        setLastCheckedAtMs(res.checkedAtMs);
+        setNowTickMs(res.checkedAtMs);
+        onAvailableUpdateTagChange?.(res.kind === 'update' ? res.tag || null : null);
+      }
+      if (!silent || res.kind === 'update') {
+        setUpdateStatus({
+          kind: res.kind,
+          message: res.message,
+          releaseUrl: res.releaseUrl,
+          apkUrl: res.apkUrl,
+          tag: res.tag,
+          notes: res.notes,
+        });
+      }
+      if (!silent) {
+        setCheckingUpdate(false);
+      }
+    },
+    [githubRepo, onAvailableUpdateTagChange]
+  );
+
+  useEffect(() => {
+    if (
+      autoUpdateIntervalHours > 0 &&
+      !shouldSkipWebAutoCheckForSaveData(autoUpdateWifiOnly) &&
+      shouldAutoCheckUpdate({
+        intervalHours: autoUpdateIntervalHours,
+        lastCheckedAtMs,
+        nowMs: Date.now(),
+      })
+    ) {
+      void handleCheckUpdate(true);
+    }
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setNowTickMs(now);
+      if (
+        autoUpdateIntervalHours > 0 &&
+        !shouldSkipWebAutoCheckForSaveData(autoUpdateWifiOnly) &&
+        shouldAutoCheckUpdate({
+          intervalHours: autoUpdateIntervalHours,
+          lastCheckedAtMs,
+          nowMs: now,
+        })
+      ) {
+        void handleCheckUpdate(true);
+      }
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [autoUpdateIntervalHours, autoUpdateWifiOnly, lastCheckedAtMs, handleCheckUpdate]);
+
   const normalizedRepoForLink =
     normalizeGithubRepo(githubRepo) || DEFAULT_GITHUB_REPO;
+  const availableTag = updateStatus.kind === 'update' ? updateStatus.tag : undefined;
+  const autoSummary =
+    autoUpdateIntervalHours > 0
+      ? `авто ${formatAutoUpdateIntervalLabel(autoUpdateIntervalHours)}`
+      : 'вручную';
 
   return (
     <div
@@ -211,10 +426,70 @@ export const AboutSettingsTab: React.FC<AboutSettingsTabProps> = ({
       <SettingsSection
         id="about-updates"
         title="Обновления с GitHub"
-        summary={`${normalizedRepoForLink} · v${APP_VERSION}`}
+        summary={`${normalizedRepoForLink} · ${autoSummary}${availableTag ? ` · есть ${availableTag}` : ''}`}
         defaultOpen
       >
         <div className="pt-2 space-y-3">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                Автопроверка обновлений
+              </span>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                Последняя проверка: {formatLastCheckedRelative(lastCheckedAtMs, nowTickMs)}
+              </span>
+            </div>
+            <div
+              role="group"
+              aria-label="Частота автопроверки обновлений"
+              className="grid grid-cols-5 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700"
+            >
+              {AUTO_UPDATE_INTERVAL_OPTIONS.map((hours) => {
+                const active = autoUpdateIntervalHours === hours;
+                return (
+                  <button
+                    key={hours}
+                    type="button"
+                    data-testid={`auto-update-interval-${hours}`}
+                    aria-pressed={active}
+                    onClick={() => handleIntervalChange(hours)}
+                    className={`px-2 py-1.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-white dark:bg-slate-900 shadow-sm'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                    style={active ? { color: activeTokens.primary } : undefined}
+                  >
+                    {formatAutoUpdateIntervalLabel(hours)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <label
+            className={`flex items-start justify-between gap-3 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer ${
+              autoUpdateIntervalHours === 0 ? 'opacity-50' : ''
+            }`}
+          >
+            <span className="min-w-0">
+              <span className="block text-xs font-medium text-slate-800 dark:text-slate-100">
+                Только по Wi-Fi
+              </span>
+              <span className="block text-[11px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                На Android работает через WorkManager без пробуждения клавиатуры; в браузере учитывает режим экономии трафика.
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              data-testid="auto-update-wifi-only"
+              checked={autoUpdateWifiOnly}
+              disabled={autoUpdateIntervalHours === 0}
+              onChange={(e) => handleWifiOnlyChange(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded accent-current shrink-0"
+              style={{ accentColor: activeTokens.primary }}
+            />
+          </label>
           <div className="space-y-2">
             <label
               htmlFor="about-github-repo"
@@ -236,7 +511,7 @@ export const AboutSettingsTab: React.FC<AboutSettingsTabProps> = ({
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
-          onClick={handleCheckUpdate}
+          onClick={() => void handleCheckUpdate(false)}
           disabled={checkingUpdate}
           className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] rounded-xl text-xs font-semibold transition-opacity disabled:opacity-50 whitespace-nowrap shrink-0"
           style={{

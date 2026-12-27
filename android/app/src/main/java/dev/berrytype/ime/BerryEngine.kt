@@ -75,6 +75,22 @@ data class T9KeySpec(
     val letters: String
 )
 
+data class SoundKeySpec(
+    val baseFreq: Double,
+    val overtoneFreq: Double,
+    val durationMs: Int,
+    val decay: Double,
+    val snapAmp: Double,
+    val volumeScale: Float,
+    val rate: Float
+)
+
+data class TouchCalibrationState(
+    val offsetX: Float,
+    val offsetY: Float,
+    val sampleCount: Int
+)
+
 data class T9NumpadKeySpec(
     val id: String,
     val primary: String,
@@ -137,6 +153,179 @@ data class InputPolicy(
     val isIncognito: Boolean = false,
     val stripNotice: String? = null
 )
+
+data class AppLayoutProfile(
+    val packageName: String,
+    val isRussian: Boolean = true,
+    val layoutMode: String = "qwerty", // "qwerty" | "t9"
+    val updatedAt: Long = 0L
+)
+
+data class ResolvedAppProfile(
+    val packageName: String,
+    val isRussian: Boolean,
+    val layoutMode: String,
+    val source: String // "saved" | "heuristic"
+)
+
+/**
+ * Compact sorted UTF-8 word store for large external dictionaries (100k - 2M+ words).
+ * Uses a single flat UTF-8 ByteArray + IntArray line offsets instead of HashSet<String>
+ * so a 1.37M-word Russian dictionary takes ~35 MB RAM instead of ~180 MB and supports
+ * O(log N) exact and prefix lookups with zero per-comparison string allocations.
+ */
+class ExternalWordStore private constructor(
+    private val data: ByteArray,
+    private val starts: IntArray,
+    private val ends: IntArray
+) {
+    val size: Int get() = starts.size
+
+    fun contains(word: String): Boolean {
+        if (size == 0 || word.isEmpty()) return false
+        val needle = word.lowercase().toByteArray(Charsets.UTF_8)
+        var lo = 0
+        var hi = size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val cmp = compareEntry(mid, needle)
+            when {
+                cmp < 0 -> lo = mid + 1
+                cmp > 0 -> hi = mid - 1
+                else -> return true
+            }
+        }
+        return false
+    }
+
+    fun hasPrefix(prefix: String): Boolean {
+        if (size == 0 || prefix.isEmpty()) return false
+        val needle = prefix.lowercase().toByteArray(Charsets.UTF_8)
+        val idx = lowerBound(needle)
+        return idx < size && startsWithBytes(idx, needle)
+    }
+
+    fun prefixMatches(prefix: String, limit: Int = 10, excludeExact: Boolean = true): List<String> {
+        if (size == 0 || prefix.isEmpty() || limit <= 0) return emptyList()
+        val needle = prefix.lowercase().toByteArray(Charsets.UTF_8)
+        var idx = lowerBound(needle)
+        val out = ArrayList<String>(limit.coerceAtMost(32))
+        while (idx < size && out.size < limit) {
+            if (!startsWithBytes(idx, needle)) break
+            val s = starts[idx]
+            val e = ends[idx]
+            if (!excludeExact || (e - s) != needle.size) {
+                out.add(String(data, s, e - s, Charsets.UTF_8))
+            }
+            idx++
+        }
+        return out
+    }
+
+    private fun lowerBound(needle: ByteArray): Int {
+        var lo = 0
+        var hi = size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (compareEntry(mid, needle) < 0) lo = mid + 1 else hi = mid
+        }
+        return lo
+    }
+
+    private fun compareEntry(idx: Int, needle: ByteArray): Int {
+        val s = starts[idx]
+        val len = ends[idx] - s
+        val minLen = if (len < needle.size) len else needle.size
+        for (i in 0 until minLen) {
+            val a = data[s + i].toInt() and 0xFF
+            val b = needle[i].toInt() and 0xFF
+            if (a != b) return a - b
+        }
+        return len - needle.size
+    }
+
+    private fun startsWithBytes(idx: Int, prefix: ByteArray): Boolean {
+        val s = starts[idx]
+        val len = ends[idx] - s
+        if (len < prefix.size) return false
+        for (i in prefix.indices) {
+            if (data[s + i] != prefix[i]) return false
+        }
+        return true
+    }
+
+    companion object {
+        private const val LF: Byte = 10
+        private const val CR: Byte = 13
+
+        fun fromSortedWords(words: List<String>): ExternalWordStore {
+            if (words.isEmpty()) {
+                return ExternalWordStore(ByteArray(0), IntArray(0), IntArray(0))
+            }
+            val sorted = words.map { it.trim().lowercase() }.filter { it.length >= 2 }.distinct().sorted()
+            val out = java.io.ByteArrayOutputStream(sorted.size * 10)
+            val sList = IntArray(sorted.size)
+            val eList = IntArray(sorted.size)
+            var count = 0
+            for (w in sorted) {
+                val bytes = w.toByteArray(Charsets.UTF_8)
+                val start = out.size()
+                out.write(bytes)
+                sList[count] = start
+                eList[count] = start + bytes.size
+                out.write(10)
+                count++
+            }
+            return ExternalWordStore(out.toByteArray(), sList.copyOf(count), eList.copyOf(count))
+        }
+
+        fun fromSortedBytes(bytes: ByteArray): ExternalWordStore {
+            if (bytes.isEmpty()) {
+                return ExternalWordStore(ByteArray(0), IntArray(0), IntArray(0))
+            }
+            var lines = 0
+            var lineStart = 0
+            for (i in bytes.indices) {
+                if (bytes[i] == LF) {
+                    var lineEnd = i
+                    if (lineEnd > lineStart && bytes[lineEnd - 1] == CR) lineEnd--
+                    if (lineEnd > lineStart) lines++
+                    lineStart = i + 1
+                }
+            }
+            if (lineStart < bytes.size) {
+                var lineEnd = bytes.size
+                if (lineEnd > lineStart && bytes[lineEnd - 1] == CR) lineEnd--
+                if (lineEnd > lineStart) lines++
+            }
+            val sArr = IntArray(lines)
+            val eArr = IntArray(lines)
+            var idx = 0
+            lineStart = 0
+            for (i in bytes.indices) {
+                if (bytes[i] == LF) {
+                    var lineEnd = i
+                    if (lineEnd > lineStart && bytes[lineEnd - 1] == CR) lineEnd--
+                    if (lineEnd > lineStart) {
+                        sArr[idx] = lineStart
+                        eArr[idx] = lineEnd
+                        idx++
+                    }
+                    lineStart = i + 1
+                }
+            }
+            if (lineStart < bytes.size) {
+                var lineEnd = bytes.size
+                if (lineEnd > lineStart && bytes[lineEnd - 1] == CR) lineEnd--
+                if (lineEnd > lineStart) {
+                    sArr[idx] = lineStart
+                    eArr[idx] = lineEnd
+                }
+            }
+            return ExternalWordStore(bytes, sArr, eArr)
+        }
+    }
+}
 
 object BerryEngine {
     const val DOUBLE_SPACE_WINDOW_MS = 700L
@@ -960,6 +1149,22 @@ object BerryEngine {
     }
 
     fun dictionaryStats(): Pair<Int, Int> = activeRuIndex.words.size to activeEnIndex.words.size
+
+    @Volatile
+    private var activeRuExternalStore: ExternalWordStore? = null
+
+    @Volatile
+    private var activeEnExternalStore: ExternalWordStore? = null
+
+    fun setExternalWordStore(isRussian: Boolean, store: ExternalWordStore?) {
+        if (isRussian) activeRuExternalStore = store else activeEnExternalStore = store
+    }
+
+    fun getExternalWordStore(isRussian: Boolean): ExternalWordStore? =
+        if (isRussian) activeRuExternalStore else activeEnExternalStore
+
+    fun externalWordStoreStats(): Pair<Int, Int> =
+        (activeRuExternalStore?.size ?: 0) to (activeEnExternalStore?.size ?: 0)
 
     private val RU_BIGRAMS = mapOf(
         "привет" to listOf("как", "что", "давай", "давно", "будешь", "слушай"),
@@ -2608,6 +2813,8 @@ object BerryEngine {
         val lower = clean.lowercase()
         val lexSet = (if (isRussian) activeRuIndex else activeEnIndex).wordSet
         if (lexSet.contains(lower)) return true
+        val extStore = if (isRussian) activeRuExternalStore else activeEnExternalStore
+        if (extStore != null && extStore.contains(lower)) return true
         if (learned.any { it.trim().equals(lower, ignoreCase = true) }) return true
         if (externalWords.any { it.trim().equals(lower, ignoreCase = true) }) return true
         if (contacts.any { it.trim().equals(lower, ignoreCase = true) }) return true
@@ -2628,6 +2835,310 @@ object BerryEngine {
         if (!userDictionaries && !hasAutocorrect) return null
         if (isKnownWord(clean, isRussian, learned, contacts, externalWords)) return null
         return clean
+    }
+
+    const val MAX_APP_LAYOUT_PROFILES = 60
+
+    private val TERMINAL_CODE_TOKENS = listOf(
+        "com.termux", "termux", "termius", "juicessh", "connectbot",
+        "jackpal.androidterm", "com.server.auditor", "ssh", "terminal",
+        "console", "shell", "bash", "coder", "acode", "spck", "droidvim",
+        "replit", "vscode", "github", "gitlab", "com.foxdebug.acode",
+        "ru.iiec.pydroid", "com.rhmsoft.code", "com.vscodium", "com.qedit"
+    )
+
+    private val BROWSER_MESSENGER_RU_TOKENS = listOf(
+        "chrome", "firefox", "fenix", "yandex.browser", "opera", "vivaldi",
+        "brave", "duckduckgo", "kiwibrowser", "samsung.android.app.sbrowser",
+        "microsoft.emmx", "mi.globalbrowser", "uc.browser", "torproject",
+        "bromite", "cromite", "browser", "via.gp", "aloha", "soul",
+        "yandex.searchplugin", "telegram", "ayugram", "exteragram",
+        "nekogram", "plusmessenger", "whatsapp", "viber", "vkontakte",
+        "vk.im", "max", "ok.android", "avito", "discord", "signal",
+        "messenger", "icq", "tamtam", "imo", "mms", "messaging", "sms"
+    )
+
+    private val SHORT_BOUNDARY_APP_TOKENS = setOf(
+        "ssh", "bash", "max", "icq", "imo", "mms", "sms", "soul"
+    )
+
+    private val NON_PKG_CHARS_REGEX = Regex("[^a-z0-9._-]+")
+
+    private fun matchesAppToken(pkg: String, token: String): Boolean {
+        return if (token in SHORT_BOUNDARY_APP_TOKENS) {
+            Regex("(^|[._-])" + Regex.escape(token) + "([._-]|$)").containsMatchIn(pkg)
+        } else {
+            pkg.contains(token)
+        }
+    }
+
+    fun normalizePackageName(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        val cleaned = raw.trim().lowercase()
+            .replace(NON_PKG_CHARS_REGEX, "")
+            .take(160)
+        return if (cleaned.length >= 2) cleaned else ""
+    }
+
+    fun inferDefaultAppLang(rawPackageName: String?): String? {
+        val pkg = normalizePackageName(rawPackageName)
+        if (pkg.isEmpty()) return null
+        if (TERMINAL_CODE_TOKENS.any { matchesAppToken(pkg, it) }) return "en"
+        if (BROWSER_MESSENGER_RU_TOKENS.any { matchesAppToken(pkg, it) }) return "ru"
+        return null
+    }
+
+    fun resolvePerAppProfile(
+        packageName: String?,
+        profiles: List<AppLayoutProfile>,
+        enabled: Boolean,
+        isIncognito: Boolean = false,
+        fieldKind: String = "standard",
+        fallbackIsRussian: Boolean = true,
+        fallbackLayoutMode: String = "qwerty"
+    ): ResolvedAppProfile? {
+        if (!enabled) return null
+        if (isIncognito) return null
+        if (fieldKind == "password" || fieldKind == "otp") return null
+
+        val pkg = normalizePackageName(packageName)
+        if (pkg.isEmpty()) return null
+
+        val saved = profiles.firstOrNull { normalizePackageName(it.packageName) == pkg }
+        if (saved != null) {
+            return ResolvedAppProfile(
+                packageName = pkg,
+                isRussian = saved.isRussian,
+                layoutMode = if (saved.layoutMode == "t9") "t9" else "qwerty",
+                source = "saved"
+            )
+        }
+
+        val inferred = inferDefaultAppLang(pkg)
+        if (inferred != null) {
+            return ResolvedAppProfile(
+                packageName = pkg,
+                isRussian = (inferred == "ru"),
+                layoutMode = if (fallbackLayoutMode == "t9") "t9" else "qwerty",
+                source = "heuristic"
+            )
+        }
+
+        return null
+    }
+
+    fun formatAppDisplayLabel(rawPackageName: String): String {
+        val pkg = normalizePackageName(rawPackageName)
+        if (pkg.isEmpty()) return "По умолчанию"
+        return when (pkg) {
+            "org.telegram.messenger" -> "Telegram"
+            "com.radolyn.ayugram" -> "AyuGram"
+            "com.android.chrome" -> "Chrome"
+            "org.mozilla.firefox", "org.mozilla.fenix" -> "Firefox"
+            "com.yandex.browser" -> "Яндекс Браузер"
+            "com.termux" -> "Termux"
+            "com.google.android.keep" -> "Заметки"
+            else -> {
+                val last = pkg.split('.').lastOrNull { it.isNotBlank() } ?: pkg
+                last.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+            }
+        }
+    }
+
+    val SOUND_PROFILE_IDS = listOf("blackberry", "nokia", "soft", "mechanical")
+    const val DEFAULT_SOUND_PROFILE = "blackberry"
+
+    fun normalizeSoundProfile(raw: String?): String {
+        val clean = raw?.trim()?.lowercase().orEmpty()
+        return if (clean in SOUND_PROFILE_IDS) clean else DEFAULT_SOUND_PROFILE
+    }
+
+    fun soundProfileLabel(raw: String?): String = when (normalizeSoundProfile(raw)) {
+        "nokia" -> "Nokia"
+        "soft" -> "Мягкий тап"
+        "mechanical" -> "Механика"
+        else -> "BlackBerry"
+    }
+
+    fun soundProfileDescription(raw: String?): String = when (normalizeSoundProfile(raw)) {
+        "nokia" -> "Звонкий короткий тон кнопочного телефона"
+        "soft" -> "Тихий и округлый отклик без резкости"
+        "mechanical" -> "Лёгкий тактильный свитч с чётким кликом"
+        else -> "Классический чёткий щелчок клавиши"
+    }
+
+    fun resolveSoundKeySpec(
+        profileRaw: String?,
+        roleRaw: String,
+        specialKeyTones: Boolean = true
+    ): SoundKeySpec {
+        val profile = normalizeSoundProfile(profileRaw)
+        val normalizedRole = when (roleRaw.trim().lowercase()) {
+            "flick" -> "flick"
+            "space" -> if (specialKeyTones) "space" else "standard"
+            "enter" -> if (specialKeyTones) "enter" else "standard"
+            "backspace", "delete" -> if (specialKeyTones) "backspace" else "standard"
+            else -> "standard"
+        }
+        return when (profile) {
+            "nokia" -> when (normalizedRole) {
+                "flick" -> SoundKeySpec(2450.0, 4600.0, 11, 350.0, 0.30, 0.82f, 1.04f)
+                "space" -> SoundKeySpec(1120.0, 2240.0, 18, 250.0, 0.28, 1.05f, 0.96f)
+                "enter" -> SoundKeySpec(1520.0, 3040.0, 17, 260.0, 0.32, 1.02f, 1.0f)
+                "backspace" -> SoundKeySpec(1320.0, 2640.0, 12, 360.0, 0.22, 0.86f, 0.94f)
+                else -> SoundKeySpec(1950.0, 3900.0, 14, 320.0, 0.35, 0.95f, 1.0f)
+            }
+            "soft" -> when (normalizedRole) {
+                "flick" -> SoundKeySpec(980.0, 1780.0, 10, 340.0, 0.06, 0.68f, 1.0f)
+                "space" -> SoundKeySpec(420.0, 780.0, 20, 220.0, 0.05, 0.92f, 0.92f)
+                "enter" -> SoundKeySpec(540.0, 1020.0, 17, 240.0, 0.07, 0.86f, 0.96f)
+                "backspace" -> SoundKeySpec(480.0, 860.0, 12, 340.0, 0.04, 0.72f, 0.95f)
+                else -> SoundKeySpec(680.0, 1260.0, 14, 290.0, 0.08, 0.78f, 1.0f)
+            }
+            "mechanical" -> when (normalizedRole) {
+                "flick" -> SoundKeySpec(2150.0, 4300.0, 13, 270.0, 0.68, 0.86f, 1.04f)
+                "space" -> SoundKeySpec(640.0, 1750.0, 26, 185.0, 0.72, 1.15f, 0.90f)
+                "enter" -> SoundKeySpec(880.0, 2320.0, 22, 205.0, 0.76, 1.08f, 0.95f)
+                "backspace" -> SoundKeySpec(1180.0, 2760.0, 16, 260.0, 0.62, 0.94f, 0.97f)
+                else -> SoundKeySpec(1620.0, 3560.0, 19, 230.0, 0.78, 1.0f, 1.0f)
+            }
+            else -> when (normalizedRole) {
+                "flick" -> SoundKeySpec(1850.0, 3400.0, 12, 280.0, 0.55, 0.85f, 1.0f)
+                "space" -> SoundKeySpec(760.0, 1480.0, 22, 210.0, 0.42, 1.12f, 0.94f)
+                "enter" -> SoundKeySpec(1020.0, 2150.0, 19, 240.0, 0.50, 1.05f, 0.98f)
+                "backspace" -> SoundKeySpec(980.0, 1820.0, 14, 310.0, 0.36, 0.90f, 0.96f)
+                else -> SoundKeySpec(1350.0, 2900.0, 16, 280.0, 0.55, 1.0f, 1.0f)
+            }
+        }
+    }
+
+    fun soundWavFileName(profileRaw: String?, roleRaw: String): String {
+        val profile = normalizeSoundProfile(profileRaw)
+        val role = when (roleRaw.trim().lowercase()) {
+            "flick" -> "flick"
+            "space" -> "space"
+            "enter" -> "enter"
+            "backspace", "delete" -> "backspace"
+            else -> "standard"
+        }
+        return when {
+            profile == "blackberry" && role == "standard" -> "berry_click.wav"
+            profile == "blackberry" && role == "flick" -> "berry_tick.wav"
+            else -> "berry_${profile}_${role}.wav"
+        }
+    }
+
+    const val TOUCH_OFFSET_MIN = -12f
+    const val TOUCH_OFFSET_MAX = 12f
+    const val TOUCH_CALIBRATION_MIN_ACTIVE_OFFSET = 0.25f
+    const val TOUCH_CALIBRATION_MAX_SAMPLES = 5000
+
+    fun clampTouchOffset(raw: Float): Float {
+        if (!raw.isFinite()) return 0f
+        val clamped = raw.coerceIn(TOUCH_OFFSET_MIN, TOUCH_OFFSET_MAX)
+        val rounded = kotlin.math.round(clamped * 2f) / 2f
+        return if (rounded == -0f) 0f else rounded
+    }
+
+    fun clampTouchCalibrationSamples(raw: Int): Int =
+        raw.coerceIn(0, TOUCH_CALIBRATION_MAX_SAMPLES)
+
+    fun applyTouchBiasSample(
+        current: TouchCalibrationState,
+        dxDp: Float,
+        dyDp: Float,
+        keyWidthDp: Float,
+        keyHeightDp: Float
+    ): TouchCalibrationState {
+        if (!dxDp.isFinite() || !dyDp.isFinite() || keyWidthDp <= 4f || keyHeightDp <= 4f) {
+            return current
+        }
+        if (abs(dxDp) > keyWidthDp * 0.65f || abs(dyDp) > keyHeightDp * 0.65f) {
+            return current
+        }
+        val count = clampTouchCalibrationSamples(current.sampleCount)
+        val alpha = if (count < 20) (1f / (count + 1)).coerceIn(0.06f, 0.25f) else 0.05f
+        val nextX = (current.offsetX + (dxDp - current.offsetX) * alpha).coerceIn(TOUCH_OFFSET_MIN, TOUCH_OFFSET_MAX)
+        val nextY = (current.offsetY + (dyDp - current.offsetY) * alpha).coerceIn(TOUCH_OFFSET_MIN, TOUCH_OFFSET_MAX)
+        return TouchCalibrationState(
+            offsetX = kotlin.math.round(nextX * 100f) / 100f,
+            offsetY = kotlin.math.round(nextY * 100f) / 100f,
+            sampleCount = (count + 1).coerceAtMost(TOUCH_CALIBRATION_MAX_SAMPLES)
+        )
+    }
+
+    fun computeGuidedCalibrationOffset(samplesDp: List<Pair<Float, Float>>): TouchCalibrationState? {
+        val valid = samplesDp.filter { (dx, dy) ->
+            dx.isFinite() && dy.isFinite() && abs(dx) <= 32f && abs(dy) <= 32f
+        }
+        if (valid.isEmpty()) return null
+
+        fun trimmedMean(values: List<Float>): Float {
+            val sorted = values.sorted()
+            val slice = if (sorted.size >= 6) sorted.subList(1, sorted.size - 1) else sorted
+            return slice.sum() / slice.size.toFloat()
+        }
+
+        return TouchCalibrationState(
+            offsetX = clampTouchOffset(trimmedMean(valid.map { it.first })),
+            offsetY = clampTouchOffset(trimmedMean(valid.map { it.second })),
+            sampleCount = clampTouchCalibrationSamples(valid.size)
+        )
+    }
+
+    fun resolveCalibratedKeyChar(
+        touchX: Float,
+        touchY: Float,
+        keyCenters: Map<Char, Pair<Float, Float>>,
+        keySizes: Map<Char, Pair<Float, Float>>,
+        offsetXPx: Float,
+        offsetYPx: Float,
+        enabled: Boolean,
+        fallbackChar: Char,
+        defaultKeyWidth: Float = 80f,
+        defaultKeyHeight: Float = 110f
+    ): Char {
+        if (!enabled || keyCenters.isEmpty()) return fallbackChar
+        if (abs(offsetXPx) < 0.75f && abs(offsetYPx) < 0.75f) return fallbackChar
+
+        val adjX = touchX - offsetXPx
+        val adjY = touchY - offsetYPx
+
+        var bestChar = fallbackChar
+        var bestDist = Float.MAX_VALUE
+        for ((ch, center) in keyCenters) {
+            val sz = keySizes[ch]
+            val kw = (sz?.first ?: defaultKeyWidth).coerceAtLeast(8f)
+            val kh = (sz?.second ?: defaultKeyHeight).coerceAtLeast(8f)
+            val nx = (adjX - center.first) / kw
+            val ny = (adjY - center.second) / kh
+            if (abs(nx) > 0.72f || abs(ny) > 0.72f) continue
+            val dist = nx * nx + ny * ny
+            if (dist < bestDist) {
+                bestDist = dist
+                bestChar = ch
+            }
+        }
+        return bestChar
+    }
+
+    fun formatTouchBiasSummary(offsetX: Float, offsetY: Float, enabled: Boolean): String {
+        if (!enabled) return "Выкл"
+        val ox = clampTouchOffset(offsetX)
+        val oy = clampTouchOffset(offsetY)
+        if (abs(ox) < 0.25f && abs(oy) < 0.25f) return "По центру"
+        fun fmt(v: Float): String = (if (v > 0f) "+" else "") + String.format(java.util.Locale.US, "%.1f", v)
+        return "X ${fmt(ox)} · Y ${fmt(oy)} dp"
+    }
+
+    fun describeTouchBiasDirection(offsetX: Float, offsetY: Float): String {
+        val ox = clampTouchOffset(offsetX)
+        val oy = clampTouchOffset(offsetY)
+        val parts = ArrayList<String>(2)
+        if (ox <= -0.5f) parts.add("левее") else if (ox >= 0.5f) parts.add("правее")
+        if (oy <= -0.5f) parts.add("выше") else if (oy >= 0.5f) parts.add("ниже")
+        return if (parts.isEmpty()) "Касания точно по центру клавиши"
+        else "Палец обычно попадает ${parts.joinToString(" и ")} центра"
     }
 
     fun correctTypo(
@@ -2651,11 +3162,13 @@ object BerryEngine {
         val lexSet = index.wordSet
         val lexicon = index.words
         val masks = index.masks
+        val extStore = if (isRussian) activeRuExternalStore else activeEnExternalStore
         val converted = convertWrongLayout(lower, isRussian)
         if (isKnownWord(rawWord, isRussian, learned, contacts, externalWords)) {
             return null
         }
         if (converted.isNotEmpty() && !isBlocked(converted) && (lexSet.contains(converted) ||
+                (extStore != null && extStore.contains(converted)) ||
                 learned.any { it.equals(converted, ignoreCase = true) } ||
                 externalWords.any { it.equals(converted, ignoreCase = true) } ||
                 contacts.any { it.equals(converted, ignoreCase = true) })
@@ -2666,6 +3179,7 @@ object BerryEngine {
         if (lower.length < 3) return null
         val bucket = index.byFirstChar[lower[0]].orEmpty()
         val isPrefix = bucket.any { !isBlocked(it) && it.startsWith(lower) } ||
+            (extStore != null && extStore.hasPrefix(lower)) ||
             learned.any { !isBlocked(it) && it.lowercase().startsWith(lower) } ||
             externalWords.any { !isBlocked(it) && it.lowercase().startsWith(lower) } ||
             contacts.any { !isBlocked(it) && it.lowercase().startsWith(lower) }
@@ -2859,6 +3373,12 @@ object BerryEngine {
         }
         scanPersonal(learned, 104)
         scanPersonal(externalWords, 97)
+        val extStore = if (isRussian) activeRuExternalStore else activeEnExternalStore
+        if (extStore != null) {
+            for (w in extStore.prefixMatches(lower, limit = 8, excludeExact = false)) {
+                pushCandidate(w, 84)
+            }
+        }
         scanPersonal(contacts, 96)
 
         return scored.entries
@@ -3088,6 +3608,17 @@ object BerryEngine {
                     add(matchCase(currentWord, w, shiftMode), 86 - matched * 2 + bgBoost)
                     matched++
                     if (matched >= 10) break
+                }
+            }
+            if (settings.userDictionaries && policy.allowUserDictionary) {
+                val extStore = if (isRussian) activeRuExternalStore else activeEnExternalStore
+                if (extStore != null) {
+                    val storeMatches = extStore.prefixMatches(lower, limit = 10, excludeExact = true)
+                    storeMatches.forEachIndexed { idx, w ->
+                        if (blocked.isEmpty() || !blocked.contains(w)) {
+                            add(matchCase(currentWord, w, shiftMode), 80 - idx)
+                        }
+                    }
                 }
             }
             if (settings.xt9Enabled && lower.length >= 2) {
@@ -3590,6 +4121,56 @@ object BerryEngine {
             }
         }
         return result
+    }
+
+    const val DEFAULT_AUTO_UPDATE_INTERVAL_HOURS = 24
+    val AUTO_UPDATE_INTERVAL_OPTIONS = listOf(0, 1, 6, 12, 24)
+
+    fun normalizeAutoUpdateIntervalHours(raw: Int): Int {
+        return if (raw in AUTO_UPDATE_INTERVAL_OPTIONS) raw else DEFAULT_AUTO_UPDATE_INTERVAL_HOURS
+    }
+
+    fun formatAutoUpdateIntervalLabel(hours: Int): String {
+        val norm = normalizeAutoUpdateIntervalHours(hours)
+        return if (norm == 0) "Выкл" else "$norm ч"
+    }
+
+    fun parseSemverTuple(tag: String?): Triple<Int, Int, Int>? {
+        if (tag.isNullOrBlank()) return null
+        val match = Regex("v?(\\d+)\\.(\\d+)\\.(\\d+)", RegexOption.IGNORE_CASE).find(tag.trim())
+            ?: return null
+        val major = match.groupValues[1].toIntOrNull() ?: return null
+        val minor = match.groupValues[2].toIntOrNull() ?: return null
+        val patch = match.groupValues[3].toIntOrNull() ?: return null
+        return Triple(major, minor, patch)
+    }
+
+    fun isNewerVersion(latestTag: String?, currentVersion: String): Boolean {
+        val latest = parseSemverTuple(latestTag) ?: return false
+        val current = parseSemverTuple(currentVersion) ?: return false
+        if (latest.first != current.first) return latest.first > current.first
+        if (latest.second != current.second) return latest.second > current.second
+        return latest.third > current.third
+    }
+
+    fun shouldAutoCheckUpdate(intervalHours: Int, lastCheckedAtMs: Long, nowMs: Long): Boolean {
+        val interval = normalizeAutoUpdateIntervalHours(intervalHours)
+        if (interval <= 0) return false
+        if (lastCheckedAtMs <= 0L) return true
+        if (lastCheckedAtMs > nowMs) return false
+        return (nowMs - lastCheckedAtMs) >= interval.toLong() * 3_600_000L
+    }
+
+    fun formatLastCheckedRelative(lastCheckedAtMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+        if (lastCheckedAtMs <= 0L) return "никогда"
+        val diffMs = (nowMs - lastCheckedAtMs).coerceAtLeast(0L)
+        val diffMin = diffMs / 60_000L
+        if (diffMin < 1L) return "только что"
+        if (diffMin < 60L) return "$diffMin мин назад"
+        val diffHours = diffMin / 60L
+        if (diffHours < 24L) return "$diffHours ч назад"
+        val diffDays = diffHours / 24L
+        return "$diffDays дн назад"
     }
 
     fun ruPlural(n: Int, one: String, few: String, many: String): String {

@@ -1,5 +1,5 @@
-export const APP_VERSION = '0.0.33';
-export const APP_VERSION_CODE = 263;
+export const APP_VERSION = '0.0.34';
+export const APP_VERSION_CODE = 264;
 export const DEFAULT_GITHUB_REPO = 'ypBa4ev/BerryType';
 
 export const ALLOWED_GITHUB_HOSTS = new Set([
@@ -86,3 +86,53 @@ export function isNewerVersion(latestTag: string, currentVersion: string): boole
   }
   return false;
 }
+
+export const AUTO_UPDATE_INTERVAL_OPTIONS = [0, 1, 6, 12, 24] as const;
+export type AutoUpdateIntervalHours = (typeof AUTO_UPDATE_INTERVAL_OPTIONS)[number];
+export const DEFAULT_AUTO_UPDATE_INTERVAL_HOURS: AutoUpdateIntervalHours = 24;
+
+export function normalizeAutoUpdateIntervalHours(raw: unknown): AutoUpdateIntervalHours {
+  const num = Number(raw);
+  if (num === 0 || num === 1 || num === 6 || num === 12 || num === 24) {
+    return num;
+  }
+  return DEFAULT_AUTO_UPDATE_INTERVAL_HOURS;
+}
+
+export function formatAutoUpdateIntervalLabel(hours: number): string {
+  const normalized = normalizeAutoUpdateIntervalHours(hours);
+  return normalized === 0 ? 'Выкл' : `${normalized} ч`;
+}
+
+export function shouldAutoCheckUpdate(params: {
+  intervalHours: number;
+  lastCheckedAtMs: number;
+  nowMs?: number;
+}): boolean {
+  const interval = normalizeAutoUpdateIntervalHours(params.intervalHours);
+  if (interval <= 0) return false;
+  const now = params.nowMs ?? Date.now();
+  if (!Number.isFinite(params.lastCheckedAtMs) || params.lastCheckedAtMs <= 0) {
+    return true;
+  }
+  if (params.lastCheckedAtMs > now) return false;
+  return now - params.lastCheckedAtMs >= interval * 3_600_000;
+}
+
+export function formatLastCheckedRelative(
+  lastCheckedAtMs: number | null | undefined,
+  nowMs: number = Date.now()
+): string {
+  if (!lastCheckedAtMs || !Number.isFinite(lastCheckedAtMs) || lastCheckedAtMs <= 0) {
+    return 'никогда';
+  }
+  const diffMs = Math.max(0, nowMs - lastCheckedAtMs);
+  const diffMin = Math.floor(diffMs / 60_000);
+  if (diffMin < 1) return 'только что';
+  if (diffMin < 60) return `${diffMin} мин назад`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `${diffHours} ч назад`;
+  const diffDays = Math.floor(diffHours / 24);
+  return `${diffDays} дн назад`;
+}
+

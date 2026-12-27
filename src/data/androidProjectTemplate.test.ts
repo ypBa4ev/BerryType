@@ -207,8 +207,8 @@ test('android GitHub template exports full 6-file Kotlin Compose IME architectur
   assert.ok(gradle.includes('BERRY_KEY_PASSWORD'));
   assert.equal(gradle.includes('berrytype-update-key'), false, 'Hardcoded keystore password must be removed');
   assert.ok(gradle.includes('storeType = "PKCS12"'));
-  assert.ok(gradle.includes('versionCode = if (buildNum <= 1) 263 else 256 + buildNum'));
-  assert.ok(gradle.includes('versionName = "0.0.33"'));
+  assert.ok(gradle.includes('versionCode = if (buildNum <= 1) 264 else 256 + buildNum'));
+  assert.ok(gradle.includes('versionName = "0.0.34"'));
   assert.ok(gradle.includes('buildConfig = true'));
   assert.ok(gradle.includes('isMinifyEnabled = true'));
   assert.ok(gradle.includes('isShrinkResources = true'));
@@ -570,12 +570,18 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
 
   const readme = byPath.get('README.md')!;
   assert.ok(
-    readme.includes('v0.0.33') &&
+    readme.includes('v0.0.34') &&
+      readme.includes('v0.0.33') &&
       readme.includes('v0.0.32') &&
       readme.includes('v0.0.31') &&
       readme.includes('v0.0.30') &&
       readme.includes('v0.0.29') &&
       readme.includes('v0.0.28') &&
+      readme.includes('Автоматическая проверка обновлений') &&
+      readme.includes('Память раскладки и режима по приложениям') &&
+      readme.includes('5 000 слов') &&
+      readme.includes('Звуковые профили клавиш') &&
+      readme.includes('калибровка зон нажатия') &&
       readme.includes('Режим подсказок') &&
       readme.includes('Свайп от буквы') &&
       readme.includes('На панели (GBoard)') &&
@@ -628,7 +634,7 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
       readme.includes('T9 (3×4)') &&
       readme.includes('джойстик') &&
       readme.includes('15 000+'),
-    'README.md must document current v0.0.33 features including prediction mode toggle, collapsible settings accordions, model status, translation cache, split CI/CD, and modularization, plus v0.0.32/v0.0.31/v0.0.30/v0.0.29/v0.0.28 capabilities'
+    'README.md must document current v0.0.34 features including auto-update check, per-app layout memory, large external dictionary import, key sound profiles, and touch hitbox calibration, plus v0.0.33/v0.0.32/v0.0.31/v0.0.30/v0.0.29/v0.0.28 capabilities'
   );
 
   const workflow = byPath.get('.github/workflows/android-apk.yml')!;
@@ -653,7 +659,7 @@ test('BerryImeService and BerryEngine include full BlackBerry UI, AI, tactile fe
   assert.ok(workflow.includes('softprops/action-gh-release@v3'), 'Workflow must publish APK release with Node 24 action-gh-release@v3');
   assert.ok(workflow.includes('secrets.BERRY_KEYSTORE_BASE64'), 'Workflow must decode signing keystore from GitHub Secrets');
   assert.ok(workflow.includes('gradle assembleRelease --no-daemon'), 'Workflow must build Release APK');
-  assert.ok(workflow.includes('app-release.apk') && workflow.includes('berrytype-v0.0.33-release-apk'), 'Workflow must upload and publish signed Release APK');
+  assert.ok(workflow.includes('app-release.apk') && workflow.includes('berrytype-v0.0.34-release-apk'), 'Workflow must upload and publish signed Release APK');
   assert.ok(workflow.includes('Verify signed Release APK'), 'Workflow must verify signed Release APK output exists');
   assert.ok(workflow.includes('EXPECTED_CERT_SHA256') && workflow.includes('apksigner'), 'Workflow must verify APK SHA-256 matches keystore');
   assert.equal(workflow.includes('assembleDebug'), false, 'Workflow should no longer build debug APK');
@@ -1430,6 +1436,201 @@ test('Android template groups settings into collapsible accordions with live sum
   const accentDeclIdx = mainActivity.indexOf('val activeAccentHex = BerryEngine.normalizeAccentHex');
   const monetGroupIdx = mainActivity.indexOf('title = "Тема и палитра Monet"');
   assert.ok(accentDeclIdx > 0 && monetGroupIdx > accentDeclIdx, 'activeAccentHex must be hoisted above Monet CollapsibleSettingsGroup');
+});
+
+test('Android template implements automatic update checks with WorkManager, interval options, Wi-Fi-only toggle, and quiet badge', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+  const prefs = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryPrefs.kt')!;
+  const engine = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryEngine.kt')!;
+  const activity = byPath.get('android/app/src/main/java/dev/berrytype/ime/MainActivity.kt')!;
+  const gradle = byPath.get('android/app/build.gradle.kts')!;
+  const manifest = byPath.get('android/app/src/main/AndroidManifest.xml')!;
+  const proguard = byPath.get('android/app/proguard-rules.pro')!;
+  const tests = byPath.get('android/app/src/test/java/dev/berrytype/ime/BerryEngineTest.kt')!;
+
+  assert.ok(gradle.includes('androidx.work:work-runtime-ktx:2.9.1'));
+  assert.ok(manifest.includes('android.permission.ACCESS_NETWORK_STATE'));
+  assert.ok(proguard.includes('dev.berrytype.ime.BerryUpdateWorker'));
+  assert.ok(
+    engine.includes('AUTO_UPDATE_INTERVAL_OPTIONS') &&
+      engine.includes('fun shouldAutoCheckUpdate(') &&
+      engine.includes('fun isNewerVersion(') &&
+      engine.includes('fun formatLastCheckedRelative(')
+  );
+  assert.ok(
+    prefs.includes('val autoUpdateIntervalHours: Int = 24') &&
+      prefs.includes('val autoUpdateWifiOnly: Boolean = true') &&
+      prefs.includes('"autoUpdateIntervalHours"') &&
+      prefs.includes('"autoUpdateWifiOnly"') &&
+      prefs.includes('data class CachedUpdateState(') &&
+      prefs.includes('fun saveCachedUpdateState(')
+  );
+  assert.ok(
+    activity.includes('class BerryUpdateWorker(') &&
+      activity.includes('object BerryUpdateScheduler') &&
+      activity.includes('NetworkType.UNMETERED') &&
+      activity.includes('ExistingPeriodicWorkPolicy.UPDATE') &&
+      activity.includes('Автопроверка обновлений') &&
+      activity.includes('Только по Wi-Fi') &&
+      activity.includes('BerryUpdateScheduler.sync(')
+  );
+  assert.ok(tests.includes('fun testAutoUpdateSchedulingHelpers()'));
+});
+
+test('Android template implements per-app layout and language memory with RU defaults for browsers/messengers and EN for terminals', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+  const prefs = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryPrefs.kt')!;
+  const engine = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryEngine.kt')!;
+  const service = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryImeService.kt')!;
+  const activity = byPath.get('android/app/src/main/java/dev/berrytype/ime/MainActivity.kt')!;
+  const tests = byPath.get('android/app/src/test/java/dev/berrytype/ime/BerryEngineTest.kt')!;
+
+  assert.ok(
+    engine.includes('data class AppLayoutProfile(') &&
+      engine.includes('data class ResolvedAppProfile(') &&
+      engine.includes('const val MAX_APP_LAYOUT_PROFILES = 60') &&
+      engine.includes('fun normalizePackageName(') &&
+      engine.includes('fun inferDefaultAppLang(') &&
+      engine.includes('fun resolvePerAppProfile(')
+  );
+  assert.ok(
+    prefs.includes('val perAppMemoryEnabled: Boolean = true') &&
+      prefs.includes('"perAppMemoryEnabled"') &&
+      prefs.includes('"app_layout_profiles"') &&
+      prefs.includes('fun loadAppLayoutProfiles(') &&
+      prefs.includes('fun upsertAppLayoutProfile(') &&
+      prefs.includes('fun removeAppLayoutProfile(') &&
+      prefs.includes('fun clearAppLayoutProfiles(')
+  );
+  assert.ok(
+    service.includes('var lastResolvedAppPkg by remember') &&
+      service.includes('BerryEngine.resolvePerAppProfile(') &&
+      service.includes('BerryPrefs.upsertAppLayoutProfile(')
+  );
+  assert.ok(
+    activity.includes('title = "Память по приложениям"') &&
+      activity.includes('Запоминать язык и режим по приложениям') &&
+      activity.includes('BerryPrefs.clearAppLayoutProfiles(')
+  );
+  assert.ok(tests.includes('fun testPerAppLayoutMemoryHelpers()'));
+});
+
+test('Android template supports large external dictionaries (up to 2M words) with file-backed storage and ExternalWordStore', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+  const prefs = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryPrefs.kt')!;
+  const engine = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryEngine.kt')!;
+  const service = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryImeService.kt')!;
+  const activity = byPath.get('android/app/src/main/java/dev/berrytype/ime/MainActivity.kt')!;
+  const tests = byPath.get('android/app/src/test/java/dev/berrytype/ime/BerryEngineTest.kt')!;
+
+  assert.ok(!prefs.includes('seen.size >= 5000'), 'parseDictionaryText must not truncate at 5000 words');
+  assert.ok(
+    prefs.includes('MAX_EXTERNAL_DICT_WORDS = 2_000_000') &&
+      prefs.includes('fun importExternalDictionaryFromStream(') &&
+      prefs.includes('fun loadActiveExternalWordStore(') &&
+      prefs.includes('fun searchExternalDictionaryWords(') &&
+      prefs.includes('val isFileBacked: Boolean = false') &&
+      prefs.includes('val wordCount: Int = words.size')
+  );
+  assert.ok(
+    engine.includes('class ExternalWordStore private constructor(') &&
+      engine.includes('fun setExternalWordStore(') &&
+      engine.includes('extStore.contains(') &&
+      engine.includes('extStore.prefixMatches(')
+  );
+  assert.ok(
+    service.includes('BerryPrefs.loadActiveExternalWordStore(') &&
+      service.includes('BerryEngine.setExternalWordStore(')
+  );
+  assert.ok(
+    activity.includes('BerryPrefs.importExternalDictionaryFromStream(') &&
+      activity.includes('BerryPrefs.searchExternalDictionaryWords(') &&
+      activity.includes('64L * 1024L * 1024L') &&
+      activity.includes('dict.wordCount')
+  );
+  assert.ok(tests.includes('fun testExternalWordStoreLookup()'));
+});
+
+test('Android template includes key sound profile presets and distinct space/enter/backspace tones', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+  const prefs = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryPrefs.kt')!;
+  const engine = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryEngine.kt')!;
+  const theme = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryTheme.kt')!;
+  const service = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryImeService.kt')!;
+  const activity = byPath.get('android/app/src/main/java/dev/berrytype/ime/MainActivity.kt')!;
+  const tests = byPath.get('android/app/src/test/java/dev/berrytype/ime/BerryEngineTest.kt')!;
+
+  assert.ok(
+    engine.includes('data class SoundKeySpec(') &&
+      engine.includes('listOf("blackberry", "nokia", "soft", "mechanical")') &&
+      engine.includes('fun resolveSoundKeySpec(') &&
+      engine.includes('fun soundWavFileName(')
+  );
+  assert.ok(
+    prefs.includes('val soundProfile: String = "blackberry"') &&
+      prefs.includes('val soundSpecialKeyTones: Boolean = true') &&
+      prefs.includes('"sound_profile"') &&
+      prefs.includes('"sound_special_key_tones"') &&
+      prefs.includes('"soundProfile"') &&
+      prefs.includes('"soundSpecialKeyTones"')
+  );
+  assert.ok(
+    theme.includes('SoundPool') &&
+      theme.includes('berry_click.wav') &&
+      theme.includes('soundRole: String') &&
+      theme.includes('ensureSampleLoaded(')
+  );
+  assert.ok(
+    service.includes('soundRole = "space"') &&
+      service.includes('soundRole = "enter"') &&
+      service.includes('soundRole = "backspace"')
+  );
+  assert.ok(
+    activity.includes('Профиль звука') &&
+      activity.includes('Отдельный тон для пробела, Enter и Backspace') &&
+      activity.includes('BerryEngine.SOUND_PROFILE_IDS')
+  );
+  assert.ok(tests.includes('fun testSoundProfileHelpers()'));
+});
+
+test('Android template includes local touch hitbox calibration and guided 8-tap test', () => {
+  const files = getAndroidGitHubTemplateFiles();
+  const byPath = new Map(files.map((f) => [f.path, String(f.content)]));
+  const prefs = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryPrefs.kt')!;
+  const engine = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryEngine.kt')!;
+  const service = byPath.get('android/app/src/main/java/dev/berrytype/ime/BerryImeService.kt')!;
+  const activity = byPath.get('android/app/src/main/java/dev/berrytype/ime/MainActivity.kt')!;
+  const tests = byPath.get('android/app/src/test/java/dev/berrytype/ime/BerryEngineTest.kt')!;
+
+  assert.ok(
+    engine.includes('data class TouchCalibrationState(') &&
+      engine.includes('fun applyTouchBiasSample(') &&
+      engine.includes('fun computeGuidedCalibrationOffset(') &&
+      engine.includes('fun resolveCalibratedKeyChar(')
+  );
+  assert.ok(
+    prefs.includes('val touchCalibrationEnabled: Boolean = true') &&
+      prefs.includes('val touchCalibrationAuto: Boolean = true') &&
+      prefs.includes('val touchOffsetX: Float = 0f') &&
+      prefs.includes('val touchOffsetY: Float = 0f') &&
+      prefs.includes('"touch_offset_x"') &&
+      prefs.includes('"touchOffsetX"')
+  );
+  assert.ok(
+    service.includes('glideKeySizes') &&
+      service.includes('BerryEngine.resolveCalibratedKeyChar(') &&
+      service.includes('BerryEngine.applyTouchBiasSample(')
+  );
+  assert.ok(
+    activity.includes('title = "Калибровка зон нажатия"') &&
+      activity.includes('Автокалибровка по касаниям') &&
+      activity.includes('detectTapGestures')
+  );
+  assert.ok(tests.includes('fun testTouchCalibrationHelpers()'));
 });
 
 

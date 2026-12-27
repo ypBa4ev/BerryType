@@ -1670,7 +1670,7 @@ fun BerryQuickSettingsDrawer(
 
                 QuickTile(
                     title = "Звук",
-                    subtitle = if (settings.soundEnabled) "Гр. ${settings.soundVolume}" else "Выкл",
+                    subtitle = if (settings.soundEnabled) "${BerryEngine.soundProfileLabel(settings.soundProfile)} · ${settings.soundVolume}" else "Выкл",
                     active = settings.soundEnabled,
                     tokens = tokens,
                     modifier = Modifier.weight(1f)

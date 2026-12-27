@@ -1,4 +1,13 @@
-export type TactileSoundKind = 'tap' | 'space' | 'flick' | 'delete' | 'enter';
+import {
+  DEFAULT_SOUND_PROFILE,
+  DEFAULT_SOUND_SPECIAL_KEY_TONES,
+  resolveSoundKeyRoleFromKind,
+  resolveSoundKeySpec,
+  type SoundProfileId,
+  type TactileSoundKind,
+} from '../engine/soundProfiles';
+
+export type { TactileSoundKind };
 
 let audioCtx: AudioContext | null = null;
 
@@ -21,7 +30,9 @@ function getAudioContext(): AudioContext | null {
 export function playTactileClick(
   kind: TactileSoundKind,
   enabled: boolean,
-  volumeLevel = 8
+  volumeLevel = 8,
+  soundProfile: SoundProfileId = DEFAULT_SOUND_PROFILE,
+  specialKeyTones: boolean = DEFAULT_SOUND_SPECIAL_KEY_TONES
 ): void {
   if (!enabled || volumeLevel <= 0) return;
   const ctx = getAudioContext();
@@ -29,38 +40,49 @@ export function playTactileClick(
 
   const now = ctx.currentTime;
   const clampedVol = Math.max(1, Math.min(10, volumeLevel)) / 10;
+  const role = resolveSoundKeyRoleFromKind(kind);
+  const spec = resolveSoundKeySpec(soundProfile, role, specialKeyTones);
 
-  // Short damped dome-switch thump (oscillator)
+  // Body tone (oscillator shaped per preset & key role)
   const osc = ctx.createOscillator();
   const gain = ctx.createGain();
+  const duration = Math.max(0.016, Math.min(0.055, (spec.durationMs * 2) / 1000));
+  const baseGain = 0.1 * spec.volumeScale;
+  const peakGain = Math.max(0.004, Math.min(0.22, baseGain * clampedVol));
 
-  const freqStart =
-    kind === 'space'
-      ? 145
-      : kind === 'enter'
-        ? 185
-        : kind === 'flick'
-          ? 290
-          : kind === 'delete'
-            ? 160
-            : 235;
-  const freqEnd = kind === 'flick' ? 420 : 68;
-  const duration = kind === 'flick' ? 0.048 : 0.032;
-  const baseGain = kind === 'space' ? 0.14 : 0.1;
-  const peakGain = Math.max(0.005, baseGain * clampedVol);
-
-  osc.type = kind === 'flick' ? 'sine' : 'triangle';
-  osc.frequency.setValueAtTime(freqStart, now);
-  osc.frequency.exponentialRampToValueAtTime(freqEnd, now + duration);
+  osc.type = spec.waveType;
+  osc.frequency.setValueAtTime(spec.webStartFreq, now);
+  osc.frequency.exponentialRampToValueAtTime(Math.max(28, spec.webEndFreq), now + duration);
 
   gain.gain.setValueAtTime(peakGain, now);
   gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
 
   osc.connect(gain);
   gain.connect(ctx.destination);
-
   osc.start(now);
-  osc.stop(now + duration + 0.005);
+  osc.stop(now + duration + 0.006);
+
+  // Short crisp snap/overtone transient for dome/mechanical presets
+  if (spec.snapAmp >= 0.2) {
+    const snapOsc = ctx.createOscillator();
+    const snapGain = ctx.createGain();
+    const snapDur = Math.max(0.006, Math.min(0.014, spec.durationMs / 1600));
+    const snapPeak = Math.max(0.002, Math.min(0.14, 0.055 * spec.snapAmp * spec.volumeScale * clampedVol));
+
+    snapOsc.type = soundProfile === 'mechanical' ? 'square' : 'triangle';
+    snapOsc.frequency.setValueAtTime(spec.baseFreq, now);
+    snapOsc.frequency.exponentialRampToValueAtTime(
+      Math.max(200, spec.baseFreq * 0.45),
+      now + snapDur
+    );
+    snapGain.gain.setValueAtTime(snapPeak, now);
+    snapGain.gain.exponentialRampToValueAtTime(0.001, now + snapDur);
+
+    snapOsc.connect(snapGain);
+    snapGain.connect(ctx.destination);
+    snapOsc.start(now);
+    snapOsc.stop(now + snapDur + 0.003);
+  }
 }
 
 export function computeHapticPulseMs(

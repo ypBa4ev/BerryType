@@ -1,8 +1,11 @@
 export const MAIN_ACTIVITY_SCREEN = `package dev.berrytype.ime
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -18,6 +21,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -44,7 +48,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -56,6 +62,13 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -63,7 +76,187 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
+
+private fun normalizeGithubRepoShared(raw: String): String {
+    val cleaned = raw.trim()
+        .replace(Regex("^https?://(www\\\\.)?github\\\\.com/", RegexOption.IGNORE_CASE), "")
+        .removeSuffix(".git")
+        .trim('/')
+    val parts = cleaned.split('/').filter { it.isNotBlank() }
+    if (parts.size < 2) return ""
+    val owner = parts[0]
+    val repo = parts[1]
+    if (owner == "." || owner == ".." || repo == "." || repo == "..") return ""
+    val safe = Regex("^[A-Za-z0-9_.-]+$")
+    if (!safe.matches(owner) || !safe.matches(repo)) return ""
+    return "$owner/$repo"
+}
+
+private fun isSafeGithubUrlShared(raw: String): Boolean {
+    val parsed = runCatching { URL(raw.trim()) }.getOrNull() ?: return false
+    if (!parsed.protocol.equals("https", ignoreCase = true)) return false
+    val host = parsed.host.lowercase()
+    return host == "github.com" ||
+        host == "api.github.com" ||
+        host == "objects.githubusercontent.com" ||
+        host == "github-releases.githubusercontent.com" ||
+        host == "release-assets.githubusercontent.com"
+}
+
+private fun isUnmeteredNetwork(context: Context): Boolean {
+    return try {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    } catch (_: Exception) {
+        false
+    }
+}
+
+private data class GithubReleaseCheckResult(
+    val ok: Boolean,
+    val tag: String?,
+    val apkUrl: String?,
+    val notes: List<String>,
+    val message: String
+)
+
+private fun fetchLatestGithubReleaseSync(repo: String): GithubReleaseCheckResult {
+    var conn: HttpURLConnection? = null
+    return try {
+        conn = (URL("https://api.github.com/repos/$repo/releases/latest").openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            instanceFollowRedirects = false
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("User-Agent", "BerryType-Android")
+            connectTimeout = 8000
+            readTimeout = 8000
+        }
+        val code = conn.responseCode
+        if (code == 404) {
+            return GithubReleaseCheckResult(
+                ok = true,
+                tag = null,
+                apkUrl = null,
+                notes = emptyList(),
+                message = "Релизов пока нет — откройте GitHub Actions для скачивания APK"
+            )
+        }
+        if (code !in 200..299) {
+            return GithubReleaseCheckResult(
+                ok = false,
+                tag = null,
+                apkUrl = null,
+                notes = emptyList(),
+                message = "GitHub API вернул HTTP $code"
+            )
+        }
+        val body = conn.inputStream.bufferedReader().use { it.readText() }
+        val json = JSONObject(body)
+        val tag = json.optString("tag_name", "").trim().ifBlank { null }
+        val notes = BerryEngine.parseReleaseNotes(json.optString("body", ""), 8)
+        val assets = json.optJSONArray("assets")
+        var apkUrl: String? = null
+        if (assets != null) {
+            for (i in 0 until assets.length()) {
+                val a = assets.getJSONObject(i)
+                val name = a.optString("name", "")
+                if (name.endsWith(".apk", ignoreCase = true)) {
+                    val candidate = a.optString("browser_download_url", "")
+                    if (isSafeGithubUrlShared(candidate)) {
+                        apkUrl = candidate
+                        break
+                    }
+                }
+            }
+        }
+        val isNewer = BerryEngine.isNewerVersion(tag, BuildConfig.VERSION_NAME)
+        val msg = when {
+            tag == null -> "У вас актуальная версия v\${BuildConfig.VERSION_NAME}"
+            isNewer && apkUrl != null -> "Доступно обновление $tag — можно обновить поверх текущей версии"
+            isNewer -> "Доступно обновление $tag, но безопасный APK-файл не найден. Откройте Actions или Releases."
+            else -> "У вас актуальная версия v\${BuildConfig.VERSION_NAME} (последний релиз: $tag)"
+        }
+        GithubReleaseCheckResult(
+            ok = true,
+            tag = tag,
+            apkUrl = apkUrl,
+            notes = notes,
+            message = msg
+        )
+    } catch (e: Exception) {
+        GithubReleaseCheckResult(
+            ok = false,
+            tag = null,
+            apkUrl = null,
+            notes = emptyList(),
+            message = "Ошибка проверки: \${e.localizedMessage ?: "нет сети"}"
+        )
+    } finally {
+        conn?.disconnect()
+    }
+}
+
+class BerryUpdateWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val settings = BerryPrefs.loadSettings(applicationContext)
+        val interval = BerryEngine.normalizeAutoUpdateIntervalHours(settings.autoUpdateIntervalHours)
+        if (interval <= 0) return@withContext Result.success()
+        if (settings.autoUpdateWifiOnly && !isUnmeteredNetwork(applicationContext)) {
+            return@withContext Result.retry()
+        }
+        val cached = BerryPrefs.loadCachedUpdateState(applicationContext)
+        val now = System.currentTimeMillis()
+        if (!BerryEngine.shouldAutoCheckUpdate(interval, cached.lastCheckedAtMs, now)) {
+            return@withContext Result.success()
+        }
+        val repo = normalizeGithubRepoShared(settings.githubRepo)
+        if (repo.isEmpty()) return@withContext Result.success()
+        val outcome = fetchLatestGithubReleaseSync(repo)
+        if (!outcome.ok) return@withContext Result.retry()
+        val isNewer = BerryEngine.isNewerVersion(outcome.tag, BuildConfig.VERSION_NAME)
+        BerryPrefs.saveCachedUpdateState(
+            context = applicationContext,
+            lastCheckedAtMs = now,
+            latestTag = if (isNewer) outcome.tag else null,
+            latestApkUrl = if (isNewer) outcome.apkUrl else null,
+            latestReleaseNotes = if (isNewer) outcome.notes else emptyList()
+        )
+        Result.success()
+    }
+}
+
+object BerryUpdateScheduler {
+    private const val WORK_NAME = "berrytype_auto_update"
+
+    fun sync(context: Context, settings: BerrySettings) {
+        runCatching {
+            val wm = WorkManager.getInstance(context.applicationContext)
+            val interval = BerryEngine.normalizeAutoUpdateIntervalHours(settings.autoUpdateIntervalHours)
+            if (interval <= 0) {
+                wm.cancelUniqueWork(WORK_NAME)
+                return
+            }
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(
+                    if (settings.autoUpdateWifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
+                )
+                .build()
+            val req = PeriodicWorkRequestBuilder<BerryUpdateWorker>(interval.toLong(), TimeUnit.HOURS)
+                .setConstraints(constraints)
+                .build()
+            wm.enqueueUniquePeriodicWork(WORK_NAME, ExistingPeriodicWorkPolicy.UPDATE, req)
+        }
+    }
+}
 
 class MainActivity : ComponentActivity() {
     private var pendingAudioPermRequest by mutableStateOf(false)
@@ -109,6 +302,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         refreshImeActivationState()
+        BerryUpdateScheduler.sync(this, BerryPrefs.loadSettings(this))
         if (intent?.getBooleanExtra("request_audio_perm", false) == true) {
             pendingAudioPermRequest = true
         }
@@ -136,6 +330,7 @@ class MainActivity : ComponentActivity() {
             var learnedWords by remember { mutableStateOf(BerryPrefs.loadLearnedWords(context)) }
             var blockedWords by remember { mutableStateOf(BerryPrefs.loadBlockedWords(context)) }
             var externalDicts by remember { mutableStateOf(BerryPrefs.loadExternalDictionaries(context)) }
+            var appLayoutProfiles by remember { mutableStateOf(BerryPrefs.loadAppLayoutProfiles(context)) }
             var contactsGranted by remember { mutableStateOf(BerryPrefs.hasContactsPermission(context)) }
             var cachedContactNames by remember { mutableStateOf(BerryPrefs.loadCachedContactNames(context)) }
             var contactsSyncing by remember { mutableStateOf(false) }
@@ -172,6 +367,7 @@ class MainActivity : ComponentActivity() {
                 learnedWords = BerryPrefs.loadLearnedWords(context)
                 blockedWords = BerryPrefs.loadBlockedWords(context)
                 externalDicts = BerryPrefs.loadExternalDictionaries(context)
+                appLayoutProfiles = BerryPrefs.loadAppLayoutProfiles(context)
                 textShortcuts = BerryPrefs.loadTextShortcuts(context)
                 backupSummaryCounts = BerryPrefs.countBackupSummary(context)
                 contactsGranted = BerryPrefs.hasContactsPermission(context)
@@ -204,14 +400,54 @@ class MainActivity : ComponentActivity() {
             var aiTestStatus by remember { mutableStateOf<String?>(null) }
             var updateChecking by remember { mutableStateOf(false) }
             var updateInstalling by remember { mutableStateOf(false) }
-            var updateStatus by remember { mutableStateOf<String?>(null) }
-            var latestTag by remember { mutableStateOf<String?>(null) }
-            var latestApkUrl by remember { mutableStateOf<String?>(null) }
-            var latestReleaseNotes by remember { mutableStateOf<List<String>>(emptyList()) }
+            val initialCachedUpdate = remember { BerryPrefs.loadCachedUpdateState(context) }
+            var lastUpdateCheckedAtMs by remember { mutableLongStateOf(initialCachedUpdate.lastCheckedAtMs) }
+            var latestTag by remember {
+                mutableStateOf(
+                    initialCachedUpdate.latestTag?.takeIf { BerryEngine.isNewerVersion(it, BuildConfig.VERSION_NAME) }
+                )
+            }
+            var latestApkUrl by remember {
+                mutableStateOf(
+                    if (BerryEngine.isNewerVersion(initialCachedUpdate.latestTag, BuildConfig.VERSION_NAME)) {
+                        initialCachedUpdate.latestApkUrl
+                    } else null
+                )
+            }
+            var latestReleaseNotes by remember {
+                mutableStateOf(
+                    if (BerryEngine.isNewerVersion(initialCachedUpdate.latestTag, BuildConfig.VERSION_NAME)) {
+                        initialCachedUpdate.latestReleaseNotes
+                    } else emptyList()
+                )
+            }
+            var updateStatus by remember {
+                mutableStateOf<String?>(
+                    latestTag?.let { "Доступно обновление $it — можно обновить поверх текущей версии" }
+                )
+            }
+
+            LaunchedEffect(prefReloadTick) {
+                val cached = BerryPrefs.loadCachedUpdateState(context)
+                lastUpdateCheckedAtMs = cached.lastCheckedAtMs
+                val newer = BerryEngine.isNewerVersion(cached.latestTag, BuildConfig.VERSION_NAME)
+                if (newer) {
+                    latestTag = cached.latestTag
+                    latestApkUrl = cached.latestApkUrl
+                    latestReleaseNotes = cached.latestReleaseNotes
+                }
+            }
 
             fun update(next: BerrySettings) {
+                val updatePrefsChanged =
+                    settings.autoUpdateIntervalHours != next.autoUpdateIntervalHours ||
+                        settings.autoUpdateWifiOnly != next.autoUpdateWifiOnly ||
+                        settings.githubRepo != next.githubRepo
                 settings = next
                 BerryPrefs.saveSettings(context, next)
+                if (updatePrefsChanged) {
+                    BerryUpdateScheduler.sync(context, next)
+                }
             }
 
             fun saveExternal(nextList: List<ExternalDictionary>) {
@@ -321,6 +557,7 @@ class MainActivity : ComponentActivity() {
                 contract = ActivityResultContracts.OpenDocument()
             ) { uri ->
                 if (uri == null) return@rememberLauncherForActivityResult
+                dictStatusMsg = "Импорт и индексация словаря…"
                 scope.launch {
                     val outcome = withContext(Dispatchers.IO) {
                         try {
@@ -331,23 +568,22 @@ class MainActivity : ComponentActivity() {
                                     displayName = cursor.getString(idx) ?: displayName
                                 }
                             }
-                            val rawText = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                                ?: ""
-                            val words = BerryPrefs.parseDictionaryText(rawText, displayName)
-                            if (words.isEmpty()) {
-                                null to "В файле «$displayName» не найдено подходящих слов"
+                            val title = displayName.substringBeforeLast('.').ifBlank { "Импорт словаря" }
+                            val dictId = "ext-\${System.currentTimeMillis()}"
+                            val stream = context.contentResolver.openInputStream(uri)
+                            if (stream == null) {
+                                null to "Не удалось открыть файл «$displayName»"
                             } else {
-                                val lang = BerryPrefs.detectDictionaryLanguage(words)
-                                val title = displayName.substringBeforeLast('.').ifBlank { "Импорт словаря" }
-                                val dict = ExternalDictionary(
-                                    id = "ext-\${System.currentTimeMillis()}",
-                                    name = title,
-                                    lang = lang,
-                                    enabled = true,
-                                    words = words,
-                                    sourceType = "file"
-                                )
-                                dict to "Добавлен словарь «$title» (\${words.size} слов)"
+                                stream.use { input ->
+                                    BerryPrefs.importExternalDictionaryFromStream(
+                                        context = context,
+                                        inputStream = input,
+                                        fileName = displayName,
+                                        dictId = dictId,
+                                        title = title,
+                                        sourceType = "file"
+                                    )
+                                }
                             }
                         } catch (e: Exception) {
                             null to ("Ошибка чтения файла: \${e.localizedMessage ?: "сбой"}")
@@ -458,31 +694,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            fun normalizeGithubRepo(raw: String): String {
-                val cleaned = raw.trim()
-                    .replace(Regex("^https?://(www\\\\.)?github\\\\.com/", RegexOption.IGNORE_CASE), "")
-                    .removeSuffix(".git")
-                    .trim('/')
-                val parts = cleaned.split('/').filter { it.isNotBlank() }
-                if (parts.size < 2) return ""
-                val owner = parts[0]
-                val repo = parts[1]
-                if (owner == "." || owner == ".." || repo == "." || repo == "..") return ""
-                val safe = Regex("^[A-Za-z0-9_.-]+$")
-                if (!safe.matches(owner) || !safe.matches(repo)) return ""
-                return "$owner/$repo"
-            }
+            fun normalizeGithubRepo(raw: String): String = normalizeGithubRepoShared(raw)
 
-            fun isSafeGithubUrl(raw: String): Boolean {
-                val parsed = runCatching { URL(raw.trim()) }.getOrNull() ?: return false
-                if (!parsed.protocol.equals("https", ignoreCase = true)) return false
-                val host = parsed.host.lowercase()
-                return host == "github.com" ||
-                    host == "api.github.com" ||
-                    host == "objects.githubusercontent.com" ||
-                    host == "github-releases.githubusercontent.com" ||
-                    host == "release-assets.githubusercontent.com"
-            }
+            fun isSafeGithubUrl(raw: String): Boolean = isSafeGithubUrlShared(raw)
 
             fun isSafePublicHttpsUrl(raw: String): Boolean {
                 val parsed = runCatching { URL(raw.trim()) }.getOrNull() ?: return false
@@ -547,48 +761,51 @@ class MainActivity : ComponentActivity() {
                                     res = null to "Сервер вернул HTTP $code"
                                     break
                                 }
-                                val maxBytes = 5 * 1024 * 1024
+                                val maxBytes = 64L * 1024L * 1024L
                                 if (conn.contentLengthLong > maxBytes) {
-                                    res = null to "Файл словаря превышает лимит 5 МБ"
+                                    res = null to "Файл словаря превышает лимит 64 МБ"
                                     break
                                 }
-                                val buf = ByteArray(8192)
-                                var total = 0
+                                val tmpDownload = java.io.File(context.cacheDir, "berry_url_dict_\${System.nanoTime()}.tmp")
+                                var total = 0L
                                 var tooBig = false
-                                val out = java.io.ByteArrayOutputStream()
-                                conn.inputStream.use { input ->
-                                    while (true) {
-                                        val n = input.read(buf)
-                                        if (n <= 0) break
-                                        total += n
-                                        if (total > maxBytes) {
-                                            tooBig = true
-                                            break
+                                try {
+                                    val buf = ByteArray(16 * 1024)
+                                    tmpDownload.outputStream().use { out ->
+                                        conn.inputStream.use { input ->
+                                            while (true) {
+                                                val n = input.read(buf)
+                                                if (n <= 0) break
+                                                total += n
+                                                if (total > maxBytes) {
+                                                    tooBig = true
+                                                    break
+                                                }
+                                                out.write(buf, 0, n)
+                                            }
                                         }
-                                        out.write(buf, 0, n)
                                     }
+                                    if (tooBig) {
+                                        res = null to "Файл словаря превышает лимит 64 МБ"
+                                        break
+                                    }
+                                    val fileName = currentUrl.substringAfterLast('/').substringBefore('?').ifBlank { "url.txt" }
+                                    val title = extUrlName.trim().ifBlank { fileName.substringBeforeLast('.').ifBlank { "Словарь по URL" } }
+                                    val dictId = "ext-\${System.currentTimeMillis()}"
+                                    res = tmpDownload.inputStream().use { input ->
+                                        BerryPrefs.importExternalDictionaryFromStream(
+                                            context = context,
+                                            inputStream = input,
+                                            fileName = fileName,
+                                            dictId = dictId,
+                                            title = title,
+                                            langOverride = extUrlLang,
+                                            sourceType = "url"
+                                        )
+                                    }
+                                } finally {
+                                    runCatching { tmpDownload.delete() }
                                 }
-                                if (tooBig) {
-                                    res = null to "Файл словаря превышает лимит 5 МБ"
-                                    break
-                                }
-                                val body = out.toString(Charsets.UTF_8.name())
-                                val fileName = currentUrl.substringAfterLast('/').substringBefore('?').ifBlank { "url.txt" }
-                                val words = BerryPrefs.parseDictionaryText(body, fileName)
-                                if (words.isEmpty()) {
-                                    res = null to "По ссылке не найдено слов (.txt / .dic / .csv / .json)"
-                                    break
-                                }
-                                val title = extUrlName.trim().ifBlank { fileName.substringBeforeLast('.').ifBlank { "Словарь по URL" } }
-                                val dict = ExternalDictionary(
-                                    id = "ext-\${System.currentTimeMillis()}",
-                                    name = title,
-                                    lang = extUrlLang,
-                                    enabled = true,
-                                    words = words,
-                                    sourceType = "url"
-                                )
-                                res = dict to "Загружен словарь «$title» (\${words.size} слов)"
                                 break
                             }
                         } catch (e: Exception) {
@@ -645,71 +862,59 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            fun checkGitHubRelease() {
+            fun checkGitHubRelease(silent: Boolean = false) {
                 val repo = normalizeGithubRepo(settings.githubRepo)
                 if (repo.isEmpty()) {
-                    updateStatus = "Укажите репозиторий в формате owner/repo"
+                    if (!silent) updateStatus = "Укажите репозиторий в формате owner/repo"
                     return
                 }
-                updateChecking = true
-                updateStatus = "Проверяем релизы GitHub…"
-                latestApkUrl = null
-                latestReleaseNotes = emptyList()
+                if (!silent) {
+                    updateChecking = true
+                    updateStatus = "Проверяем релизы GitHub…"
+                    latestApkUrl = null
+                    latestReleaseNotes = emptyList()
+                }
                 scope.launch {
-                    val result = withContext(Dispatchers.IO) {
-                        var conn: HttpURLConnection? = null
-                        try {
-                            conn = (URL("https://api.github.com/repos/$repo/releases/latest").openConnection() as HttpURLConnection).apply {
-                                requestMethod = "GET"
-                                instanceFollowRedirects = false
-                                setRequestProperty("Accept", "application/vnd.github+json")
-                                setRequestProperty("User-Agent", "BerryType-Android")
-                                connectTimeout = 8000
-                                readTimeout = 8000
-                            }
-                            val code = conn.responseCode
-                            if (code == 404) {
-                                return@withContext Pair(Triple(null, null, "Релизов пока нет — откройте GitHub Actions для скачивания APK"), emptyList<String>())
-                            }
-                            if (code !in 200..299) {
-                                return@withContext Pair(Triple(null, null, "GitHub API вернул HTTP $code"), emptyList<String>())
-                            }
-                            val body = conn.inputStream.bufferedReader().use { it.readText() }
-                            val json = JSONObject(body)
-                            val tag = json.optString("tag_name", "")
-                            val notes = BerryEngine.parseReleaseNotes(json.optString("body", ""), 8)
-                            val assets = json.optJSONArray("assets")
-                            var apkUrl: String? = null
-                            if (assets != null) {
-                                for (i in 0 until assets.length()) {
-                                    val a = assets.getJSONObject(i)
-                                    val name = a.optString("name", "")
-                                    if (name.endsWith(".apk", ignoreCase = true)) {
-                                        val candidate = a.optString("browser_download_url", "")
-                                        if (isSafeGithubUrl(candidate)) {
-                                            apkUrl = candidate
-                                            break
-                                        }
-                                    }
-                                }
-                            }
-                            val msg = if (apkUrl != null) {
-                                "Найден релиз $tag — можно обновить поверх текущей версии"
-                            } else {
-                                "Найден релиз $tag, но безопасный APK-файл не найден. Откройте Actions или Releases."
-                            }
-                            Pair(Triple(tag.ifBlank { null }, apkUrl, msg), notes)
-                        } catch (e: Exception) {
-                            Pair(Triple(null, null, "Ошибка проверки: \${e.localizedMessage ?: "нет сети"}"), emptyList<String>())
-                        } finally {
-                            conn?.disconnect()
-                        }
+                    val outcome = withContext(Dispatchers.IO) {
+                        fetchLatestGithubReleaseSync(repo)
                     }
-                    latestTag = result.first.first
-                    latestApkUrl = result.first.second
-                    updateStatus = result.first.third
-                    latestReleaseNotes = result.second
-                    updateChecking = false
+                    val now = System.currentTimeMillis()
+                    if (outcome.ok) {
+                        lastUpdateCheckedAtMs = now
+                        val isNewer = BerryEngine.isNewerVersion(outcome.tag, BuildConfig.VERSION_NAME)
+                        BerryPrefs.saveCachedUpdateState(
+                            context = context,
+                            lastCheckedAtMs = now,
+                            latestTag = if (isNewer) outcome.tag else null,
+                            latestApkUrl = if (isNewer) outcome.apkUrl else null,
+                            latestReleaseNotes = if (isNewer) outcome.notes else emptyList()
+                        )
+                        if (isNewer) {
+                            latestTag = outcome.tag
+                            latestApkUrl = outcome.apkUrl
+                            latestReleaseNotes = outcome.notes
+                            updateStatus = outcome.message
+                        } else {
+                            latestTag = null
+                            latestApkUrl = null
+                            latestReleaseNotes = outcome.notes
+                            if (!silent) updateStatus = outcome.message
+                        }
+                    } else if (!silent) {
+                        updateStatus = outcome.message
+                    }
+                    if (!silent) {
+                        updateChecking = false
+                    }
+                }
+            }
+
+            LaunchedEffect(settings.autoUpdateIntervalHours, settings.autoUpdateWifiOnly, settings.githubRepo) {
+                val interval = BerryEngine.normalizeAutoUpdateIntervalHours(settings.autoUpdateIntervalHours)
+                if (interval <= 0) return@LaunchedEffect
+                if (settings.autoUpdateWifiOnly && !isUnmeteredNetwork(context)) return@LaunchedEffect
+                if (BerryEngine.shouldAutoCheckUpdate(interval, lastUpdateCheckedAtMs, System.currentTimeMillis())) {
+                    checkGitHubRelease(silent = true)
                 }
             }
 
@@ -1060,7 +1265,26 @@ class MainActivity : ComponentActivity() {
                                     Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Словарь", fontSize = 12.sp) })
                                     Tab(selected = selectedTab == 4, onClick = { selectedTab = 4 }, text = { Text("Темы и макет", fontSize = 12.sp) })
                                     Tab(selected = selectedTab == 5, onClick = { selectedTab = 5 }, text = { Text("ИИ", fontSize = 12.sp) })
-                                    Tab(selected = selectedTab == 6, onClick = { selectedTab = 6 }, text = { Text("О приложении", fontSize = 12.sp) })
+                                    Tab(
+                                        selected = selectedTab == 6,
+                                        onClick = { selectedTab = 6 },
+                                        text = {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Text("О приложении", fontSize = 12.sp)
+                                                if (BerryEngine.isNewerVersion(latestTag, BuildConfig.VERSION_NAME)) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(6.dp)
+                                                            .clip(CircleShape)
+                                                            .background(MaterialTheme.colorScheme.primary)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    )
                                 }
 
                                 when (selectedTab) {
@@ -1225,13 +1449,124 @@ class MainActivity : ComponentActivity() {
                                             )
                                         }
                                         }
+                                        CollapsibleSettingsGroup(
+                                            title = "Память по приложениям",
+                                            summary = (if (settings.perAppMemoryEnabled) "Вкл" else "Выкл") +
+                                                " · Профилей: \${appLayoutProfiles.size}",
+                                            initiallyExpanded = false
+                                        ) {
+                                            SettingSwitchRow(
+                                                "Запоминать язык и режим по приложениям",
+                                                "Для браузеров и мессенджеров по умолчанию RU (адресная строка работает как поиск), для терминалов — EN",
+                                                settings.perAppMemoryEnabled
+                                            ) { update(settings.copy(perAppMemoryEnabled = it)) }
+                                            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Сохранённые профили (\${appLayoutProfiles.size})",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                                if (appLayoutProfiles.isNotEmpty()) {
+                                                    TextButton(
+                                                        onClick = {
+                                                            BerryPrefs.clearAppLayoutProfiles(context)
+                                                            appLayoutProfiles = emptyList()
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                                    ) {
+                                                        Text("Очистить все", fontSize = 11.sp)
+                                                    }
+                                                }
+                                            }
+                                            if (appLayoutProfiles.isEmpty()) {
+                                                Text(
+                                                    text = "Пока нет сохранённых переопределений. Переключите RU/EN или QWERTY/T9 в нужном приложении.",
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    lineHeight = 14.sp
+                                                )
+                                            } else {
+                                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    appLayoutProfiles.forEach { profile ->
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Text(
+                                                                    text = BerryEngine.formatAppDisplayLabel(profile.packageName),
+                                                                    fontSize = 12.sp,
+                                                                    fontWeight = FontWeight.Medium,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                                Text(
+                                                                    text = profile.packageName,
+                                                                    fontSize = 10.sp,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                            }
+                                                            Row(
+                                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                                verticalAlignment = Alignment.CenterVertically
+                                                            ) {
+                                                                FilterChip(
+                                                                    selected = profile.isRussian,
+                                                                    onClick = {
+                                                                        appLayoutProfiles = BerryPrefs.upsertAppLayoutProfile(
+                                                                            context = context,
+                                                                            rawPackageName = profile.packageName,
+                                                                            isRussian = !profile.isRussian,
+                                                                            layoutMode = profile.layoutMode
+                                                                        )
+                                                                    },
+                                                                    label = { Text(if (profile.isRussian) "RU" else "EN", fontSize = 10.sp) }
+                                                                )
+                                                                FilterChip(
+                                                                    selected = profile.layoutMode == "t9",
+                                                                    onClick = {
+                                                                        appLayoutProfiles = BerryPrefs.upsertAppLayoutProfile(
+                                                                            context = context,
+                                                                            rawPackageName = profile.packageName,
+                                                                            isRussian = profile.isRussian,
+                                                                            layoutMode = if (profile.layoutMode == "t9") "qwerty" else "t9"
+                                                                        )
+                                                                    },
+                                                                    label = { Text(if (profile.layoutMode == "t9") "T9" else "QWERTY", fontSize = 10.sp) }
+                                                                )
+                                                                IconButton(
+                                                                    onClick = {
+                                                                        appLayoutProfiles = BerryPrefs.removeAppLayoutProfile(context, profile.packageName)
+                                                                    },
+                                                                    modifier = Modifier.size(30.dp)
+                                                                ) {
+                                                                    Icon(
+                                                                        Icons.Rounded.Delete,
+                                                                        contentDescription = "Удалить профиль",
+                                                                        modifier = Modifier.size(16.dp)
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
 
                                     1 -> SettingsFeedbackTab(
                                         settings = settings,
                                         onUpdate = { update(it) },
-                                        onPlayTactile = { target ->
-                                            tactile.play(target, isFlick = false, view = hostView)
+                                        onPlayTactile = { target, role ->
+                                            tactile.play(target, isFlick = (role == "flick"), view = hostView, soundRole = role)
                                         }
                                     )
 
@@ -1608,7 +1943,7 @@ class MainActivity : ComponentActivity() {
                                                                 Column(modifier = Modifier.weight(1f)) {
                                                                     Text(text = dict.name, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                                     Text(
-                                                                        text = "$langTag · \${dict.words.size} слов",
+                                                                        text = "$langTag · \${dict.wordCount} слов" + (if (dict.isFileBacked) " · файл" else ""),
                                                                         fontSize = 11.sp,
                                                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                                                     )
@@ -1653,58 +1988,89 @@ class MainActivity : ComponentActivity() {
                                                                     modifier = Modifier.padding(top = 6.dp),
                                                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                                                 ) {
-                                                                    Row(
-                                                                        modifier = Modifier.fillMaxWidth(),
-                                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                                        verticalAlignment = Alignment.CenterVertically
-                                                                    ) {
+                                                                    if (dict.isFileBacked) {
+                                                                        var searchedWords by remember(dict.id) { mutableStateOf<List<String>>(emptyList()) }
+                                                                        LaunchedEffect(dict.id, expandedWordFilter) {
+                                                                            searchedWords = withContext(Dispatchers.IO) {
+                                                                                BerryPrefs.searchExternalDictionaryWords(context, dict.id, expandedWordFilter, 30)
+                                                                            }
+                                                                        }
                                                                         OutlinedTextField(
                                                                             value = expandedWordFilter,
                                                                             onValueChange = { expandedWordFilter = it },
-                                                                            label = { Text("Фильтр") },
+                                                                            label = { Text("Поиск по всему файлу") },
                                                                             singleLine = true,
-                                                                            modifier = Modifier.weight(1f)
+                                                                            modifier = Modifier.fillMaxWidth()
                                                                         )
-                                                                        OutlinedTextField(
-                                                                            value = expandedNewWord,
-                                                                            onValueChange = { expandedNewWord = it },
-                                                                            label = { Text("Слово") },
-                                                                            singleLine = true,
-                                                                            modifier = Modifier.weight(1f)
+                                                                        Text(
+                                                                            text = "Большой словарь хранится в файле (\${dict.wordCount} слов). Показаны первые \${searchedWords.size} совпадений.",
+                                                                            fontSize = 10.sp,
+                                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                                                         )
-                                                                        IconButton(
-                                                                            onClick = {
-                                                                                val norm = BerryPrefs.normalizeDictionaryWord(expandedNewWord)
-                                                                                if (norm != null && !dict.words.contains(norm)) {
-                                                                                    saveExternal(externalDicts.map {
-                                                                                        if (it.id == dict.id) it.copy(words = listOf(norm) + it.words) else it
-                                                                                    })
-                                                                                    expandedNewWord = ""
-                                                                                }
-                                                                            }
-                                                                        ) {
-                                                                            Icon(Icons.Rounded.Add, contentDescription = "Добавить слово")
+                                                                        searchedWords.forEach { w ->
+                                                                            Text(
+                                                                                text = w,
+                                                                                fontSize = 12.sp,
+                                                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)
+                                                                            )
                                                                         }
-                                                                    }
-                                                                    val visibleWords = dict.words.filter {
-                                                                        expandedWordFilter.isBlank() || it.contains(expandedWordFilter.trim(), ignoreCase = true)
-                                                                    }.take(30)
-                                                                    visibleWords.forEach { w ->
+                                                                    } else {
                                                                         Row(
-                                                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                                            modifier = Modifier.fillMaxWidth(),
+                                                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                                             verticalAlignment = Alignment.CenterVertically
                                                                         ) {
-                                                                            Text(text = w, fontSize = 12.sp)
+                                                                            OutlinedTextField(
+                                                                                value = expandedWordFilter,
+                                                                                onValueChange = { expandedWordFilter = it },
+                                                                                label = { Text("Фильтр") },
+                                                                                singleLine = true,
+                                                                                modifier = Modifier.weight(1f)
+                                                                            )
+                                                                            OutlinedTextField(
+                                                                                value = expandedNewWord,
+                                                                                onValueChange = { expandedNewWord = it },
+                                                                                label = { Text("Слово") },
+                                                                                singleLine = true,
+                                                                                modifier = Modifier.weight(1f)
+                                                                            )
                                                                             IconButton(
                                                                                 onClick = {
-                                                                                    saveExternal(externalDicts.map {
-                                                                                        if (it.id == dict.id) it.copy(words = it.words.filter { item -> item != w }) else it
-                                                                                    })
-                                                                                },
-                                                                                modifier = Modifier.size(26.dp)
+                                                                                    val norm = BerryPrefs.normalizeDictionaryWord(expandedNewWord)
+                                                                                    if (norm != null && !dict.words.contains(norm)) {
+                                                                                        saveExternal(externalDicts.map {
+                                                                                            if (it.id == dict.id) it.copy(words = listOf(norm) + it.words, wordCount = it.words.size + 1) else it
+                                                                                        })
+                                                                                        expandedNewWord = ""
+                                                                                    }
+                                                                                }
                                                                             ) {
-                                                                                Icon(Icons.Rounded.Close, contentDescription = "Убрать слово", modifier = Modifier.size(14.dp))
+                                                                                Icon(Icons.Rounded.Add, contentDescription = "Добавить слово")
+                                                                            }
+                                                                        }
+                                                                        val visibleWords = dict.words.filter {
+                                                                            expandedWordFilter.isBlank() || it.contains(expandedWordFilter.trim(), ignoreCase = true)
+                                                                        }.take(30)
+                                                                        visibleWords.forEach { w ->
+                                                                            Row(
+                                                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                                                verticalAlignment = Alignment.CenterVertically
+                                                                            ) {
+                                                                                Text(text = w, fontSize = 12.sp)
+                                                                                IconButton(
+                                                                                    onClick = {
+                                                                                        saveExternal(externalDicts.map {
+                                                                                            if (it.id == dict.id) {
+                                                                                                val nextW = it.words.filter { item -> item != w }
+                                                                                                it.copy(words = nextW, wordCount = nextW.size)
+                                                                                            } else it
+                                                                                        })
+                                                                                    },
+                                                                                    modifier = Modifier.size(26.dp)
+                                                                                ) {
+                                                                                    Icon(Icons.Rounded.Close, contentDescription = "Убрать слово", modifier = Modifier.size(14.dp))
+                                                                                }
                                                                             }
                                                                         }
                                                                     }
@@ -2106,9 +2472,17 @@ class MainActivity : ComponentActivity() {
                                             }
                                         }
 
+                                        val autoUpdateLabel = if (settings.autoUpdateIntervalHours > 0) {
+                                            "авто \${BerryEngine.formatAutoUpdateIntervalLabel(settings.autoUpdateIntervalHours)}"
+                                        } else {
+                                            "вручную"
+                                        }
+                                        val hasNewUpdate = BerryEngine.isNewerVersion(latestTag, BuildConfig.VERSION_NAME)
                                         CollapsibleSettingsGroup(
                                             title = "Обновление с GitHub",
-                                            summary = (normalizeGithubRepo(settings.githubRepo).ifBlank { "ypBa4ev/BerryType" }) + " · v\${BuildConfig.VERSION_NAME}",
+                                            summary = (normalizeGithubRepo(settings.githubRepo).ifBlank { "ypBa4ev/BerryType" }) +
+                                                " · $autoUpdateLabel" +
+                                                (if (hasNewUpdate) " · есть \${latestTag ?: ""}" else ""),
                                             initiallyExpanded = true
                                         ) {
                                         Text(
@@ -2123,6 +2497,50 @@ class MainActivity : ComponentActivity() {
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             lineHeight = 15.sp
                                         )
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Автопроверка обновлений",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                )
+                                                Text(
+                                                    text = "Проверка: \${BerryEngine.formatLastCheckedRelative(lastUpdateCheckedAtMs)}",
+                                                    fontSize = 10.5.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                BerryEngine.AUTO_UPDATE_INTERVAL_OPTIONS.forEach { hours ->
+                                                    FilterChip(
+                                                        selected = settings.autoUpdateIntervalHours == hours,
+                                                        onClick = { update(settings.copy(autoUpdateIntervalHours = hours)) },
+                                                        label = {
+                                                            Text(
+                                                                text = BerryEngine.formatAutoUpdateIntervalLabel(hours),
+                                                                fontSize = 11.sp,
+                                                                maxLines = 1
+                                                            )
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        SettingSwitchRow(
+                                            title = "Только по Wi-Fi",
+                                            subtitle = "Фоновая проверка через WorkManager только в безлимитных сетях (без пробуждения клавиатуры)",
+                                            checked = settings.autoUpdateWifiOnly,
+                                            enabled = settings.autoUpdateIntervalHours > 0
+                                        ) {
+                                            update(settings.copy(autoUpdateWifiOnly = it))
+                                        }
                                         OutlinedTextField(
                                             value = settings.githubRepo,
                                             onValueChange = { update(settings.copy(githubRepo = it)) },

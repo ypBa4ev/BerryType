@@ -933,6 +933,8 @@ export const BERRY_ENGINE_PART_LAYOUT = `    const val BACKSPACE_HOLD_INITIAL_DE
         val lower = clean.lowercase()
         val lexSet = (if (isRussian) activeRuIndex else activeEnIndex).wordSet
         if (lexSet.contains(lower)) return true
+        val extStore = if (isRussian) activeRuExternalStore else activeEnExternalStore
+        if (extStore != null && extStore.contains(lower)) return true
         if (learned.any { it.trim().equals(lower, ignoreCase = true) }) return true
         if (externalWords.any { it.trim().equals(lower, ignoreCase = true) }) return true
         if (contacts.any { it.trim().equals(lower, ignoreCase = true) }) return true
@@ -953,6 +955,310 @@ export const BERRY_ENGINE_PART_LAYOUT = `    const val BACKSPACE_HOLD_INITIAL_DE
         if (!userDictionaries && !hasAutocorrect) return null
         if (isKnownWord(clean, isRussian, learned, contacts, externalWords)) return null
         return clean
+    }
+
+    const val MAX_APP_LAYOUT_PROFILES = 60
+
+    private val TERMINAL_CODE_TOKENS = listOf(
+        "com.termux", "termux", "termius", "juicessh", "connectbot",
+        "jackpal.androidterm", "com.server.auditor", "ssh", "terminal",
+        "console", "shell", "bash", "coder", "acode", "spck", "droidvim",
+        "replit", "vscode", "github", "gitlab", "com.foxdebug.acode",
+        "ru.iiec.pydroid", "com.rhmsoft.code", "com.vscodium", "com.qedit"
+    )
+
+    private val BROWSER_MESSENGER_RU_TOKENS = listOf(
+        "chrome", "firefox", "fenix", "yandex.browser", "opera", "vivaldi",
+        "brave", "duckduckgo", "kiwibrowser", "samsung.android.app.sbrowser",
+        "microsoft.emmx", "mi.globalbrowser", "uc.browser", "torproject",
+        "bromite", "cromite", "browser", "via.gp", "aloha", "soul",
+        "yandex.searchplugin", "telegram", "ayugram", "exteragram",
+        "nekogram", "plusmessenger", "whatsapp", "viber", "vkontakte",
+        "vk.im", "max", "ok.android", "avito", "discord", "signal",
+        "messenger", "icq", "tamtam", "imo", "mms", "messaging", "sms"
+    )
+
+    private val SHORT_BOUNDARY_APP_TOKENS = setOf(
+        "ssh", "bash", "max", "icq", "imo", "mms", "sms", "soul"
+    )
+
+    private val NON_PKG_CHARS_REGEX = Regex("[^a-z0-9._-]+")
+
+    private fun matchesAppToken(pkg: String, token: String): Boolean {
+        return if (token in SHORT_BOUNDARY_APP_TOKENS) {
+            Regex("(^|[._-])" + Regex.escape(token) + "([._-]|$)").containsMatchIn(pkg)
+        } else {
+            pkg.contains(token)
+        }
+    }
+
+    fun normalizePackageName(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        val cleaned = raw.trim().lowercase()
+            .replace(NON_PKG_CHARS_REGEX, "")
+            .take(160)
+        return if (cleaned.length >= 2) cleaned else ""
+    }
+
+    fun inferDefaultAppLang(rawPackageName: String?): String? {
+        val pkg = normalizePackageName(rawPackageName)
+        if (pkg.isEmpty()) return null
+        if (TERMINAL_CODE_TOKENS.any { matchesAppToken(pkg, it) }) return "en"
+        if (BROWSER_MESSENGER_RU_TOKENS.any { matchesAppToken(pkg, it) }) return "ru"
+        return null
+    }
+
+    fun resolvePerAppProfile(
+        packageName: String?,
+        profiles: List<AppLayoutProfile>,
+        enabled: Boolean,
+        isIncognito: Boolean = false,
+        fieldKind: String = "standard",
+        fallbackIsRussian: Boolean = true,
+        fallbackLayoutMode: String = "qwerty"
+    ): ResolvedAppProfile? {
+        if (!enabled) return null
+        if (isIncognito) return null
+        if (fieldKind == "password" || fieldKind == "otp") return null
+
+        val pkg = normalizePackageName(packageName)
+        if (pkg.isEmpty()) return null
+
+        val saved = profiles.firstOrNull { normalizePackageName(it.packageName) == pkg }
+        if (saved != null) {
+            return ResolvedAppProfile(
+                packageName = pkg,
+                isRussian = saved.isRussian,
+                layoutMode = if (saved.layoutMode == "t9") "t9" else "qwerty",
+                source = "saved"
+            )
+        }
+
+        val inferred = inferDefaultAppLang(pkg)
+        if (inferred != null) {
+            return ResolvedAppProfile(
+                packageName = pkg,
+                isRussian = (inferred == "ru"),
+                layoutMode = if (fallbackLayoutMode == "t9") "t9" else "qwerty",
+                source = "heuristic"
+            )
+        }
+
+        return null
+    }
+
+    fun formatAppDisplayLabel(rawPackageName: String): String {
+        val pkg = normalizePackageName(rawPackageName)
+        if (pkg.isEmpty()) return "По умолчанию"
+        return when (pkg) {
+            "org.telegram.messenger" -> "Telegram"
+            "com.radolyn.ayugram" -> "AyuGram"
+            "com.android.chrome" -> "Chrome"
+            "org.mozilla.firefox", "org.mozilla.fenix" -> "Firefox"
+            "com.yandex.browser" -> "Яндекс Браузер"
+            "com.termux" -> "Termux"
+            "com.google.android.keep" -> "Заметки"
+            else -> {
+                val last = pkg.split('.').lastOrNull { it.isNotBlank() } ?: pkg
+                last.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+            }
+        }
+    }
+
+    val SOUND_PROFILE_IDS = listOf("blackberry", "nokia", "soft", "mechanical")
+    const val DEFAULT_SOUND_PROFILE = "blackberry"
+
+    fun normalizeSoundProfile(raw: String?): String {
+        val clean = raw?.trim()?.lowercase().orEmpty()
+        return if (clean in SOUND_PROFILE_IDS) clean else DEFAULT_SOUND_PROFILE
+    }
+
+    fun soundProfileLabel(raw: String?): String = when (normalizeSoundProfile(raw)) {
+        "nokia" -> "Nokia"
+        "soft" -> "Мягкий тап"
+        "mechanical" -> "Механика"
+        else -> "BlackBerry"
+    }
+
+    fun soundProfileDescription(raw: String?): String = when (normalizeSoundProfile(raw)) {
+        "nokia" -> "Звонкий короткий тон кнопочного телефона"
+        "soft" -> "Тихий и округлый отклик без резкости"
+        "mechanical" -> "Лёгкий тактильный свитч с чётким кликом"
+        else -> "Классический чёткий щелчок клавиши"
+    }
+
+    fun resolveSoundKeySpec(
+        profileRaw: String?,
+        roleRaw: String,
+        specialKeyTones: Boolean = true
+    ): SoundKeySpec {
+        val profile = normalizeSoundProfile(profileRaw)
+        val normalizedRole = when (roleRaw.trim().lowercase()) {
+            "flick" -> "flick"
+            "space" -> if (specialKeyTones) "space" else "standard"
+            "enter" -> if (specialKeyTones) "enter" else "standard"
+            "backspace", "delete" -> if (specialKeyTones) "backspace" else "standard"
+            else -> "standard"
+        }
+        return when (profile) {
+            "nokia" -> when (normalizedRole) {
+                "flick" -> SoundKeySpec(2450.0, 4600.0, 11, 350.0, 0.30, 0.82f, 1.04f)
+                "space" -> SoundKeySpec(1120.0, 2240.0, 18, 250.0, 0.28, 1.05f, 0.96f)
+                "enter" -> SoundKeySpec(1520.0, 3040.0, 17, 260.0, 0.32, 1.02f, 1.0f)
+                "backspace" -> SoundKeySpec(1320.0, 2640.0, 12, 360.0, 0.22, 0.86f, 0.94f)
+                else -> SoundKeySpec(1950.0, 3900.0, 14, 320.0, 0.35, 0.95f, 1.0f)
+            }
+            "soft" -> when (normalizedRole) {
+                "flick" -> SoundKeySpec(980.0, 1780.0, 10, 340.0, 0.06, 0.68f, 1.0f)
+                "space" -> SoundKeySpec(420.0, 780.0, 20, 220.0, 0.05, 0.92f, 0.92f)
+                "enter" -> SoundKeySpec(540.0, 1020.0, 17, 240.0, 0.07, 0.86f, 0.96f)
+                "backspace" -> SoundKeySpec(480.0, 860.0, 12, 340.0, 0.04, 0.72f, 0.95f)
+                else -> SoundKeySpec(680.0, 1260.0, 14, 290.0, 0.08, 0.78f, 1.0f)
+            }
+            "mechanical" -> when (normalizedRole) {
+                "flick" -> SoundKeySpec(2150.0, 4300.0, 13, 270.0, 0.68, 0.86f, 1.04f)
+                "space" -> SoundKeySpec(640.0, 1750.0, 26, 185.0, 0.72, 1.15f, 0.90f)
+                "enter" -> SoundKeySpec(880.0, 2320.0, 22, 205.0, 0.76, 1.08f, 0.95f)
+                "backspace" -> SoundKeySpec(1180.0, 2760.0, 16, 260.0, 0.62, 0.94f, 0.97f)
+                else -> SoundKeySpec(1620.0, 3560.0, 19, 230.0, 0.78, 1.0f, 1.0f)
+            }
+            else -> when (normalizedRole) {
+                "flick" -> SoundKeySpec(1850.0, 3400.0, 12, 280.0, 0.55, 0.85f, 1.0f)
+                "space" -> SoundKeySpec(760.0, 1480.0, 22, 210.0, 0.42, 1.12f, 0.94f)
+                "enter" -> SoundKeySpec(1020.0, 2150.0, 19, 240.0, 0.50, 1.05f, 0.98f)
+                "backspace" -> SoundKeySpec(980.0, 1820.0, 14, 310.0, 0.36, 0.90f, 0.96f)
+                else -> SoundKeySpec(1350.0, 2900.0, 16, 280.0, 0.55, 1.0f, 1.0f)
+            }
+        }
+    }
+
+    fun soundWavFileName(profileRaw: String?, roleRaw: String): String {
+        val profile = normalizeSoundProfile(profileRaw)
+        val role = when (roleRaw.trim().lowercase()) {
+            "flick" -> "flick"
+            "space" -> "space"
+            "enter" -> "enter"
+            "backspace", "delete" -> "backspace"
+            else -> "standard"
+        }
+        return when {
+            profile == "blackberry" && role == "standard" -> "berry_click.wav"
+            profile == "blackberry" && role == "flick" -> "berry_tick.wav"
+            else -> "berry_\${profile}_\${role}.wav"
+        }
+    }
+
+    const val TOUCH_OFFSET_MIN = -12f
+    const val TOUCH_OFFSET_MAX = 12f
+    const val TOUCH_CALIBRATION_MIN_ACTIVE_OFFSET = 0.25f
+    const val TOUCH_CALIBRATION_MAX_SAMPLES = 5000
+
+    fun clampTouchOffset(raw: Float): Float {
+        if (!raw.isFinite()) return 0f
+        val clamped = raw.coerceIn(TOUCH_OFFSET_MIN, TOUCH_OFFSET_MAX)
+        val rounded = kotlin.math.round(clamped * 2f) / 2f
+        return if (rounded == -0f) 0f else rounded
+    }
+
+    fun clampTouchCalibrationSamples(raw: Int): Int =
+        raw.coerceIn(0, TOUCH_CALIBRATION_MAX_SAMPLES)
+
+    fun applyTouchBiasSample(
+        current: TouchCalibrationState,
+        dxDp: Float,
+        dyDp: Float,
+        keyWidthDp: Float,
+        keyHeightDp: Float
+    ): TouchCalibrationState {
+        if (!dxDp.isFinite() || !dyDp.isFinite() || keyWidthDp <= 4f || keyHeightDp <= 4f) {
+            return current
+        }
+        if (abs(dxDp) > keyWidthDp * 0.65f || abs(dyDp) > keyHeightDp * 0.65f) {
+            return current
+        }
+        val count = clampTouchCalibrationSamples(current.sampleCount)
+        val alpha = if (count < 20) (1f / (count + 1)).coerceIn(0.06f, 0.25f) else 0.05f
+        val nextX = (current.offsetX + (dxDp - current.offsetX) * alpha).coerceIn(TOUCH_OFFSET_MIN, TOUCH_OFFSET_MAX)
+        val nextY = (current.offsetY + (dyDp - current.offsetY) * alpha).coerceIn(TOUCH_OFFSET_MIN, TOUCH_OFFSET_MAX)
+        return TouchCalibrationState(
+            offsetX = kotlin.math.round(nextX * 100f) / 100f,
+            offsetY = kotlin.math.round(nextY * 100f) / 100f,
+            sampleCount = (count + 1).coerceAtMost(TOUCH_CALIBRATION_MAX_SAMPLES)
+        )
+    }
+
+    fun computeGuidedCalibrationOffset(samplesDp: List<Pair<Float, Float>>): TouchCalibrationState? {
+        val valid = samplesDp.filter { (dx, dy) ->
+            dx.isFinite() && dy.isFinite() && abs(dx) <= 32f && abs(dy) <= 32f
+        }
+        if (valid.isEmpty()) return null
+
+        fun trimmedMean(values: List<Float>): Float {
+            val sorted = values.sorted()
+            val slice = if (sorted.size >= 6) sorted.subList(1, sorted.size - 1) else sorted
+            return slice.sum() / slice.size.toFloat()
+        }
+
+        return TouchCalibrationState(
+            offsetX = clampTouchOffset(trimmedMean(valid.map { it.first })),
+            offsetY = clampTouchOffset(trimmedMean(valid.map { it.second })),
+            sampleCount = clampTouchCalibrationSamples(valid.size)
+        )
+    }
+
+    fun resolveCalibratedKeyChar(
+        touchX: Float,
+        touchY: Float,
+        keyCenters: Map<Char, Pair<Float, Float>>,
+        keySizes: Map<Char, Pair<Float, Float>>,
+        offsetXPx: Float,
+        offsetYPx: Float,
+        enabled: Boolean,
+        fallbackChar: Char,
+        defaultKeyWidth: Float = 80f,
+        defaultKeyHeight: Float = 110f
+    ): Char {
+        if (!enabled || keyCenters.isEmpty()) return fallbackChar
+        if (abs(offsetXPx) < 0.75f && abs(offsetYPx) < 0.75f) return fallbackChar
+
+        val adjX = touchX - offsetXPx
+        val adjY = touchY - offsetYPx
+
+        var bestChar = fallbackChar
+        var bestDist = Float.MAX_VALUE
+        for ((ch, center) in keyCenters) {
+            val sz = keySizes[ch]
+            val kw = (sz?.first ?: defaultKeyWidth).coerceAtLeast(8f)
+            val kh = (sz?.second ?: defaultKeyHeight).coerceAtLeast(8f)
+            val nx = (adjX - center.first) / kw
+            val ny = (adjY - center.second) / kh
+            if (abs(nx) > 0.72f || abs(ny) > 0.72f) continue
+            val dist = nx * nx + ny * ny
+            if (dist < bestDist) {
+                bestDist = dist
+                bestChar = ch
+            }
+        }
+        return bestChar
+    }
+
+    fun formatTouchBiasSummary(offsetX: Float, offsetY: Float, enabled: Boolean): String {
+        if (!enabled) return "Выкл"
+        val ox = clampTouchOffset(offsetX)
+        val oy = clampTouchOffset(offsetY)
+        if (abs(ox) < 0.25f && abs(oy) < 0.25f) return "По центру"
+        fun fmt(v: Float): String = (if (v > 0f) "+" else "") + String.format(java.util.Locale.US, "%.1f", v)
+        return "X \${fmt(ox)} · Y \${fmt(oy)} dp"
+    }
+
+    fun describeTouchBiasDirection(offsetX: Float, offsetY: Float): String {
+        val ox = clampTouchOffset(offsetX)
+        val oy = clampTouchOffset(offsetY)
+        val parts = ArrayList<String>(2)
+        if (ox <= -0.5f) parts.add("левее") else if (ox >= 0.5f) parts.add("правее")
+        if (oy <= -0.5f) parts.add("выше") else if (oy >= 0.5f) parts.add("ниже")
+        return if (parts.isEmpty()) "Касания точно по центру клавиши"
+        else "Палец обычно попадает \${parts.joinToString(" и ")} центра"
     }
 
 `;

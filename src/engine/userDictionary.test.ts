@@ -157,3 +157,19 @@ test('blocked word helpers normalize, deduplicate, cap, and remove words cleanly
   assert.deepEqual(removeBlockedWord(deduped.next, 'приыет'), ['очепятка']);
 });
 
+test('parseDictionaryContent imports dictionaries far beyond the old 5000-word cap', () => {
+  // Generate 12,000 unique letter-only words (using base-26 alphabet letters)
+  const alpha = 'abcdefghijklmnopqrstuvwxyz';
+  const lines: string[] = [];
+  for (let i = 0; i < 12000; i++) {
+    let n = i;
+    let suffix = '';
+    for (let d = 0; d < 4; d++) {
+      suffix = alpha[n % 26] + suffix;
+      n = Math.floor(n / 26);
+    }
+    lines.push(`слово${suffix}`);
+  }
+  const parsed = parseDictionaryContent(lines.join('\n'), 'big_ru.txt');
+  assert.equal(parsed.length, 12000);
+});

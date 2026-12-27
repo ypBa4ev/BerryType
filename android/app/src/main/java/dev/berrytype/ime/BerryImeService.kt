@@ -363,8 +363,13 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
             decor.setViewTreeSavedStateRegistryOwner(this)
         }
 
-        fun emitFeedback(curSettings: BerrySettings, isFlick: Boolean = false, hostView: View? = null) {
-            feedback.play(curSettings, isFlick = isFlick, view = hostView)
+        fun emitFeedback(
+            curSettings: BerrySettings,
+            isFlick: Boolean = false,
+            hostView: View? = null,
+            soundRole: String = if (isFlick) "flick" else "standard"
+        ) {
+            feedback.play(curSettings, isFlick = isFlick, view = hostView, soundRole = soundRole)
         }
 
         val composeView = object : AbstractComposeView(this) {
@@ -426,6 +431,8 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 var externalWords by remember {
                     mutableStateOf(BerryPrefs.loadActiveExternalWords(context, settings.isRussian))
                 }
+                var loadedExtStoreVersion by remember { mutableLongStateOf(-1L) }
+                var loadedExtStoreLang by remember { mutableStateOf<Boolean?>(null) }
                 var contactNames by remember {
                     mutableStateOf(
                         if (settings.suggestContactNames) BerryPrefs.loadCachedContactNames(context) else emptyList()
@@ -439,6 +446,10 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 var textShortcuts by remember {
                     mutableStateOf(BerryPrefs.loadTextShortcuts(context))
                 }
+                var appLayoutProfiles by remember {
+                    mutableStateOf(BerryPrefs.loadAppLayoutProfiles(context))
+                }
+                var lastResolvedAppPkg by remember { mutableStateOf("") }
 
                 val sysDark = isSystemInDarkTheme()
                 val isDark = when (settings.themeMode) {
@@ -507,6 +518,27 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
 
                 var glideGridOriginInRoot by remember { mutableStateOf(Offset.Zero) }
                 val glideKeyCenters = remember { HashMap<Char, Pair<Float, Float>>() }
+                val glideKeySizes = remember { HashMap<Char, Pair<Float, Float>>() }
+                val calibAccum = remember {
+                    floatArrayOf(
+                        settings.touchOffsetX,
+                        settings.touchOffsetY,
+                        settings.touchCalibrationSamples.toFloat()
+                    )
+                }
+                LaunchedEffect(settings.touchOffsetX, settings.touchOffsetY, settings.touchCalibrationSamples) {
+                    val curRoundX = BerryEngine.clampTouchOffset(calibAccum[0])
+                    val curRoundY = BerryEngine.clampTouchOffset(calibAccum[1])
+                    if (
+                        abs(curRoundX - BerryEngine.clampTouchOffset(settings.touchOffsetX)) >= 0.5f ||
+                        abs(curRoundY - BerryEngine.clampTouchOffset(settings.touchOffsetY)) >= 0.5f ||
+                        (settings.touchCalibrationSamples == 0 && calibAccum[2] > 0f)
+                    ) {
+                        calibAccum[0] = BerryEngine.clampTouchOffset(settings.touchOffsetX)
+                        calibAccum[1] = BerryEngine.clampTouchOffset(settings.touchOffsetY)
+                        calibAccum[2] = BerryEngine.clampTouchCalibrationSamples(settings.touchCalibrationSamples).toFloat()
+                    }
+                }
                 val glideTrail = remember { mutableStateListOf<Offset>() }
                 var glideActive by remember { mutableStateOf(false) }
                 var glideCandidates by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -517,6 +549,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 var glideLastPrevWord by remember { mutableStateOf("") }
                 LaunchedEffect(settings.isRussian, isSymbols, settings.glideTypingEnabled, settings.keyboardLayoutMode) {
                     glideKeyCenters.clear()
+                    glideKeySizes.clear()
                     glideTrail.clear()
                     glideActive = false
                     glideCandidates = emptyList()
@@ -595,6 +628,32 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                             extensionPanel = "keys"
                         }
                     }
+                    val activePkg = BerryEngine.normalizePackageName(editorInfo?.packageName)
+                    val ownPkg = BerryEngine.normalizePackageName(context.packageName)
+                    if (activePkg.isNotEmpty() && activePkg != ownPkg && activePkg != lastResolvedAppPkg) {
+                        lastResolvedAppPkg = activePkg
+                        val resolved = BerryEngine.resolvePerAppProfile(
+                            packageName = activePkg,
+                            profiles = appLayoutProfiles,
+                            enabled = settings.perAppMemoryEnabled,
+                            isIncognito = inputPolicy.isIncognito,
+                            fieldKind = inputPolicy.fieldKind,
+                            fallbackIsRussian = settings.isRussian,
+                            fallbackLayoutMode = settings.keyboardLayoutMode
+                        )
+                        if (resolved != null && (
+                                settings.isRussian != resolved.isRussian ||
+                                    settings.keyboardLayoutMode != resolved.layoutMode
+                                )
+                        ) {
+                            val updated = settings.copy(
+                                isRussian = resolved.isRussian,
+                                keyboardLayoutMode = resolved.layoutMode
+                            )
+                            settings = updated
+                            BerryPrefs.saveSettings(context, updated)
+                        }
+                    }
                     refreshContext(forceAutoCapSync = true)
                 }
 
@@ -622,6 +681,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     clipboardItems = BerryPrefs.loadClipboardEntries(context)
                     quickPhrases = BerryPrefs.loadQuickPhrases(context, loaded.isRussian)
                     textShortcuts = BerryPrefs.loadTextShortcuts(context)
+                    appLayoutProfiles = BerryPrefs.loadAppLayoutProfiles(context)
                     if (loaded.suggestContactNames && BerryPrefs.hasContactsPermission(context)) {
                         val cachedContacts = BerryPrefs.loadCachedContactNames(context)
                         contactNames = cachedContacts
@@ -647,8 +707,18 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                     }
                 }
 
-                LaunchedEffect(settings.isRussian) {
+                LaunchedEffect(settings.isRussian, tick) {
                     externalWords = BerryPrefs.loadActiveExternalWords(context, settings.isRussian)
+                    val curVer = BerryPrefs.loadExternalDictsVersion(context)
+                    val targetRu = settings.isRussian
+                    if (curVer != loadedExtStoreVersion || targetRu != loadedExtStoreLang) {
+                        val loadedStore = withContext(Dispatchers.IO) {
+                            BerryPrefs.loadActiveExternalWordStore(context, targetRu)
+                        }
+                        BerryEngine.setExternalWordStore(targetRu, loadedStore)
+                        loadedExtStoreVersion = curVer
+                        loadedExtStoreLang = targetRu
+                    }
                 }
 
                 // Live Gemini AI predictions (skips T9/multitap/numpad composing, smart pause debounce, LRU cache)
@@ -858,8 +928,32 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                 }
 
                 fun updateSettings(next: BerrySettings) {
+                    val prev = settings
                     settings = next
                     BerryPrefs.saveSettings(context, next)
+                    val langChanged = prev.isRussian != next.isRussian
+                    val layoutChanged = prev.keyboardLayoutMode != next.keyboardLayoutMode
+                    if ((langChanged || layoutChanged) && next.perAppMemoryEnabled) {
+                        val activePkg = BerryEngine.normalizePackageName(activeEditorInfo?.packageName)
+                        val ownPkg = BerryEngine.normalizePackageName(context.packageName)
+                        if (
+                            activePkg.isNotEmpty() &&
+                            activePkg != ownPkg &&
+                            !inputPolicy.isIncognito &&
+                            inputPolicy.fieldKind != "password" &&
+                            inputPolicy.fieldKind != "otp"
+                        ) {
+                            appLayoutProfiles = BerryPrefs.upsertAppLayoutProfile(
+                                context = context,
+                                rawPackageName = activePkg,
+                                isRussian = next.isRussian,
+                                layoutMode = next.keyboardLayoutMode,
+                                fallbackIsRussian = next.isRussian,
+                                fallbackLayoutMode = next.keyboardLayoutMode
+                            )
+                            lastResolvedAppPkg = activePkg
+                        }
+                    }
                 }
 
                 fun maybeRecordBigram(prevWord: String, nextWord: String) {
@@ -2719,11 +2813,11 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                         refreshContext()
                                                     },
                                                     onBackspace = {
-                                                        emitFeedback(settings)
+                                                        emitFeedback(settings, soundRole = "backspace")
                                                         handleBackspace()
                                                     },
                                                     onEnter = {
-                                                        emitFeedback(settings)
+                                                        emitFeedback(settings, soundRole = "enter")
                                                         handleKeyCommit(KeyDef("enter", "↵", type = KeyType.ENTER))
                                                     },
                                                     onReturnToKeys = { extensionPanel = "keys" },
@@ -2793,7 +2887,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                         handleT9LongLiteral(ch)
                                                     },
                                                     onSpaceTap = {
-                                                        emitFeedback(settings, hostView = hostView)
+                                                        emitFeedback(settings, hostView = hostView, soundRole = "space")
                                                         handleSpace()
                                                     },
                                                     onSwitchLang = {
@@ -2801,11 +2895,11 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                         handleKeyCommit(KeyDef("globe", "", type = KeyType.GLOBE), null)
                                                     },
                                                     onBackspaceTap = {
-                                                        emitFeedback(settings, hostView = hostView)
+                                                        emitFeedback(settings, hostView = hostView, soundRole = "backspace")
                                                         handleBackspace()
                                                     },
                                                     onDeleteWord = {
-                                                        emitFeedback(settings, hostView = hostView)
+                                                        emitFeedback(settings, hostView = hostView, soundRole = "backspace")
                                                         clearT9Composing(commitCurrent = false)
                                                         deleteWholeLastWord()
                                                     },
@@ -2825,7 +2919,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                         handleKeyCommit(KeyDef("layer", "?123", type = KeyType.LAYER), null)
                                                     },
                                                     onEnterTap = {
-                                                        emitFeedback(settings, hostView = hostView)
+                                                        emitFeedback(settings, hostView = hostView, soundRole = "enter")
                                                         handleKeyCommit(KeyDef("enter", "↵", type = KeyType.ENTER), null)
                                                     },
                                                     onOpenSettings = {
@@ -3019,9 +3113,14 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                 val pos = coords.positionInRoot() - glideGridOriginInRoot
                                                                 keyOriginInGrid = pos
                                                                 if (!isSymbols && key.type == KeyType.CHAR && key.label.length == 1) {
-                                                                    glideKeyCenters[key.label.lowercase().first()] = Pair(
+                                                                    val ch = key.label.lowercase().first()
+                                                                    glideKeyCenters[ch] = Pair(
                                                                         pos.x + coords.size.width / 2f,
                                                                         pos.y + coords.size.height / 2f
+                                                                    )
+                                                                    glideKeySizes[ch] = Pair(
+                                                                        coords.size.width.toFloat(),
+                                                                        coords.size.height.toFloat()
                                                                     )
                                                                 }
                                                             }
@@ -3128,7 +3227,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                                     onBackspaceRepeatAction()
                                                                                     val waitMs = BerryEngine.computeBackspaceRepeatDelayMs(repeatIdx)
                                                                                     if (repeatIdx == 0 || waitMs >= 55L || repeatIdx % 2 == 0) {
-                                                                                        emitFeedback(activeSettings, isFlick = false, hostView = activeView)
+                                                                                        emitFeedback(activeSettings, isFlick = false, hostView = activeView, soundRole = "backspace")
                                                                                     }
                                                                                     repeatIdx++
                                                                                     delay(waitMs)
@@ -3386,7 +3485,7 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                             (!activeSettings.glideTypingEnabled || activeKey.type == KeyType.BACKSPACE) &&
                                                                             totalDx <= -swipeDeletePx &&
                                                                             abs(totalDx) > abs(totalDy) * 1.2f -> {
-                                                                            emitFeedback(activeSettings, hostView = activeView)
+                                                                            emitFeedback(activeSettings, hostView = activeView, soundRole = "backspace")
                                                                             onDeleteWordAction()
                                                                         }
                                                                         activeKey.type != KeyType.SPACE &&
@@ -3411,8 +3510,75 @@ class BerryImeService : InputMethodService(), LifecycleOwner, SavedStateRegistry
                                                                             onCommitKey(activeKey, activeKey.altChar)
                                                                         }
                                                                         else -> {
-                                                                            emitFeedback(activeSettings, hostView = activeView)
-                                                                            onCommitKey(activeKey, null)
+                                                                            var tapKey = activeKey
+                                                                            if (!isSymbols && activeKey.type == KeyType.CHAR && activeKey.label.length == 1) {
+                                                                                val kwPx = size.width.toFloat().coerceAtLeast(1f)
+                                                                                val khPx = size.height.toFloat().coerceAtLeast(1f)
+                                                                                val densityPx = resources.displayMetrics.density.coerceAtLeast(0.5f)
+                                                                                val ownChar = activeKey.label.lowercase().first()
+
+                                                                                if (activeSettings.touchCalibrationEnabled) {
+                                                                                    val resolvedChar = BerryEngine.resolveCalibratedKeyChar(
+                                                                                        touchX = currentKeyOriginInGrid.x + down.position.x,
+                                                                                        touchY = currentKeyOriginInGrid.y + down.position.y,
+                                                                                        keyCenters = glideKeyCenters,
+                                                                                        keySizes = glideKeySizes,
+                                                                                        offsetXPx = BerryEngine.clampTouchOffset(activeSettings.touchOffsetX) * densityPx,
+                                                                                        offsetYPx = BerryEngine.clampTouchOffset(activeSettings.touchOffsetY) * densityPx,
+                                                                                        enabled = true,
+                                                                                        fallbackChar = ownChar,
+                                                                                        defaultKeyWidth = kwPx,
+                                                                                        defaultKeyHeight = khPx
+                                                                                    )
+                                                                                    if (resolvedChar != ownChar) {
+                                                                                        tapKey = activeKey.copy(
+                                                                                            id = "calib_$resolvedChar",
+                                                                                            label = resolvedChar.toString()
+                                                                                        )
+                                                                                    }
+                                                                                }
+
+                                                                                if (activeSettings.touchCalibrationEnabled && activeSettings.touchCalibrationAuto) {
+                                                                                    val prevState = TouchCalibrationState(
+                                                                                        offsetX = calibAccum[0],
+                                                                                        offsetY = calibAccum[1],
+                                                                                        sampleCount = calibAccum[2].toInt()
+                                                                                    )
+                                                                                    val prevRX = BerryEngine.clampTouchOffset(prevState.offsetX)
+                                                                                    val prevRY = BerryEngine.clampTouchOffset(prevState.offsetY)
+                                                                                    val nextState = BerryEngine.applyTouchBiasSample(
+                                                                                        current = prevState,
+                                                                                        dxDp = (down.position.x - kwPx / 2f) / densityPx,
+                                                                                        dyDp = (down.position.y - khPx / 2f) / densityPx,
+                                                                                        keyWidthDp = kwPx / densityPx,
+                                                                                        keyHeightDp = khPx / densityPx
+                                                                                    )
+                                                                                    if (nextState.sampleCount != prevState.sampleCount) {
+                                                                                        calibAccum[0] = nextState.offsetX
+                                                                                        calibAccum[1] = nextState.offsetY
+                                                                                        calibAccum[2] = nextState.sampleCount.toFloat()
+                                                                                        val nextRX = BerryEngine.clampTouchOffset(nextState.offsetX)
+                                                                                        val nextRY = BerryEngine.clampTouchOffset(nextState.offsetY)
+                                                                                        if (nextRX != prevRX || nextRY != prevRY || nextState.sampleCount <= 20 || nextState.sampleCount % 10 == 0) {
+                                                                                            val updated = activeSettings.copy(
+                                                                                                touchOffsetX = nextRX,
+                                                                                                touchOffsetY = nextRY,
+                                                                                                touchCalibrationSamples = nextState.sampleCount
+                                                                                            )
+                                                                                            settings = updated
+                                                                                            BerryPrefs.saveSettings(context, updated)
+                                                                                        }
+                                                                                    }
+                                                                                }
+                                                                            }
+                                                                            val role = when (tapKey.type) {
+                                                                                KeyType.SPACE -> "space"
+                                                                                KeyType.ENTER -> "enter"
+                                                                                KeyType.BACKSPACE -> "backspace"
+                                                                                else -> "standard"
+                                                                            }
+                                                                            emitFeedback(activeSettings, hostView = activeView, soundRole = role)
+                                                                            onCommitKey(tapKey, null)
                                                                         }
                                                                     }
                                                                 }

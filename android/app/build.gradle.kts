@@ -16,8 +16,8 @@ android {
         applicationId = "dev.berrytype.ime"
         minSdk = 31
         targetSdk = 35
-        versionCode = if (buildNum <= 1) 263 else 256 + buildNum
-        versionName = "0.0.33"
+        versionCode = if (buildNum <= 1) 264 else 256 + buildNum
+        versionName = "0.0.34"
     }
 
     val keystorePath = providers.environmentVariable("BERRY_KEYSTORE_PATH").orNull
@@ -105,6 +105,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.lifecycle:lifecycle-service:2.8.7")
     implementation("androidx.savedstate:savedstate-ktx:1.2.1")
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.google.mlkit:translate:17.0.3")
     testImplementation("junit:junit:4.13.2")

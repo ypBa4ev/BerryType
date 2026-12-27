@@ -111,6 +111,14 @@ import {
   getContextualDotPopupChars,
   type InputPolicy,
 } from '../engine/inputPolicy';
+import {
+  applyTouchBiasSample,
+  clampTouchCalibrationSamples,
+  clampTouchOffset,
+  resolveCalibratedKeyId,
+  type TouchCalibrationState,
+  type TouchKeyRectCenter,
+} from '../engine/touchCalibration';
 import { NumpadPanel, QuickPhrasesPanel } from './KeyboardExtensionsPanels';
 import { T9KeypadGrid } from './T9KeypadGrid';
 
@@ -286,6 +294,11 @@ interface PointerSession {
   spaceRemainder: number;
   isSpaceScrub: boolean;
   previewGesture: 'tap' | 'flick-up' | 'swipe-down' | 'swipe-left-delete';
+  touchCenterDx?: number;
+  touchCenterDy?: number;
+  touchKeyW?: number;
+  touchKeyH?: number;
+  calibratedKey?: KeyDef;
 }
 
 interface AltPopupState {
@@ -685,7 +698,13 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
 
   const emitFeedback = useCallback(
     (kind: TactileSoundKind) => {
-      playTactileClick(kind, soundEnabled, settings.soundVolume);
+      playTactileClick(
+        kind,
+        soundEnabled,
+        settings.soundVolume,
+        settings.soundProfile,
+        settings.soundSpecialKeyTones
+      );
       triggerHapticFeedback(
         settings.hapticEnabled,
         settings.hapticDurationMs,
@@ -697,12 +716,36 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
       settings.hapticDurationMs,
       settings.hapticEnabled,
       settings.hapticFeedbackEnabled,
+      settings.soundProfile,
+      settings.soundSpecialKeyTones,
       settings.soundVolume,
       soundEnabled,
     ]
   );
   const emitFeedbackRef = useRef(emitFeedback);
   emitFeedbackRef.current = emitFeedback;
+
+  const touchCalibrationRef = useRef<TouchCalibrationState>({
+    offsetX: settings.touchOffsetX,
+    offsetY: settings.touchOffsetY,
+    sampleCount: settings.touchCalibrationSamples,
+  });
+  useEffect(() => {
+    const cur = touchCalibrationRef.current;
+    const roundedX = clampTouchOffset(cur.offsetX);
+    const roundedY = clampTouchOffset(cur.offsetY);
+    if (
+      Math.abs(roundedX - clampTouchOffset(settings.touchOffsetX)) >= 0.5 ||
+      Math.abs(roundedY - clampTouchOffset(settings.touchOffsetY)) >= 0.5 ||
+      (settings.touchCalibrationSamples === 0 && cur.sampleCount > 0)
+    ) {
+      touchCalibrationRef.current = {
+        offsetX: clampTouchOffset(settings.touchOffsetX),
+        offsetY: clampTouchOffset(settings.touchOffsetY),
+        sampleCount: clampTouchCalibrationSamples(settings.touchCalibrationSamples),
+      };
+    }
+  }, [settings.touchOffsetX, settings.touchOffsetY, settings.touchCalibrationSamples]);
 
   const startGeminiAudioCapture = useCallback(async () => {
     if (!effectiveAiEnabled) {
@@ -1125,6 +1168,73 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
       };
     }
 
+    let touchCenterDx: number | undefined;
+    let touchCenterDy: number | undefined;
+    let touchKeyW: number | undefined;
+    let touchKeyH: number | undefined;
+    let calibratedKey: KeyDef | undefined;
+
+    if (
+      layer === 'alpha' &&
+      settings.keyboardLayoutMode !== 't9' &&
+      key.type === 'char' &&
+      key.label.length === 1 &&
+      keysContainerRef.current
+    ) {
+      const btnRect = e.currentTarget.getBoundingClientRect();
+      touchCenterDx = e.clientX - (btnRect.left + btnRect.width / 2);
+      touchCenterDy = e.clientY - (btnRect.top + btnRect.height / 2);
+      touchKeyW = btnRect.width;
+      touchKeyH = btnRect.height;
+
+      if (
+        settings.touchCalibrationEnabled &&
+        (Math.abs(settings.touchOffsetX) >= 0.25 ||
+          Math.abs(settings.touchOffsetY) >= 0.25)
+      ) {
+        const gridRect = keysContainerRef.current.getBoundingClientRect();
+        const keyButtons = keysContainerRef.current.querySelectorAll<HTMLButtonElement>(
+          'button[data-glide-char]'
+        );
+        const keyRects: TouchKeyRectCenter[] = [];
+        keyButtons.forEach((btn) => {
+          const ch = btn.getAttribute('data-glide-char');
+          if (!ch) return;
+          const r = btn.getBoundingClientRect();
+          keyRects.push({
+            id: ch,
+            x: r.left + r.width / 2 - gridRect.left,
+            y: r.top + r.height / 2 - gridRect.top,
+            width: r.width,
+            height: r.height,
+          });
+        });
+        const ownChar = key.label.toLowerCase();
+        const resolvedChar = resolveCalibratedKeyId(
+          e.clientX - gridRect.left,
+          e.clientY - gridRect.top,
+          keyRects,
+          settings.touchOffsetX,
+          settings.touchOffsetY,
+          true,
+          ownChar,
+          btnRect.width,
+          btnRect.height
+        );
+        if (resolvedChar !== ownChar) {
+          for (const row of rows) {
+            const match = row.find(
+              (k) => k.type === 'char' && k.label.length === 1 && k.label.toLowerCase() === resolvedChar
+            );
+            if (match) {
+              calibratedKey = match;
+              break;
+            }
+          }
+        }
+      }
+    }
+
     sessionRef.current = {
       key,
       rowLength,
@@ -1134,6 +1244,11 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
       spaceRemainder: 0,
       isSpaceScrub: false,
       previewGesture: 'tap',
+      touchCenterDx,
+      touchCenterDy,
+      touchKeyW,
+      touchKeyH,
+      calibratedKey,
     };
   };
 
@@ -1530,7 +1645,51 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
 
     setGlidePostCandidates([]);
     setGestureBadge(null);
-    executeTap(sess.key);
+
+    const effectiveTapKey = sess.calibratedKey ?? sess.key;
+    if (
+      settings.touchCalibrationEnabled &&
+      settings.touchCalibrationAuto &&
+      layer === 'alpha' &&
+      sess.key.type === 'char' &&
+      sess.key.label.length === 1 &&
+      sess.touchCenterDx !== undefined &&
+      sess.touchCenterDy !== undefined &&
+      sess.touchKeyW !== undefined &&
+      sess.touchKeyH !== undefined
+    ) {
+      const prevState = touchCalibrationRef.current;
+      const prevRoundedX = clampTouchOffset(prevState.offsetX);
+      const prevRoundedY = clampTouchOffset(prevState.offsetY);
+      const nextState = applyTouchBiasSample(
+        prevState,
+        sess.touchCenterDx,
+        sess.touchCenterDy,
+        sess.touchKeyW,
+        sess.touchKeyH
+      );
+      if (nextState.sampleCount !== prevState.sampleCount) {
+        touchCalibrationRef.current = nextState;
+        const nextRoundedX = clampTouchOffset(nextState.offsetX);
+        const nextRoundedY = clampTouchOffset(nextState.offsetY);
+        if (nextRoundedX !== prevRoundedX) {
+          onUpdateSetting('touchOffsetX', nextRoundedX);
+        }
+        if (nextRoundedY !== prevRoundedY) {
+          onUpdateSetting('touchOffsetY', nextRoundedY);
+        }
+        if (
+          nextState.sampleCount <= 20 ||
+          nextState.sampleCount % 5 === 0 ||
+          nextRoundedX !== prevRoundedX ||
+          nextRoundedY !== prevRoundedY
+        ) {
+          onUpdateSetting('touchCalibrationSamples', nextState.sampleCount);
+        }
+      }
+    }
+
+    executeTap(effectiveTapKey);
   };
 
   const handlePointerCancel = () => {
@@ -1588,7 +1747,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
       settingsLongPressedRef.current = false;
       return;
     }
-    playTactileClick('tap', soundEnabled);
+    emitFeedback('tap');
     setActiveDrawer('none');
   };
 
@@ -2507,7 +2666,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
           }}
           onToggleListen={toggleVoiceRecognition}
           onInsertSample={(phrase) => {
-            playTactileClick('flick', soundEnabled);
+            emitFeedback('flick');
             onVoiceDictated(phrase, { skipAiRefine: true });
           }}
           onClose={() => {
@@ -2519,31 +2678,31 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
         <EditorDrawer
           tokens={tokens}
           onCursorMove={(d, extend) => {
-            playTactileClick('tap', soundEnabled);
+            emitFeedback('tap');
             onCursorMove(d, extend);
           }}
           onCursorLineMove={(dir, extend) => {
-            playTactileClick('tap', soundEnabled);
+            emitFeedback('tap');
             onCursorLineMove(dir, extend);
           }}
           onCursorEdge={(edge, extend) => {
-            playTactileClick('tap', soundEnabled);
+            emitFeedback('tap');
             onCursorEdge(edge, extend);
           }}
           onSelectAll={() => {
-            playTactileClick('tap', soundEnabled);
+            emitFeedback('tap');
             onSelectAll();
           }}
           onCopy={() => {
-            playTactileClick('flick', soundEnabled);
+            emitFeedback('flick');
             onCopy();
           }}
           onCut={() => {
-            playTactileClick('delete', soundEnabled);
+            emitFeedback('delete');
             onCut();
           }}
           onPasteLatest={() => {
-            playTactileClick('flick', soundEnabled);
+            emitFeedback('flick');
             const latest = clipboardItems[0];
             if (latest) {
               const textToInsert = latest.pinned
@@ -2553,7 +2712,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
             }
           }}
           onDeleteWord={() => {
-            playTactileClick('delete', soundEnabled);
+            emitFeedback('delete');
             onDeleteWord();
           }}
           onClose={() => setActiveDrawer('none')}
@@ -2563,7 +2722,7 @@ export const AndroidKeyboard: React.FC<AndroidKeyboardProps> = ({
           tokens={tokens}
           items={clipboardItems}
           onPasteItem={(clip) => {
-            playTactileClick('flick', soundEnabled);
+            emitFeedback('flick');
             const entry = clipboardItems.find((item) => item.text === clip);
             const textToInsert = entry?.pinned
               ? expandClipboardTemplate(clip, new Date(), lang)

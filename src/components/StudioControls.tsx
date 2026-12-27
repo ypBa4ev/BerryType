@@ -25,6 +25,7 @@ import type {
   BackupDiffReport,
   BackupImportMode,
 } from '../engine/backup';
+import type { AppLayoutProfile } from '../engine/perAppMemory';
 
 export type AiTone = 'casual' | 'work' | 'concise';
 
@@ -99,6 +100,15 @@ interface StudioControlsProps {
   ) => { ok: true; counts: BackupCounts } | { ok: false; error: string };
   previewOrientation?: 'portrait' | 'landscape';
   onChangePreviewOrientation?: (orientation: 'portrait' | 'landscape') => void;
+  activeAppPackage?: string;
+  appLayoutProfiles?: AppLayoutProfile[];
+  onSelectAppPackage?: (packageName: string) => void;
+  onUpdateAppProfile?: (
+    packageName: string,
+    patch: { isRussian?: boolean; layoutMode?: KeyboardSettings['keyboardLayoutMode'] }
+  ) => void;
+  onRemoveAppProfile?: (packageName: string) => void;
+  onClearAppProfiles?: () => void;
 }
 
 export const StudioControls: React.FC<StudioControlsProps> = ({
@@ -152,6 +162,12 @@ export const StudioControls: React.FC<StudioControlsProps> = ({
   onImportBackup,
   previewOrientation,
   onChangePreviewOrientation,
+  activeAppPackage = '',
+  appLayoutProfiles = [],
+  onSelectAppPackage,
+  onUpdateAppProfile,
+  onRemoveAppProfile,
+  onClearAppProfiles,
 }) => {
   const activeTokens = resolveMonetTokens(
     monetSeed,
@@ -258,6 +274,12 @@ export const StudioControls: React.FC<StudioControlsProps> = ({
         onImportBackup={onImportBackup}
         previewOrientation={previewOrientation}
         onChangePreviewOrientation={onChangePreviewOrientation}
+        activeAppPackage={activeAppPackage}
+        appLayoutProfiles={appLayoutProfiles}
+        onSelectAppPackage={onSelectAppPackage}
+        onUpdateAppProfile={onUpdateAppProfile}
+        onRemoveAppProfile={onRemoveAppProfile}
+        onClearAppProfiles={onClearAppProfiles}
       />
 
       {/* Iconic Gestures & Instant Autocorrect Tests */}

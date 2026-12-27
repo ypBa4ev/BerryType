@@ -31,6 +31,14 @@ import {
 } from './keyboardSettings';
 import { normalizeTranslatorPriority } from './translatorProviders';
 import { normalizeGeminiModelId } from './geminiModels';
+import {
+  SOUND_PROFILE_IDS,
+  type SoundProfileId,
+} from './soundProfiles';
+import {
+  clampTouchCalibrationSamples,
+  clampTouchOffset,
+} from './touchCalibration';
 import { sanitizeTextShortcuts, type TextShortcut } from './textShortcuts';
 import type {
   DictionaryLanguage,
@@ -58,6 +66,7 @@ const VALID_SENSITIVITY = new Set<SwipeSensitivity>(['low', 'medium', 'high']);
 const VALID_LAYOUT = new Set<KeyboardLayoutMode>(['qwerty', 't9']);
 const VALID_SUB_LABEL_MODE = new Set<KeySubLabelMode>(['both', 'primary', 'digits']);
 const VALID_PREDICTION_MODE = new Set<PredictionMode>(['flick', 'strip']);
+const VALID_SOUND_PROFILE = new Set<SoundProfileId>(SOUND_PROFILE_IDS);
 const VALID_LANG_SWITCH = new Set<LangSwitchMode>(['button', 'swipe', 'both']);
 const VALID_THEME_MODE = new Set<BackupThemeMode>(['light', 'dark', 'amoled', 'system']);
 const VALID_MONET_SEED = new Set<MonetSeedId>([
@@ -77,7 +86,7 @@ const MAX_BLOCKED_WORDS = 300;
 const MAX_BIGRAM_KEYS = 200;
 const MAX_BIGRAM_NEXT = 12;
 const MAX_EXTERNAL_DICTS = 20;
-const MAX_DICT_WORDS = 5000;
+const MAX_DICT_WORDS = 50_000;
 const MAX_QUICK_PHRASES = 50;
 const MAX_PINNED_CLIPS = 100;
 
@@ -306,10 +315,14 @@ function sanitizeSettingsPayload(raw: unknown): BackupSettingsPayload {
     'userDictionaries',
     'suggestContactNames',
     'xt9Enabled',
+    'perAppMemoryEnabled',
     'hapticEnabled',
     'hapticFeedbackEnabled',
     'soundEnabled',
+    'soundSpecialKeyTones',
     'keyMagnification',
+    'touchCalibrationEnabled',
+    'touchCalibrationAuto',
     'showQuickModesBar',
     'swipeExtensionsEnabled',
     'numberRowEnabled',
@@ -340,6 +353,13 @@ function sanitizeSettingsPayload(raw: unknown): BackupSettingsPayload {
   const soundVol = clampInt(raw.soundVolume, 1, 10);
   if (soundVol !== undefined) out.soundVolume = soundVol;
 
+  if (
+    typeof raw.soundProfile === 'string' &&
+    VALID_SOUND_PROFILE.has(raw.soundProfile as SoundProfileId)
+  ) {
+    out.soundProfile = raw.soundProfile as SoundProfileId;
+  }
+
   const popupDelay = clampInt(raw.popupDismissDelayMs, 0, 500);
   if (popupDelay !== undefined) out.popupDismissDelayMs = popupDelay;
 
@@ -349,6 +369,16 @@ function sanitizeSettingsPayload(raw: unknown): BackupSettingsPayload {
     LONG_PRESS_DELAY_MAX
   );
   if (longPressDelay !== undefined) out.longPressDelayMs = longPressDelay;
+
+  if (typeof raw.touchOffsetX === 'number' && Number.isFinite(raw.touchOffsetX)) {
+    out.touchOffsetX = clampTouchOffset(raw.touchOffsetX);
+  }
+  if (typeof raw.touchOffsetY === 'number' && Number.isFinite(raw.touchOffsetY)) {
+    out.touchOffsetY = clampTouchOffset(raw.touchOffsetY);
+  }
+  if (typeof raw.touchCalibrationSamples === 'number' && Number.isFinite(raw.touchCalibrationSamples)) {
+    out.touchCalibrationSamples = clampTouchCalibrationSamples(raw.touchCalibrationSamples);
+  }
 
   const heightPct = clampInt(raw.keyboardHeightPercent, 80, 130);
   if (heightPct !== undefined) out.keyboardHeightPercent = heightPct;
@@ -502,14 +532,22 @@ export function buildBackupPayload(input: BackupSnapshotInput): BerryTypeBackupV
     suggestContactNames: s.suggestContactNames,
     xt9Enabled: s.xt9Enabled,
     predictionMode: s.predictionMode,
+    perAppMemoryEnabled: s.perAppMemoryEnabled,
     hapticEnabled: s.hapticEnabled,
     hapticFeedbackEnabled: s.hapticFeedbackEnabled,
     hapticDurationMs: s.hapticDurationMs,
     soundEnabled: input.soundEnabled,
     soundVolume: s.soundVolume,
+    soundProfile: s.soundProfile,
+    soundSpecialKeyTones: s.soundSpecialKeyTones,
     keyMagnification: s.keyMagnification,
     popupDismissDelayMs: s.popupDismissDelayMs,
     longPressDelayMs: s.longPressDelayMs,
+    touchCalibrationEnabled: s.touchCalibrationEnabled,
+    touchCalibrationAuto: s.touchCalibrationAuto,
+    touchOffsetX: clampTouchOffset(s.touchOffsetX),
+    touchOffsetY: clampTouchOffset(s.touchOffsetY),
+    touchCalibrationSamples: clampTouchCalibrationSamples(s.touchCalibrationSamples),
     showQuickModesBar: s.showQuickModesBar,
     swipeExtensionsEnabled: s.swipeExtensionsEnabled,
     numberRowEnabled: s.numberRowEnabled,
@@ -754,13 +792,21 @@ export function applyBackupToState(
     'suggestContactNames',
     'xt9Enabled',
     'predictionMode',
+    'perAppMemoryEnabled',
     'hapticEnabled',
     'hapticFeedbackEnabled',
     'hapticDurationMs',
     'soundVolume',
+    'soundProfile',
+    'soundSpecialKeyTones',
     'keyMagnification',
     'popupDismissDelayMs',
     'longPressDelayMs',
+    'touchCalibrationEnabled',
+    'touchCalibrationAuto',
+    'touchOffsetX',
+    'touchOffsetY',
+    'touchCalibrationSamples',
     'showQuickModesBar',
     'swipeExtensionsEnabled',
     'numberRowEnabled',

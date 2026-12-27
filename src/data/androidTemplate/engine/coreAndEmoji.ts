@@ -116,6 +116,22 @@ data class T9KeySpec(
     val letters: String
 )
 
+data class SoundKeySpec(
+    val baseFreq: Double,
+    val overtoneFreq: Double,
+    val durationMs: Int,
+    val decay: Double,
+    val snapAmp: Double,
+    val volumeScale: Float,
+    val rate: Float
+)
+
+data class TouchCalibrationState(
+    val offsetX: Float,
+    val offsetY: Float,
+    val sampleCount: Int
+)
+
 data class T9NumpadKeySpec(
     val id: String,
     val primary: String,
@@ -178,6 +194,179 @@ data class InputPolicy(
     val isIncognito: Boolean = false,
     val stripNotice: String? = null
 )
+
+data class AppLayoutProfile(
+    val packageName: String,
+    val isRussian: Boolean = true,
+    val layoutMode: String = "qwerty", // "qwerty" | "t9"
+    val updatedAt: Long = 0L
+)
+
+data class ResolvedAppProfile(
+    val packageName: String,
+    val isRussian: Boolean,
+    val layoutMode: String,
+    val source: String // "saved" | "heuristic"
+)
+
+/**
+ * Compact sorted UTF-8 word store for large external dictionaries (100k - 2M+ words).
+ * Uses a single flat UTF-8 ByteArray + IntArray line offsets instead of HashSet<String>
+ * so a 1.37M-word Russian dictionary takes ~35 MB RAM instead of ~180 MB and supports
+ * O(log N) exact and prefix lookups with zero per-comparison string allocations.
+ */
+class ExternalWordStore private constructor(
+    private val data: ByteArray,
+    private val starts: IntArray,
+    private val ends: IntArray
+) {
+    val size: Int get() = starts.size
+
+    fun contains(word: String): Boolean {
+        if (size == 0 || word.isEmpty()) return false
+        val needle = word.lowercase().toByteArray(Charsets.UTF_8)
+        var lo = 0
+        var hi = size - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) ushr 1
+            val cmp = compareEntry(mid, needle)
+            when {
+                cmp < 0 -> lo = mid + 1
+                cmp > 0 -> hi = mid - 1
+                else -> return true
+            }
+        }
+        return false
+    }
+
+    fun hasPrefix(prefix: String): Boolean {
+        if (size == 0 || prefix.isEmpty()) return false
+        val needle = prefix.lowercase().toByteArray(Charsets.UTF_8)
+        val idx = lowerBound(needle)
+        return idx < size && startsWithBytes(idx, needle)
+    }
+
+    fun prefixMatches(prefix: String, limit: Int = 10, excludeExact: Boolean = true): List<String> {
+        if (size == 0 || prefix.isEmpty() || limit <= 0) return emptyList()
+        val needle = prefix.lowercase().toByteArray(Charsets.UTF_8)
+        var idx = lowerBound(needle)
+        val out = ArrayList<String>(limit.coerceAtMost(32))
+        while (idx < size && out.size < limit) {
+            if (!startsWithBytes(idx, needle)) break
+            val s = starts[idx]
+            val e = ends[idx]
+            if (!excludeExact || (e - s) != needle.size) {
+                out.add(String(data, s, e - s, Charsets.UTF_8))
+            }
+            idx++
+        }
+        return out
+    }
+
+    private fun lowerBound(needle: ByteArray): Int {
+        var lo = 0
+        var hi = size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (compareEntry(mid, needle) < 0) lo = mid + 1 else hi = mid
+        }
+        return lo
+    }
+
+    private fun compareEntry(idx: Int, needle: ByteArray): Int {
+        val s = starts[idx]
+        val len = ends[idx] - s
+        val minLen = if (len < needle.size) len else needle.size
+        for (i in 0 until minLen) {
+            val a = data[s + i].toInt() and 0xFF
+            val b = needle[i].toInt() and 0xFF
+            if (a != b) return a - b
+        }
+        return len - needle.size
+    }
+
+    private fun startsWithBytes(idx: Int, prefix: ByteArray): Boolean {
+        val s = starts[idx]
+        val len = ends[idx] - s
+        if (len < prefix.size) return false
+        for (i in prefix.indices) {
+            if (data[s + i] != prefix[i]) return false
+        }
+        return true
+    }
+
+    companion object {
+        private const val LF: Byte = 10
+        private const val CR: Byte = 13
+
+        fun fromSortedWords(words: List<String>): ExternalWordStore {
+            if (words.isEmpty()) {
+                return ExternalWordStore(ByteArray(0), IntArray(0), IntArray(0))
+            }
+            val sorted = words.map { it.trim().lowercase() }.filter { it.length >= 2 }.distinct().sorted()
+            val out = java.io.ByteArrayOutputStream(sorted.size * 10)
+            val sList = IntArray(sorted.size)
+            val eList = IntArray(sorted.size)
+            var count = 0
+            for (w in sorted) {
+                val bytes = w.toByteArray(Charsets.UTF_8)
+                val start = out.size()
+                out.write(bytes)
+                sList[count] = start
+                eList[count] = start + bytes.size
+                out.write(10)
+                count++
+            }
+            return ExternalWordStore(out.toByteArray(), sList.copyOf(count), eList.copyOf(count))
+        }
+
+        fun fromSortedBytes(bytes: ByteArray): ExternalWordStore {
+            if (bytes.isEmpty()) {
+                return ExternalWordStore(ByteArray(0), IntArray(0), IntArray(0))
+            }
+            var lines = 0
+            var lineStart = 0
+            for (i in bytes.indices) {
+                if (bytes[i] == LF) {
+                    var lineEnd = i
+                    if (lineEnd > lineStart && bytes[lineEnd - 1] == CR) lineEnd--
+                    if (lineEnd > lineStart) lines++
+                    lineStart = i + 1
+                }
+            }
+            if (lineStart < bytes.size) {
+                var lineEnd = bytes.size
+                if (lineEnd > lineStart && bytes[lineEnd - 1] == CR) lineEnd--
+                if (lineEnd > lineStart) lines++
+            }
+            val sArr = IntArray(lines)
+            val eArr = IntArray(lines)
+            var idx = 0
+            lineStart = 0
+            for (i in bytes.indices) {
+                if (bytes[i] == LF) {
+                    var lineEnd = i
+                    if (lineEnd > lineStart && bytes[lineEnd - 1] == CR) lineEnd--
+                    if (lineEnd > lineStart) {
+                        sArr[idx] = lineStart
+                        eArr[idx] = lineEnd
+                        idx++
+                    }
+                    lineStart = i + 1
+                }
+            }
+            if (lineStart < bytes.size) {
+                var lineEnd = bytes.size
+                if (lineEnd > lineStart && bytes[lineEnd - 1] == CR) lineEnd--
+                if (lineEnd > lineStart) {
+                    sArr[idx] = lineStart
+                    eArr[idx] = lineEnd
+                }
+            }
+            return ExternalWordStore(bytes, sArr, eArr)
+        }
+    }
+}
 
 object BerryEngine {
     const val DOUBLE_SPACE_WINDOW_MS = 700L
@@ -740,6 +929,22 @@ ${formatKotlinStringList(CORE_EN_LEXICON)}
     }
 
     fun dictionaryStats(): Pair<Int, Int> = activeRuIndex.words.size to activeEnIndex.words.size
+
+    @Volatile
+    private var activeRuExternalStore: ExternalWordStore? = null
+
+    @Volatile
+    private var activeEnExternalStore: ExternalWordStore? = null
+
+    fun setExternalWordStore(isRussian: Boolean, store: ExternalWordStore?) {
+        if (isRussian) activeRuExternalStore = store else activeEnExternalStore = store
+    }
+
+    fun getExternalWordStore(isRussian: Boolean): ExternalWordStore? =
+        if (isRussian) activeRuExternalStore else activeEnExternalStore
+
+    fun externalWordStoreStats(): Pair<Int, Int> =
+        (activeRuExternalStore?.size ?: 0) to (activeEnExternalStore?.size ?: 0)
 
     private val RU_BIGRAMS = mapOf(
 ${formatKotlinBigramMap(RU_BIGRAMS)}

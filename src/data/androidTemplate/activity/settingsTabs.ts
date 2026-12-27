@@ -100,12 +100,12 @@ private fun SettingSwitchRow(
 private fun SettingsFeedbackTab(
     settings: BerrySettings,
     onUpdate: (BerrySettings) -> Unit,
-    onPlayTactile: (BerrySettings) -> Unit
+    onPlayTactile: (BerrySettings, String) -> Unit
 ) {
     CollapsibleSettingsGroup(
         title = "Вибрация и звук",
         summary = "Вибро: " + (if (!settings.hapticEnabled) "выкл" else if (settings.hapticDurationMs == 0) "авто" else "\${settings.hapticDurationMs} мс") +
-            " · Звук: " + (if (settings.soundEnabled) "\${settings.soundVolume}/10" else "выкл"),
+            " · Звук: " + (if (settings.soundEnabled) "\${BerryEngine.soundProfileLabel(settings.soundProfile)}, \${settings.soundVolume}/10" else "выкл"),
         initiallyExpanded = true
     ) {
     SettingSwitchRow(
@@ -115,7 +115,7 @@ private fun SettingsFeedbackTab(
     ) {
         val next = settings.copy(hapticEnabled = it)
         onUpdate(next)
-        if (it) onPlayTactile(next)
+        if (it) onPlayTactile(next, "standard")
     }
 
     Column(
@@ -133,7 +133,7 @@ private fun SettingsFeedbackTab(
         ) {
             val next = settings.copy(hapticFeedbackEnabled = it)
             onUpdate(next)
-            onPlayTactile(next)
+            onPlayTactile(next, "standard")
         }
 
         Column {
@@ -146,7 +146,7 @@ private fun SettingsFeedbackTab(
                         onClick = {
                             val next = settings.copy(hapticDurationMs = ms)
                             onUpdate(next)
-                            onPlayTactile(next)
+                            onPlayTactile(next, "standard")
                         },
                         label = { Text(label, fontSize = 11.sp) }
                     )
@@ -157,28 +157,102 @@ private fun SettingsFeedbackTab(
 
     SettingSwitchRow(
         "Звук",
-        "Акустический клик клавиш BlackBerry",
+        "Акустический клик клавиш",
         settings.soundEnabled
     ) {
         val next = settings.copy(soundEnabled = it)
         onUpdate(next)
-        if (it) onPlayTactile(next)
+        if (it) onPlayTactile(next, "standard")
     }
 
-    Column(modifier = Modifier.alpha(if (settings.soundEnabled) 1f else 0.45f)) {
-        Text("Громкость звука: \${settings.soundVolume}", fontSize = 13.sp, fontWeight = FontWeight.Medium)
-        Slider(
-            value = settings.soundVolume.toFloat(),
-            enabled = settings.soundEnabled,
-            onValueChange = {
-                onUpdate(settings.copy(soundVolume = it.roundToInt().coerceIn(1, 10)))
-            },
-            onValueChangeFinished = {
-                onPlayTactile(settings)
-            },
-            valueRange = 1f..10f,
-            steps = 8
-        )
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 12.dp)
+            .alpha(if (settings.soundEnabled) 1f else 0.45f),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column {
+            Text("Громкость звука: \${settings.soundVolume}", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Slider(
+                value = settings.soundVolume.toFloat(),
+                enabled = settings.soundEnabled,
+                onValueChange = {
+                    onUpdate(settings.copy(soundVolume = it.roundToInt().coerceIn(1, 10)))
+                },
+                onValueChangeFinished = {
+                    onPlayTactile(settings, "standard")
+                },
+                valueRange = 1f..10f,
+                steps = 8
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Профиль звука", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text(
+                BerryEngine.soundProfileDescription(settings.soundProfile),
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                BerryEngine.SOUND_PROFILE_IDS.forEach { profileId ->
+                    FilterChip(
+                        selected = BerryEngine.normalizeSoundProfile(settings.soundProfile) == profileId,
+                        enabled = settings.soundEnabled,
+                        onClick = {
+                            val next = settings.copy(soundProfile = profileId)
+                            onUpdate(next)
+                            onPlayTactile(next, "standard")
+                        },
+                        label = { Text(BerryEngine.soundProfileLabel(profileId), fontSize = 11.sp) }
+                    )
+                }
+            }
+        }
+
+        SettingSwitchRow(
+            "Отдельный тон для пробела, Enter и Backspace",
+            "Глубокий пробел, плотный Enter и короткий возврат",
+            settings.soundSpecialKeyTones,
+            enabled = settings.soundEnabled
+        ) {
+            val next = settings.copy(soundSpecialKeyTones = it)
+            onUpdate(next)
+            onPlayTactile(next, "space")
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "Прослушать:",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            listOf(
+                "standard" to "Клавиша",
+                "space" to "Пробел",
+                "enter" to "Enter",
+                "backspace" to "Backspace"
+            ).forEach { (role, label) ->
+                FilterChip(
+                    selected = false,
+                    enabled = settings.soundEnabled,
+                    onClick = { onPlayTactile(settings, role) },
+                    label = { Text(label, fontSize = 11.sp) }
+                )
+            }
+        }
     }
     }
 
@@ -239,6 +313,274 @@ private fun SettingsFeedbackTab(
             valueRange = 200f..700f
         )
     }
+    }
+
+    var guidedActive by remember { mutableStateOf(false) }
+    var guidedSamples by remember { mutableStateOf<List<Pair<Float, Float>>>(emptyList()) }
+    var guidedResultText by remember { mutableStateOf<String?>(null) }
+    val localDensityPx = LocalDensity.current.density.coerceAtLeast(0.5f)
+    val guidedTargets = remember {
+        listOf(
+            Triple("й", 0.16f, 0.28f),
+            Triple("у", 0.48f, 0.28f),
+            Triple("ш", 0.82f, 0.28f),
+            Triple("а", 0.30f, 0.52f),
+            Triple("о", 0.70f, 0.52f),
+            Triple("с", 0.36f, 0.76f),
+            Triple("т", 0.64f, 0.76f),
+            Triple("п", 0.50f, 0.50f)
+        )
+    }
+
+    CollapsibleSettingsGroup(
+        title = "Калибровка зон нажатия",
+        summary = BerryEngine.formatTouchBiasSummary(
+            settings.touchOffsetX,
+            settings.touchOffsetY,
+            settings.touchCalibrationEnabled
+        ),
+        initiallyExpanded = false
+    ) {
+        SettingSwitchRow(
+            "Калибровка зон нажатия",
+            "Локальная микро-поправка хитбоксов, без отправки данных",
+            settings.touchCalibrationEnabled
+        ) {
+            onUpdate(settings.copy(touchCalibrationEnabled = it))
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp)
+                .alpha(if (settings.touchCalibrationEnabled) 1f else 0.45f),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val ox = BerryEngine.clampTouchOffset(settings.touchOffsetX)
+            val oy = BerryEngine.clampTouchOffset(settings.touchOffsetY)
+            fun fmtOff(v: Float): String =
+                (if (v > 0f) "+" else "") + String.format(java.util.Locale.US, "%.1f", v)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .padding(vertical = 6.dp)
+                            .background(MaterialTheme.colorScheme.outlineVariant)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .height(1.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp)
+                            .background(MaterialTheme.colorScheme.outlineVariant)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(8.dp)
+                            .border(1.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f), CircleShape)
+                    )
+                    val dotOffX = ((ox / BerryEngine.TOUCH_OFFSET_MAX) * 22f).dp
+                    val dotOffY = ((oy / BerryEngine.TOUCH_OFFSET_MAX) * 22f).dp
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .offset(x = dotOffX, y = dotOffY)
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                    )
+                }
+
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        BerryEngine.describeTouchBiasDirection(ox, oy),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        "X \${fmtOff(ox)} dp · Y \${fmtOff(oy)} dp",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        if (settings.touchCalibrationSamples > 0)
+                            "Локальных замеров: \${settings.touchCalibrationSamples}"
+                        else "Замеров пока нет",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Горизонталь (X): Левее / Правее", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("\${fmtOff(ox)} dp", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                }
+                Slider(
+                    value = ox,
+                    enabled = settings.touchCalibrationEnabled,
+                    onValueChange = {
+                        onUpdate(settings.copy(touchOffsetX = BerryEngine.clampTouchOffset(it)))
+                    },
+                    valueRange = BerryEngine.TOUCH_OFFSET_MIN..BerryEngine.TOUCH_OFFSET_MAX
+                )
+            }
+
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Вертикаль (Y): Выше / Ниже", fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    Text("\${fmtOff(oy)} dp", fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
+                }
+                Slider(
+                    value = oy,
+                    enabled = settings.touchCalibrationEnabled,
+                    onValueChange = {
+                        onUpdate(settings.copy(touchOffsetY = BerryEngine.clampTouchOffset(it)))
+                    },
+                    valueRange = BerryEngine.TOUCH_OFFSET_MIN..BerryEngine.TOUCH_OFFSET_MAX
+                )
+            }
+
+            SettingSwitchRow(
+                "Автокалибровка по касаниям",
+                "Плавно уточняет только X/Y при наборе — текст не сохраняется",
+                settings.touchCalibrationAuto,
+                enabled = settings.touchCalibrationEnabled
+            ) {
+                onUpdate(settings.copy(touchCalibrationAuto = it))
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    enabled = settings.touchCalibrationEnabled,
+                    onClick = {
+                        if (guidedActive) {
+                            guidedActive = false
+                        } else {
+                            guidedSamples = emptyList()
+                            guidedResultText = null
+                            guidedActive = true
+                        }
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        if (guidedActive) "Отменить тест" else "Пройти тест (8 нажатий)",
+                        fontSize = 11.sp
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        guidedActive = false
+                        guidedSamples = emptyList()
+                        guidedResultText = null
+                        onUpdate(
+                            settings.copy(
+                                touchOffsetX = 0f,
+                                touchOffsetY = 0f,
+                                touchCalibrationSamples = 0
+                            )
+                        )
+                    },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text("Сбросить", fontSize = 11.sp)
+                }
+            }
+
+            guidedResultText?.let { msg ->
+                if (!guidedActive) {
+                    Text(msg, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Medium)
+                }
+            }
+
+            if (guidedActive && guidedSamples.size < guidedTargets.size) {
+                val (label, xFrac, yFrac) = guidedTargets[guidedSamples.size]
+                Text(
+                    "Нажмите на клавишу (\${guidedSamples.size + 1} / \${guidedTargets.size})",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(116.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                ) {
+                    val keySize = 44.dp
+                    val xPos = ((maxWidth - keySize) * xFrac).coerceAtLeast(4.dp)
+                    val yPos = ((maxHeight - keySize) * yFrac).coerceAtLeast(4.dp)
+                    Box(
+                        modifier = Modifier
+                            .offset(x = xPos, y = yPos)
+                            .size(keySize)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primary)
+                            .pointerInput(guidedSamples.size) {
+                                detectTapGestures { tapOffset ->
+                                    val dxDp = (tapOffset.x - size.width / 2f) / localDensityPx
+                                    val dyDp = (tapOffset.y - size.height / 2f) / localDensityPx
+                                    val next = guidedSamples + (dxDp to dyDp)
+                                    if (next.size >= guidedTargets.size) {
+                                        val res = BerryEngine.computeGuidedCalibrationOffset(next)
+                                        if (res != null) {
+                                            onUpdate(
+                                                settings.copy(
+                                                    touchOffsetX = res.offsetX,
+                                                    touchOffsetY = res.offsetY,
+                                                    touchCalibrationSamples = res.sampleCount
+                                                )
+                                            )
+                                            guidedResultText = "Готово: X \${fmtOff(res.offsetX)} · Y \${fmtOff(res.offsetY)} dp"
+                                        }
+                                        guidedSamples = emptyList()
+                                        guidedActive = false
+                                    } else {
+                                        guidedSamples = next
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            label,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
